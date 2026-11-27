@@ -1,0 +1,149 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { FastifyRequest } from 'fastify';
+import type { Role, TaskDTO } from '@dogpanel/shared';
+import type { Db } from '../db.js';
+
+// ───────────────────────────── Sesiones ─────────────────────────────
+
+export interface SessionUser {
+  id: string;
+  username: string;
+  role: Role;
+  mustChangePassword: boolean;
+}
+
+export interface SessionInfo {
+  id: string;
+  csrfToken: string;
+  user: SessionUser;
+}
+
+export const SESSION_COOKIE = 'dp_session';
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export async function createSession(
+  db: Db,
+  userId: string,
+  ip: string | null,
+  userAgent: string | null,
+  ttlHours: number,
+): Promise<{ token: string; csrfToken: string }> {
+  const token = randomBytes(32).toString('base64url');
+  const csrfToken = randomBytes(24).toString('base64url');
+  await db.query(
+    `INSERT INTO sessions (id, user_id, csrf_token, ip, user_agent, expires_at)
+     VALUES ($1, $2, $3, $4, $5, now() + ($6::text || ' hours')::interval)`,
+    [hashToken(token), userId, csrfToken, ip, userAgent?.slice(0, 300) ?? null, String(ttlHours)],
+  );
+  return { token, csrfToken };
+}
+
+export async function loadSession(db: Db, token: string, idleMinutes: number): Promise<SessionInfo | null> {
+  if (!token || token.length > 100) return null;
+  const id = hashToken(token);
+  const r = await db.query<{
+    id: string;
+    csrf_token: string;
+    user_id: string;
+    username: string;
+    role: Role;
+    must_change_password: boolean;
+    is_active: boolean;
+    last_seen_at: Date;
+    expires_at: Date;
+  }>(
+    `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+    [id],
+  );
+  const s = r.rows[0];
+  if (!s) return null;
+  const now = Date.now();
+  if (!s.is_active || new Date(s.expires_at).getTime() < now || now - new Date(s.last_seen_at).getTime() > idleMinutes * 60_000) {
+    await db.query('DELETE FROM sessions WHERE id = $1', [id]);
+    return null;
+  }
+  // Actualizar actividad como máximo una vez por minuto.
+  if (now - new Date(s.last_seen_at).getTime() > 60_000) {
+    await db.query('UPDATE sessions SET last_seen_at = now() WHERE id = $1', [id]);
+  }
+  return {
+    id: s.id,
+    csrfToken: s.csrf_token,
+    user: { id: s.user_id, username: s.username, role: s.role, mustChangePassword: s.must_change_password },
+  };
+}
+
+// ───────────────────────────── Auditoría ─────────────────────────────
+
+export async function audit(
+  db: Db,
+  req: Pick<FastifyRequest, 'ip'> & { user?: SessionUser | null },
+  action: string,
+  target: string | null,
+  success = true,
+  details: unknown = null,
+): Promise<void> {
+  await db
+    .query('INSERT INTO audit_log (user_id, username, action, target, ip, success, details) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
+      req.user?.id ?? null,
+      req.user?.username ?? null,
+      action,
+      target,
+      req.ip ?? null,
+      success,
+      details === null ? null : JSON.stringify(details),
+    ])
+    .catch(() => {});
+}
+
+// ───────────────────────────── Tareas en segundo plano ─────────────────────────────
+
+/**
+ * Ejecuta una operación larga (backups, SSL, instalación de software) en
+ * segundo plano y registra su estado en la tabla `tasks`.
+ */
+export async function runTask(
+  db: Db,
+  opts: { type: string; title: string; createdBy: string | null },
+  fn: () => Promise<unknown>,
+  onDone?: (ok: boolean, result: unknown) => Promise<void>,
+): Promise<string> {
+  const r = await db.query<{ id: string }>("INSERT INTO tasks (type, title, status, created_by) VALUES ($1,$2,'running',$3) RETURNING id", [
+    opts.type,
+    opts.title,
+    opts.createdBy,
+  ]);
+  const id = r.rows[0]!.id;
+  void (async () => {
+    try {
+      const result = await fn();
+      await db.query("UPDATE tasks SET status='succeeded', result=$2, finished_at=now() WHERE id=$1", [id, JSON.stringify(result ?? null)]);
+      await onDone?.(true, result);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await db.query("UPDATE tasks SET status='failed', error=$2, finished_at=now() WHERE id=$1", [id, msg.slice(0, 4000)]).catch(() => {});
+      await onDone?.(false, msg).catch(() => {});
+    }
+  })();
+  return id;
+}
+
+export function taskRow(r: Record<string, unknown>): TaskDTO {
+  return {
+    id: String(r.id),
+    type: String(r.type),
+    title: String(r.title),
+    status: r.status as TaskDTO['status'],
+    result: r.result ?? null,
+    error: (r.error as string) ?? null,
+    createdBy: (r.created_by as string) ?? null,
+    createdAt: new Date(r.created_at as string).toISOString(),
+    finishedAt: r.finished_at ? new Date(r.finished_at as string).toISOString() : null,
+  };
+}
+
+export const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);

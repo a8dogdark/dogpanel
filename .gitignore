@@ -1,0 +1,16 @@
+node_modules/
+dist/
+release/
+.dev/
+coverage/
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
+.vscode/*
+!.vscode/extensions.json

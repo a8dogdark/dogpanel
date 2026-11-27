@@ -1,0 +1,68 @@
+# Guía de administración
+
+## Primer inicio
+
+1. Abra `https://IP:8443`, acepte/importe el certificado (ver INSTALLATION.md) e inicie sesión.
+2. **Ajustes**: revise la información del servidor y sus sesiones activas.
+3. **Usuarios**: cree cuentas con el rol mínimo necesario (operator/viewer). Evite compartir la cuenta de administrador.
+4. **Software**: instale lo que necesitarán sus sitios (PHP-FPM, MariaDB, certbot…).
+
+## Sitios web
+
+| Tipo | Document root | Cómo desplegar |
+|---|---|---|
+| HTML estático | `public` | Suba los archivos a `public/` |
+| React / SPA | `public` | `npm run build` local y suba `dist/` a `public/` (las rutas caen en `index.html`) |
+| PHP | `public` | Suba a `public/`; pool PHP-FPM propio |
+| Laravel | `app/public` | Suba el proyecto a `app/`, configure `.env`; tarea cron `php artisan schedule:run` cada minuto |
+| WordPress | `public` | "Instalar WordPress" en Aplicaciones + BD MariaDB + usuario con permisos "todos" |
+| Node.js | `public` (estáticos opcionales) | Código en `app/`, escuchar en `127.0.0.1:$PORT`; Aplicaciones → Reiniciar |
+| Python | `public` | Entorno virtual en `app/venv`; comando ej. `venv/bin/gunicorn -b 127.0.0.1:8001 app:app` (use el puerto configurado) |
+| Proxy inverso | — | Destino `http://127.0.0.1:PUERTO` de un servicio existente |
+
+Estructura de cada sitio: `/var/www/dogpanel/<slug>/{public,app,logs,tmp,acme,backups}`.
+
+Estados: **Activo**, **Desactivado** (vhost guardado como `.disabled`), **Error** (ver "Último error"; corrija y pulse "Reaplicar configuración").
+
+Eliminar un sitio exige escribir el dominio; por defecto conserva los archivos.
+
+## Dominios y SSL
+
+1. Cree registros DNS (A/AAAA) del dominio y alias hacia la IP pública del servidor.
+2. En **SSL**, "Emitir": el certificado cubre el dominio y todos sus alias. Si añade un alias después, pulse "Reemitir".
+3. La renovación es automática (temporizador de certbot) y Nginx se recarga tras renovar.
+
+## Bases de datos
+
+Cree la base, cree un usuario (contraseña generada que se muestra **una vez**) y asígnele permisos. Conexión desde las aplicaciones: host `localhost` (MariaDB) o `127.0.0.1` (PostgreSQL), puerto por defecto.
+
+## SFTP
+
+Cree una cuenta por persona. El usuario ve la carpeta de su sitio y puede escribir en `public/` y `app/`. Conexión: `sftp usuario@servidor` (puerto 22). Para bloquear temporalmente: "Bloquear".
+
+## Cron
+
+Expresión de 5 campos (o `@daily`, `@hourly`…). El comando se ejecuta en `app/` (o la carpeta del sitio) como el usuario del sitio. "Historial" muestra cada ejecución con su código de salida y salida.
+
+## Monitorización
+
+- Dashboard: métricas cada 10 s, historial de 24 h (muestreo por minuto) y alertas (RAM/disco ≥ 80/90 %, carga alta, servicios habilitados detenidos, certificados a < 14 días, agente desconectado).
+- Logs: elija la fuente; "Seguir" actualiza cada 5 s.
+- Seguridad → Auditoría: todas las acciones del panel con usuario, IP y resultado.
+
+## Línea de comandos
+
+```bash
+sudo dogpanel status | doctor | url | version
+sudo dogpanel restart
+sudo dogpanel logs api      # o agent
+sudo dogpanel reset-password <usuario>
+sudo dogpanel create-admin
+```
+
+## Buenas prácticas
+
+- Backups programados diarios con retención ≥ 7 y copia externa.
+- Restrinja el acceso al panel por IP o VPN.
+- Revise la auditoría y los logs de seguridad periódicamente.
+- Pruebe actualizaciones primero en un entorno de laboratorio.

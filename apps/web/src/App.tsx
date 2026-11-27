@@ -1,0 +1,65 @@
+import type { ReactNode } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import type { Permission } from '@dogpanel/shared';
+import { useAuth } from './lib/auth';
+import { Layout } from './components/Layout';
+import { Empty, Loading } from './components/ui';
+import { ChangePasswordPage, LoginPage } from './pages/Auth';
+import { DashboardPage } from './pages/Dashboard';
+import { AppsPage, SitesPage } from './pages/Sites';
+import { DomainsPage, SslPage } from './pages/Domains';
+import { FilesPage } from './pages/Files';
+import { DatabasesPage } from './pages/Databases';
+import { SftpPage } from './pages/Sftp';
+import { BackupsPage } from './pages/Backups';
+import { CronPage } from './pages/Cron';
+import { LogsPage } from './pages/Logs';
+import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
+import { SecurityPage } from './pages/Security';
+import { UsersPage } from './pages/Users';
+import { SettingsPage, TasksPage } from './pages/Settings';
+
+function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
+  const { can } = useAuth();
+  if (!can(perm)) return <Empty icon="lock" title="Acceso denegado">Su rol no tiene permiso para ver esta sección.</Empty>;
+  return <>{children}</>;
+}
+
+export function App() {
+  const { me, loading } = useAuth();
+  if (loading) return <Loading />;
+  if (!me) return <LoginPage />;
+  if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
+
+  const routes: Array<[string, Permission, ReactNode]> = [
+    ['/', 'dashboard:read', <DashboardPage />],
+    ['/sites', 'sites:read', <SitesPage />],
+    ['/apps', 'sites:read', <AppsPage />],
+    ['/domains', 'domains:read', <DomainsPage />],
+    ['/ssl', 'ssl:read', <SslPage />],
+    ['/files', 'files:read', <FilesPage />],
+    ['/databases', 'databases:read', <DatabasesPage />],
+    ['/sftp', 'sftp:read', <SftpPage />],
+    ['/backups', 'backups:read', <BackupsPage />],
+    ['/cron', 'cron:read', <CronPage />],
+    ['/logs', 'logs:read', <LogsPage />],
+    ['/tasks', 'tasks:read', <TasksPage />],
+    ['/webserver', 'webserver:read', <WebServerPage />],
+    ['/services', 'services:read', <ServicesPage />],
+    ['/security', 'security:read', <SecurityPage />],
+    ['/software', 'software:read', <SoftwarePage />],
+    ['/users', 'users:read', <UsersPage />],
+    ['/settings', 'dashboard:read', <SettingsPage />],
+  ];
+
+  return (
+    <Layout>
+      <Routes>
+        {routes.map(([path, perm, el]) => (
+          <Route key={path} path={path} element={<Guard perm={perm}>{el}</Guard>} />
+        ))}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Layout>
+  );
+}

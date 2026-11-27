@@ -1,0 +1,39 @@
+# DOGPANEL — agente privilegiado. Generado por el instalador.
+# Para personalizar use: systemctl edit dogpanel-agent  (no edite este archivo; se regenera al actualizar).
+[Unit]
+Description=DOGPANEL agente de administración del servidor
+Documentation=file:///opt/dogpanel/current/docs/AGENT.md
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile={{ETC}}/dogpanel.env
+Environment=NODE_ENV=production
+Environment=DOGPANEL_AGENT_MODE=production
+ExecStart={{NODE_BIN}} --max-old-space-size={{AGENT_HEAP_MB}} {{PREFIX}}/current/dist/agent/agent.mjs
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=dogpanel
+RuntimeDirectoryMode=0750
+UMask=0022
+MemoryMax={{AGENT_MEM_MB}}M
+TasksMax=512
+# Endurecimiento compatible con las tareas administrativas que realiza.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

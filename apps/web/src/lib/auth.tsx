@@ -1,0 +1,68 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import type { MeDTO, Permission } from '@dogpanel/shared';
+import { api, ApiError, setCsrfToken, setUnauthenticatedHandler } from './api';
+
+interface AuthState {
+  me: MeDTO | null;
+  loading: boolean;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  refresh: () => Promise<void>;
+  can: (p: Permission) => boolean;
+}
+
+const Ctx = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [me, setMe] = useState<MeDTO | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    try {
+      const m = await api.get<MeDTO>('/auth/me');
+      setCsrfToken(m.csrfToken);
+      setMe(m);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setCsrfToken(null);
+        setMe(null);
+      } else {
+        throw e;
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthenticatedHandler(() => {
+      setCsrfToken(null);
+      setMe(null);
+    });
+    refresh().catch(() => setLoading(false));
+  }, [refresh]);
+
+  const login = useCallback(
+    async (username: string, password: string) => {
+      await api.post('/auth/login', { username, password });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const logout = useCallback(async () => {
+    await api.post('/auth/logout').catch(() => {});
+    setCsrfToken(null);
+    setMe(null);
+  }, []);
+
+  const can = useCallback((p: Permission) => Boolean(me?.permissions.includes(p)), [me]);
+
+  return <Ctx.Provider value={{ me, loading, login, logout, refresh, can }}>{children}</Ctx.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const c = useContext(Ctx);
+  if (!c) throw new Error('useAuth fuera de AuthProvider');
+  return c;
+}

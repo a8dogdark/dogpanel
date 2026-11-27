@@ -1,0 +1,41 @@
+{
+  "name": "dogpanel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DOGPANEL — panel de administración para servidores VPS",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "pnpm --filter @dogpanel/api dev",
+    "dev:agent": "pnpm --filter @dogpanel/agent dev",
+    "dev:web": "pnpm --filter @dogpanel/web dev",
+    "build": "pnpm -r --filter \"./apps/*\" build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "shellcheck": "bash installer/scripts/check-scripts.sh",
+    "release": "bash installer/scripts/package-release.sh",
+    "db:migrate": "pnpm --filter @dogpanel/api migrate",
+    "db:seed": "pnpm --filter @dogpanel/api seed"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.73.0",
+    "vitest": "^5.1.1"
+  }
+}

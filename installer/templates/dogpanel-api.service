@@ -1,0 +1,45 @@
+# DOGPANEL — API (sin privilegios). Generado por el instalador.
+# Para personalizar use: systemctl edit dogpanel-api
+[Unit]
+Description=DOGPANEL API
+Documentation=file:///opt/dogpanel/current/docs/API.md
+After=network.target postgresql.service dogpanel-agent.service
+Wants=dogpanel-agent.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{USER}}
+Group={{USER}}
+EnvironmentFile={{ETC}}/dogpanel.env
+Environment=NODE_ENV=production
+ExecStart={{NODE_BIN}} --max-old-space-size={{API_HEAP_MB}} {{PREFIX}}/current/dist/api/api.mjs
+Restart=on-failure
+RestartSec=3
+UMask=0027
+MemoryMax={{API_MEM_MB}}M
+TasksMax=256
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{STATE}} {{LOGDIR}}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

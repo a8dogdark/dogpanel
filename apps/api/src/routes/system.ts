@@ -1,0 +1,235 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  ipOrCidrSchema,
+  LOG_LINES_MAX,
+  percent,
+  portSchema,
+  SERVICE_ACTIONS,
+  SERVICE_NAME_RE,
+  type AlertDTO,
+  type AuditEntryDTO,
+  type DashboardDTO,
+  type MetricSampleDTO,
+  type ServiceStatus,
+  type SystemMetrics,
+} from '@dogpanel/shared';
+import { notFound, parse } from '../lib/errors.js';
+import { audit, iso, runTask, taskRow } from '../lib/services.js';
+import { getSystemInfo } from '../lib/sysinfo.js';
+import { actor, router, uuidParam } from './helpers.js';
+
+const auditDTO = (a: Record<string, unknown>): AuditEntryDTO => ({
+  id: String(a.id),
+  username: (a.username as string) ?? null,
+  action: String(a.action),
+  target: (a.target as string) ?? null,
+  ip: (a.ip as string) ?? null,
+  success: Boolean(a.success),
+  details: a.details ?? null,
+  createdAt: iso(a.created_at)!,
+});
+
+export function computeAlerts(metrics: SystemMetrics | null, services: ServiceStatus[], agentOnline: boolean, sslExpiring: string[]): AlertDTO[] {
+  const alerts: AlertDTO[] = [];
+  if (!agentOnline) alerts.push({ level: 'critical', title: 'Agente no disponible', message: 'La API no puede comunicarse con el agente del servidor.' });
+  if (metrics) {
+    const mem = percent(metrics.memory.used, metrics.memory.total);
+    if (mem >= 90) alerts.push({ level: 'critical', title: 'Memoria crítica', message: `Uso de RAM al ${mem.toFixed(0)}%` });
+    else if (mem >= 80) alerts.push({ level: 'warning', title: 'Memoria alta', message: `Uso de RAM al ${mem.toFixed(0)}%` });
+    for (const d of metrics.disks) {
+      const p = percent(d.used, d.total);
+      if (p >= 90) alerts.push({ level: 'critical', title: `Disco casi lleno (${d.mount})`, message: `${p.toFixed(0)}% utilizado` });
+      else if (p >= 80) alerts.push({ level: 'warning', title: `Disco con poco espacio (${d.mount})`, message: `${p.toFixed(0)}% utilizado` });
+    }
+    if (metrics.cpu.load[1] > metrics.cpu.cores * 1.5) {
+      alerts.push({ level: 'warning', title: 'Carga elevada', message: `Carga media (5 min): ${metrics.cpu.load[1].toFixed(2)} con ${metrics.cpu.cores} núcleos` });
+    }
+  }
+  for (const s of services) {
+    if (s.installed && s.enabled === 'enabled' && s.active !== 'active') {
+      alerts.push({ level: 'critical', title: `Servicio detenido: ${s.label}`, message: `${s.name} está ${s.active} (${s.sub})` });
+    }
+  }
+  for (const d of sslExpiring) alerts.push({ level: 'warning', title: 'Certificado próximo a expirar', message: d });
+  return alerts;
+}
+
+export async function systemRoutes(app: FastifyInstance) {
+  const r = router(app);
+  const db = app.db;
+
+  r.get('/health', 'public', async () => {
+    const dbOk = await db.query('SELECT 1').then(() => true).catch(() => false);
+    const agentOk = await app.agent.ping();
+    return { ok: dbOk && agentOk, db: dbOk, agent: agentOk, time: new Date().toISOString() };
+  });
+
+  r.get('/system/info', 'dashboard:read', async () => getSystemInfo(app, true));
+
+  r.get('/dashboard', 'dashboard:read', async (): Promise<DashboardDTO> => {
+    const agentOnline = await app.agent.ping();
+    const [info, metrics, services] = agentOnline
+      ? await Promise.all([
+          getSystemInfo(app),
+          app.agent.call<SystemMetrics>('system.metrics', {}).catch(() => null),
+          app.agent.call<ServiceStatus[]>('services.list', {}).catch(() => []),
+        ])
+      : [null, null, [] as ServiceStatus[]];
+    const counts = (
+      await db.query<{ sites: number; databases: number; backups: number; cron: number; sftp: number }>(
+        `SELECT (SELECT count(*)::int FROM sites) AS sites, (SELECT count(*)::int FROM databases) AS databases,
+                (SELECT count(*)::int FROM backups WHERE status='completed') AS backups,
+                (SELECT count(*)::int FROM cron_jobs) AS cron, (SELECT count(*)::int FROM sftp_accounts) AS sftp`,
+      )
+    ).rows[0]!;
+    const expiring = await db.query<{ domain: string; ssl_expires_at: Date }>(
+      "SELECT domain, ssl_expires_at FROM sites WHERE ssl_enabled AND ssl_expires_at < now() + interval '14 days'",
+    );
+    const activity = await db.query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 12');
+    return {
+      info,
+      metrics,
+      services,
+      alerts: computeAlerts(
+        metrics,
+        services,
+        agentOnline,
+        expiring.rows.map((e) => `${e.domain}: expira ${new Date(e.ssl_expires_at).toLocaleDateString('es')}`),
+      ),
+      activity: activity.rows.map(auditDTO),
+      counts: { sites: counts.sites, databases: counts.databases, backups: counts.backups, cronJobs: counts.cron, sftp: counts.sftp },
+      agentOnline,
+    };
+  });
+
+  r.get('/metrics/history', 'dashboard:read', async (req): Promise<MetricSampleDTO[]> => {
+    const q = parse(z.object({ hours: z.coerce.number().int().min(1).max(168).default(24) }), req.query);
+    const res = await db.query<Record<string, unknown>>(
+      `SELECT * FROM metric_samples WHERE ts > now() - ($1::text || ' hours')::interval ORDER BY ts`,
+      [String(q.hours)],
+    );
+    return res.rows.map((m) => ({
+      ts: iso(m.ts)!,
+      cpu: Number(m.cpu),
+      memUsed: Number(m.mem_used),
+      memTotal: Number(m.mem_total),
+      diskUsed: Number(m.disk_used),
+      diskTotal: Number(m.disk_total),
+      netRx: Number(m.net_rx),
+      netTx: Number(m.net_tx),
+    }));
+  });
+
+  // ───────────── Servicios ─────────────
+
+  r.get('/services', 'services:read', async () => app.agent.call('services.list', {}));
+
+  r.get('/services/:name/diagnose', 'services:read', async (req) => {
+    const name = parse(z.string().regex(SERVICE_NAME_RE), (req.params as { name: string }).name);
+    return app.agent.call('services.diagnose', { name }, { timeoutMs: 30_000 });
+  });
+
+  r.post('/services/:name/:action', 'services:control', async (req) => {
+    const p = req.params as { name: string; action: string };
+    const name = parse(z.string().regex(SERVICE_NAME_RE), p.name);
+    const action = parse(z.enum(SERVICE_ACTIONS), p.action);
+    try {
+      const out = await app.agent.call('services.control', { name, action }, { actor: actor(req), timeoutMs: 100_000 });
+      await audit(db, req, `services.${action}`, name);
+      return out;
+    } catch (e) {
+      await audit(db, req, `services.${action}`, name, false, { error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+  });
+
+  // ───────────── Logs ─────────────
+
+  r.get('/logs/sources', 'logs:read', async () => app.agent.call('logs.sources', {}));
+
+  r.get('/logs/read', 'logs:read', async (req) => {
+    const q = parse(
+      z.object({ source: z.string().regex(/^[a-z0-9:._-]{1,80}$/), lines: z.coerce.number().int().min(1).max(LOG_LINES_MAX).default(200) }),
+      req.query,
+    );
+    return app.agent.call('logs.read', q, { timeoutMs: 30_000 });
+  });
+
+  // ───────────── Seguridad ─────────────
+
+  r.get('/security/firewall', 'security:read', async () => app.agent.call('security.firewall', {}));
+  r.get('/security/ports', 'security:read', async () => app.agent.call('security.ports', {}));
+  r.get('/security/fail2ban', 'security:read', async () => app.agent.call('security.fail2ban', {}));
+
+  const fwRule = z.object({ port: portSchema, protocol: z.enum(['tcp', 'udp']), source: ipOrCidrSchema.nullable().default(null) });
+
+  r.post('/security/firewall/rules', 'security:write', async (req) => {
+    const b = parse(fwRule, req.body);
+    const out = await app.agent.call('security.firewallAllow', b, { actor: actor(req) });
+    await audit(db, req, 'security.firewall_allow', `${b.port}/${b.protocol}`, true, { source: b.source });
+    return out;
+  });
+
+  r.del('/security/firewall/rules', 'security:write', async (req) => {
+    const b = parse(fwRule, req.body);
+    const out = await app.agent.call('security.firewallRemove', b, { actor: actor(req) });
+    await audit(db, req, 'security.firewall_remove', `${b.port}/${b.protocol}`, true, { source: b.source });
+    return out;
+  });
+
+  r.get('/audit', 'audit:read', async (req) => {
+    const q = parse(
+      z.object({
+        limit: z.coerce.number().int().min(1).max(500).default(100),
+        offset: z.coerce.number().int().min(0).default(0),
+        q: z.string().max(100).optional(),
+      }),
+      req.query,
+    );
+    const res = q.q
+      ? await db.query(
+          "SELECT * FROM audit_log WHERE action ILIKE '%' || $3::text || '%' OR target ILIKE '%' || $3::text || '%' OR username ILIKE '%' || $3::text || '%' ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+          [q.limit, q.offset, q.q],
+        )
+      : await db.query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT $1 OFFSET $2', [q.limit, q.offset]);
+    return res.rows.map(auditDTO);
+  });
+
+  // ───────────── Software ─────────────
+
+  r.get('/software', 'software:read', async () => app.agent.call('software.detect', {}, { timeoutMs: 30_000 }));
+
+  r.post('/software/install', 'software:write', async (req) => {
+    const b = parse(z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }), req.body);
+    await audit(db, req, 'software.install', b.component);
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar ${b.component}`, createdBy: actor(req) }, () =>
+      app.agent.call('software.install', b, { timeoutMs: 2_400_000, actor: actor(req) }),
+    );
+    return { taskId };
+  });
+
+  // ───────────── Tareas ─────────────
+
+  r.get('/tasks', 'tasks:read', async () => {
+    const res = await db.query('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100');
+    return res.rows.map(taskRow);
+  });
+
+  r.get('/tasks/:id', 'tasks:read', async (req) => {
+    const res = await db.query('SELECT * FROM tasks WHERE id = $1', [uuidParam(req)]);
+    if (!res.rows[0]) throw notFound('Tarea');
+    return taskRow(res.rows[0]);
+  });
+
+  // ───────────── Ajustes / información de acceso ─────────────
+
+  r.get('/settings', 'dashboard:read', async () => ({
+    version: process.env.DOGPANEL_VERSION ?? '1.0.0',
+    publicUrl: app.cfg.publicUrl,
+    sessionTtlHours: app.cfg.sessionTtlHours,
+    sessionIdleMinutes: app.cfg.sessionIdleMinutes,
+    maxUploadMb: app.cfg.maxUploadMb,
+    database: db.kind,
+  }));
+}

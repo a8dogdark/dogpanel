@@ -1,0 +1,82 @@
+import type { AgentAction, AgentParsedParams } from '@dogpanel/shared';
+import type { Ctx } from './context.js';
+import * as system from './handlers/system.js';
+import * as services from './handlers/services.js';
+import * as sites from './handlers/sites.js';
+import * as db from './handlers/databases.js';
+import * as files from './handlers/files.js';
+import * as ss from './handlers/ssl-sftp.js';
+import * as backups from './handlers/backups.js';
+import * as cl from './handlers/cron-logs.js';
+import * as sec from './handlers/security-software.js';
+
+type Handler<A extends AgentAction> = (ctx: Ctx, params: AgentParsedParams<A>) => Promise<unknown>;
+type Registry = { [A in AgentAction]: Handler<A> };
+
+/**
+ * Tabla de despacho: cada acción permitida → su manejador.
+ * El tipo `Registry` obliga a que TODAS las acciones del protocolo estén
+ * implementadas y a que no exista ninguna adicional.
+ */
+export const HANDLERS: Registry = {
+  'agent.ping': async (ctx) => ({ pong: true, mode: ctx.config.mode, time: new Date().toISOString() }),
+  'system.info': (ctx) => system.info(ctx),
+  'system.metrics': () => system.metrics(),
+  'services.list': (ctx) => services.list(ctx),
+  'services.control': (ctx, p) => services.control(ctx, p),
+  'services.diagnose': (ctx, p) => services.diagnose(ctx, p),
+  'sites.apply': (ctx, p) => sites.apply(ctx, p),
+  'sites.remove': (ctx, p) => sites.remove(ctx, p),
+  'sites.status': (ctx, p) => sites.status(ctx, p),
+  'nginx.test': (ctx) => sites.nginxTest(ctx),
+  'nginx.reload': (ctx) => sites.nginxReload(ctx),
+  'nginx.status': (ctx) => sites.nginxStatus(ctx),
+  'apps.control': (ctx, p) => sites.appControl(ctx, p),
+  'apps.wordpressInstall': (ctx, p) => sites.wordpressInstall(ctx, p),
+  'db.status': (ctx) => db.status(ctx),
+  'db.list': (ctx, p) => db.list(ctx, p),
+  'db.create': (ctx, p) => db.create(ctx, p),
+  'db.drop': (ctx, p) => db.drop(ctx, p),
+  'db.userCreate': (ctx, p) => db.userCreate(ctx, p),
+  'db.userDrop': (ctx, p) => db.userDrop(ctx, p),
+  'db.userPassword': (ctx, p) => db.userPassword(ctx, p),
+  'db.grant': (ctx, p) => db.grant(ctx, p),
+  'db.revoke': (ctx, p) => db.revoke(ctx, p),
+  'files.list': (ctx, p) => files.list(ctx, p),
+  'files.read': (ctx, p) => files.read(ctx, p),
+  'files.write': (ctx, p) => files.write(ctx, p),
+  'files.mkdir': (ctx, p) => files.mkdir(ctx, p),
+  'files.rename': (ctx, p) => files.rename(ctx, p),
+  'files.delete': (ctx, p) => files.remove(ctx, p),
+  'files.chmod': (ctx, p) => files.chmod(ctx, p),
+  'ssl.issue': (ctx, p) => ss.sslIssue(ctx, p),
+  'ssl.renew': (ctx) => ss.sslRenew(ctx),
+  'ssl.status': (ctx, p) => ss.sslStatus(ctx, p),
+  'sftp.create': (ctx, p) => ss.sftpCreate(ctx, p),
+  'sftp.delete': (ctx, p) => ss.sftpDelete(ctx, p),
+  'sftp.password': (ctx, p) => ss.sftpPassword(ctx, p),
+  'sftp.setEnabled': (ctx, p) => ss.sftpSetEnabled(ctx, p),
+  'backup.create': (ctx, p) => backups.create(ctx, p),
+  'backup.verify': (ctx, p) => backups.verify(ctx, p),
+  'backup.restore': (ctx, p) => backups.restore(ctx, p),
+  'backup.delete': (ctx, p) => backups.remove(ctx, p),
+  'cron.sync': (ctx, p) => cl.cronSync(ctx, p),
+  'cron.history': (ctx, p) => cl.cronHistory(ctx, p),
+  'logs.sources': (ctx) => cl.logSources(ctx),
+  'logs.read': (ctx, p) => cl.logRead(ctx, p),
+  'security.firewall': (ctx) => sec.firewall(ctx),
+  'security.firewallAllow': (ctx, p) => sec.firewallAllow(ctx, p),
+  'security.firewallRemove': (ctx, p) => sec.firewallRemove(ctx, p),
+  'security.ports': (ctx) => sec.ports(ctx),
+  'security.fail2ban': (ctx) => sec.fail2ban(ctx),
+  'software.detect': (ctx) => sec.softwareDetect(ctx),
+  'software.install': (ctx, p) => sec.softwareInstall(ctx, p),
+};
+
+/** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
+export const READ_ONLY_ACTIONS = new Set<AgentAction>([
+  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status',
+  'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
+  'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
+  'security.fail2ban', 'software.detect',
+]);

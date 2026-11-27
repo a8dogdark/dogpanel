@@ -1,0 +1,15 @@
+import type { FastifyInstance } from 'fastify';
+import { authRoutes } from './auth-users.js';
+import { siteRoutes } from './sites.js';
+import { dataRoutes } from './data.js';
+import { opsRoutes } from './ops.js';
+import { systemRoutes } from './system.js';
+
+/** Registra todos los módulos en el mismo contexto (comparten decoradores). */
+export async function registerRoutes(app: FastifyInstance) {
+  await systemRoutes(app);
+  await authRoutes(app);
+  await siteRoutes(app);
+  await dataRoutes(app);
+  await opsRoutes(app);
+}

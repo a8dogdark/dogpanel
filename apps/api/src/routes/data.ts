@@ -1,0 +1,234 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { dbIdentSchema, fileModeSchema, fileNameSchema, relPathSchema, servicePasswordSchema, type DatabaseDTO, type DbUserDTO, type FileEntry } from '@dogpanel/shared';
+import { badRequest, conflict, HttpError, notFound, parse } from '../lib/errors.js';
+import { randomServicePassword } from '../lib/password.js';
+import { audit, iso } from '../lib/services.js';
+import { actor, getSite, router, uuidParam } from './helpers.js';
+
+const engineSchema = z.enum(['mariadb', 'postgresql']);
+
+export async function dataRoutes(app: FastifyInstance) {
+  const r = router(app);
+  const db = app.db;
+
+  // ───────────── Bases de datos ─────────────
+
+  r.get('/databases/status', 'databases:read', async () => app.agent.call('db.status', {}));
+
+  r.get('/databases', 'databases:read', async (): Promise<DatabaseDTO[]> => {
+    const dbs = await db.query<{ id: string; engine: DatabaseDTO['engine']; name: string; site_id: string | null; created_at: Date }>(
+      'SELECT id, engine, name, site_id, created_at FROM databases ORDER BY engine, name',
+    );
+    const grants = await db.query<{ database_id: string; user_id: string; username: string; privileges: 'all' | 'readonly' }>(
+      'SELECT g.database_id, g.user_id, u.username, g.privileges FROM database_grants g JOIN database_users u ON u.id = g.user_id',
+    );
+    return dbs.rows.map((d) => ({
+      id: d.id,
+      engine: d.engine,
+      name: d.name,
+      siteId: d.site_id,
+      createdAt: iso(d.created_at)!,
+      grants: grants.rows.filter((g) => g.database_id === d.id).map((g) => ({ userId: g.user_id, username: g.username, privileges: g.privileges })),
+    }));
+  });
+
+  r.post('/databases', 'databases:write', async (req, reply) => {
+    const b = parse(z.object({ engine: engineSchema, name: dbIdentSchema, siteId: z.string().uuid().nullable().optional() }), req.body);
+    if (b.siteId) await getSite(db, b.siteId);
+    const exists = await db.query('SELECT 1 FROM databases WHERE engine = $1 AND name = $2', [b.engine, b.name]);
+    if (exists.rows.length) throw conflict('La base de datos ya existe');
+    await app.agent.call('db.create', { engine: b.engine, name: b.name }, { actor: actor(req) });
+    await db.query('INSERT INTO databases (engine, name, site_id) VALUES ($1,$2,$3)', [b.engine, b.name, b.siteId ?? null]);
+    await audit(db, req, 'databases.create', `${b.engine}/${b.name}`);
+    return reply.status(201).send({ ok: true });
+  });
+
+  r.del('/databases/:id', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ confirm: z.string() }), req.body ?? {});
+    const d = (await db.query<{ engine: 'mariadb' | 'postgresql'; name: string }>('SELECT engine, name FROM databases WHERE id = $1', [id])).rows[0];
+    if (!d) throw notFound('Base de datos');
+    if (b.confirm !== d.name) throw badRequest('Escriba el nombre exacto de la base de datos para confirmar');
+    await app.agent.call('db.drop', { engine: d.engine, name: d.name }, { actor: actor(req), timeoutMs: 120_000 });
+    await db.query('DELETE FROM databases WHERE id = $1', [id]);
+    await audit(db, req, 'databases.drop', `${d.engine}/${d.name}`);
+    return { ok: true };
+  });
+
+  r.get('/databases/users', 'databases:read', async (): Promise<DbUserDTO[]> => {
+    const res = await db.query<{ id: string; engine: DbUserDTO['engine']; username: string; created_at: Date }>(
+      'SELECT id, engine, username, created_at FROM database_users ORDER BY engine, username',
+    );
+    return res.rows.map((u) => ({ id: u.id, engine: u.engine, username: u.username, createdAt: iso(u.created_at)! }));
+  });
+
+  r.post('/databases/users', 'databases:write', async (req, reply) => {
+    const b = parse(
+      z.object({ engine: engineSchema, username: dbIdentSchema, password: servicePasswordSchema.optional(), generate: z.boolean().default(false) }),
+      req.body,
+    );
+    const password = b.password ?? (b.generate ? randomServicePassword() : null);
+    if (!password) throw badRequest('Indique una contraseña o solicite generarla');
+    const exists = await db.query('SELECT 1 FROM database_users WHERE engine = $1 AND username = $2', [b.engine, b.username]);
+    if (exists.rows.length) throw conflict('El usuario ya existe');
+    await app.agent.call('db.userCreate', { engine: b.engine, username: b.username, password }, { actor: actor(req) });
+    await db.query('INSERT INTO database_users (engine, username) VALUES ($1,$2)', [b.engine, b.username]);
+    await audit(db, req, 'databases.user_create', `${b.engine}/${b.username}`);
+    // La contraseña generada se muestra UNA sola vez y no se guarda en el panel.
+    return reply.status(201).send({ ok: true, generatedPassword: b.password ? null : password });
+  });
+
+  r.post('/databases/users/:id/password', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ password: servicePasswordSchema.optional(), generate: z.boolean().default(false) }), req.body ?? {});
+    const u = (await db.query<{ engine: 'mariadb' | 'postgresql'; username: string }>('SELECT engine, username FROM database_users WHERE id = $1', [id])).rows[0];
+    if (!u) throw notFound('Usuario');
+    const password = b.password ?? (b.generate ? randomServicePassword() : null);
+    if (!password) throw badRequest('Indique una contraseña o solicite generarla');
+    await app.agent.call('db.userPassword', { engine: u.engine, username: u.username, password }, { actor: actor(req) });
+    await audit(db, req, 'databases.user_password', `${u.engine}/${u.username}`);
+    return { ok: true, generatedPassword: b.password ? null : password };
+  });
+
+  r.del('/databases/users/:id', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const u = (await db.query<{ engine: 'mariadb' | 'postgresql'; username: string }>('SELECT engine, username FROM database_users WHERE id = $1', [id])).rows[0];
+    if (!u) throw notFound('Usuario');
+    await app.agent.call('db.userDrop', { engine: u.engine, username: u.username }, { actor: actor(req) });
+    await db.query('DELETE FROM database_users WHERE id = $1', [id]);
+    await audit(db, req, 'databases.user_drop', `${u.engine}/${u.username}`);
+    return { ok: true };
+  });
+
+  r.post('/databases/:id/grants', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ userId: z.string().uuid(), privileges: z.enum(['all', 'readonly']) }), req.body);
+    const d = (await db.query<{ engine: string; name: string }>('SELECT engine, name FROM databases WHERE id = $1', [id])).rows[0];
+    const u = (await db.query<{ engine: string; username: string }>('SELECT engine, username FROM database_users WHERE id = $1', [b.userId])).rows[0];
+    if (!d || !u) throw notFound();
+    if (d.engine !== u.engine) throw badRequest('El usuario y la base de datos deben ser del mismo motor');
+    await app.agent.call('db.grant', { engine: d.engine as 'mariadb', database: d.name, username: u.username, privileges: b.privileges }, { actor: actor(req) });
+    await db.query(
+      'INSERT INTO database_grants (database_id, user_id, privileges) VALUES ($1,$2,$3) ON CONFLICT (database_id, user_id) DO UPDATE SET privileges = EXCLUDED.privileges',
+      [id, b.userId, b.privileges],
+    );
+    await audit(db, req, 'databases.grant', `${d.engine}/${d.name}`, true, { user: u.username, privileges: b.privileges });
+    return { ok: true };
+  });
+
+  r.del('/databases/:id/grants/:userId', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const userId = uuidParam(req, 'userId');
+    const d = (await db.query<{ engine: string; name: string }>('SELECT engine, name FROM databases WHERE id = $1', [id])).rows[0];
+    const u = (await db.query<{ username: string }>('SELECT username FROM database_users WHERE id = $1', [userId])).rows[0];
+    if (!d || !u) throw notFound();
+    await app.agent.call('db.revoke', { engine: d.engine as 'mariadb', database: d.name, username: u.username }, { actor: actor(req) });
+    await db.query('DELETE FROM database_grants WHERE database_id = $1 AND user_id = $2', [id, userId]);
+    await audit(db, req, 'databases.revoke', `${d.engine}/${d.name}`, true, { user: u.username });
+    return { ok: true };
+  });
+
+  // ───────────── Administrador de archivos ─────────────
+
+  const fileQuery = z.object({ siteId: z.string().uuid(), path: relPathSchema });
+
+  async function slugFor(siteId: string): Promise<string> {
+    return (await getSite(db, siteId)).slug;
+  }
+
+  r.get('/files/list', 'files:read', async (req) => {
+    const q = parse(fileQuery, req.query);
+    return app.agent.call<{ path: string; entries: FileEntry[] }>('files.list', { slug: await slugFor(q.siteId), path: q.path });
+  });
+
+  r.get('/files/read', 'files:read', async (req) => {
+    const q = parse(fileQuery, req.query);
+    const out = await app.agent.call<{ name: string; size: number; contentBase64: string }>('files.read', {
+      slug: await slugFor(q.siteId),
+      path: q.path,
+      maxBytes: 2 * 1024 * 1024,
+    });
+    const buf = Buffer.from(out.contentBase64, 'base64');
+    if (buf.includes(0)) throw new HttpError(415, 'BINARY', 'El archivo es binario; descárguelo en su lugar');
+    return { name: out.name, size: out.size, content: buf.toString('utf8') };
+  });
+
+  r.get('/files/download', 'files:read', async (req, reply) => {
+    const q = parse(fileQuery, req.query);
+    const out = await app.agent.call<{ name: string; contentBase64: string }>('files.read', {
+      slug: await slugFor(q.siteId),
+      path: q.path,
+      maxBytes: app.cfg.maxUploadMb * 1024 * 1024,
+    });
+    await audit(db, req, 'files.download', q.path);
+    const safeName = out.name.replace(/[^A-Za-z0-9._-]/g, '_');
+    void reply
+      .header('content-type', 'application/octet-stream')
+      .header('content-disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(out.name)}`)
+      .header('x-content-type-options', 'nosniff');
+    return reply.send(Buffer.from(out.contentBase64, 'base64'));
+  });
+
+  r.put('/files/write', 'files:write', async (req) => {
+    const b = parse(fileQuery.extend({ content: z.string().max(2 * 1024 * 1024) }), req.body);
+    const slug = await slugFor(b.siteId);
+    await app.agent.call('files.write', { slug, path: b.path, contentBase64: Buffer.from(b.content, 'utf8').toString('base64'), overwrite: true }, { actor: actor(req) });
+    await audit(db, req, 'files.write', `${slug}/${b.path}`);
+    return { ok: true };
+  });
+
+  r.post('/files/upload', 'files:write', async (req, reply) => {
+    const file = await req.file();
+    if (!file) throw badRequest('No se recibió ningún archivo');
+    const fields = Object.fromEntries(
+      Object.entries(file.fields).map(([k, v]) => [k, v && typeof v === 'object' && 'value' in v ? (v as { value: unknown }).value : undefined]),
+    );
+    const q = parse(fileQuery.extend({ overwrite: z.enum(['true', 'false']).default('false') }), fields);
+    const name = parse(fileNameSchema, file.filename);
+    const buf = await file.toBuffer();
+    if (file.file.truncated) throw new HttpError(413, 'TOO_LARGE', 'El archivo supera el tamaño máximo');
+    const slug = await slugFor(q.siteId);
+    const target = q.path ? `${q.path}/${name}` : name;
+    await app.agent.call(
+      'files.write',
+      { slug, path: target, contentBase64: buf.toString('base64'), overwrite: q.overwrite === 'true' },
+      { actor: actor(req), timeoutMs: 120_000 },
+    );
+    await audit(db, req, 'files.upload', `${slug}/${target}`, true, { size: buf.length });
+    return reply.status(201).send({ ok: true, size: buf.length });
+  });
+
+  r.post('/files/mkdir', 'files:write', async (req) => {
+    const b = parse(fileQuery, req.body);
+    const slug = await slugFor(b.siteId);
+    await app.agent.call('files.mkdir', { slug, path: b.path }, { actor: actor(req) });
+    await audit(db, req, 'files.mkdir', `${slug}/${b.path}`);
+    return { ok: true };
+  });
+
+  r.post('/files/rename', 'files:write', async (req) => {
+    const b = parse(fileQuery.extend({ newName: fileNameSchema }), req.body);
+    const slug = await slugFor(b.siteId);
+    await app.agent.call('files.rename', { slug, path: b.path, newName: b.newName }, { actor: actor(req) });
+    await audit(db, req, 'files.rename', `${slug}/${b.path}`, true, { newName: b.newName });
+    return { ok: true };
+  });
+
+  r.post('/files/delete', 'files:write', async (req) => {
+    const b = parse(fileQuery, req.body);
+    if (!b.path) throw badRequest('Ruta requerida');
+    const slug = await slugFor(b.siteId);
+    await app.agent.call('files.delete', { slug, path: b.path }, { actor: actor(req) });
+    await audit(db, req, 'files.delete', `${slug}/${b.path}`);
+    return { ok: true };
+  });
+
+  r.post('/files/chmod', 'files:write', async (req) => {
+    const b = parse(fileQuery.extend({ mode: fileModeSchema }), req.body);
+    const slug = await slugFor(b.siteId);
+    await app.agent.call('files.chmod', { slug, path: b.path, mode: b.mode }, { actor: actor(req) });
+    await audit(db, req, 'files.chmod', `${slug}/${b.path}`, true, { mode: b.mode });
+    return { ok: true };
+  });
+}

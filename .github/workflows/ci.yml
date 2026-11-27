@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm audit --prod --audit-level high
+      - name: E2E (Playwright)
+        run: |
+          PLAYWRIGHT_BROWSERS_PATH=$PWD/.dev/ms-playwright pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
+      - name: Paquete de versión
+        run: pnpm release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dogpanel-release
+          path: release/*.tar.gz*

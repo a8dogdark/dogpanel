@@ -1,0 +1,182 @@
+import type { ListeningPort, SoftwareComponent } from '@dogpanel/shared';
+import { AgentError, type Ctx } from '../context.js';
+import { hasBinary } from '../exec.js';
+import { detectFirewall } from './system.js';
+import { detectPhpVersions } from '../platform.js';
+
+// ───────────────────────────── Firewall ─────────────────────────────
+
+export async function firewall(ctx: Ctx) {
+  const backend = await detectFirewall();
+  if (backend === 'ufw') {
+    const r = await ctx.exec.run('ufw', ['status', 'numbered'], { allowFailure: true });
+    const active = /Status:\s*active/i.test(r.stdout);
+    const rules = r.stdout
+      .split('\n')
+      .filter((l) => /^\[\s*\d+\]/.test(l))
+      .map((l) => l.replace(/^\[\s*\d+\]\s*/, '').trim());
+    return { backend, active, rules, raw: (r.stdout || r.stderr).trim(), manageable: true };
+  }
+  if (backend === 'firewalld') {
+    const s = await ctx.exec.run('firewall-cmd', ['--state'], { allowFailure: true });
+    const l = await ctx.exec.run('firewall-cmd', ['--list-all'], { allowFailure: true });
+    const ports = /ports:\s*(.*)/.exec(l.stdout)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const rich = l.stdout.split('\n').filter((x) => x.trim().startsWith('rule ')).map((x) => x.trim());
+    return { backend, active: s.stdout.trim() === 'running', rules: [...ports, ...rich], raw: l.stdout.trim(), manageable: true };
+  }
+  if (backend === 'nftables') {
+    const r = await ctx.exec.run('nft', ['list', 'ruleset'], { allowFailure: true });
+    return { backend, active: r.stdout.trim().length > 0, rules: [], raw: r.stdout.trim().slice(0, 20_000), manageable: false };
+  }
+  return { backend, active: false, rules: [], raw: '', manageable: false };
+}
+
+function protectedPort(ctx: Ctx, port: number): boolean {
+  return port === 22 || port === ctx.config.panelPort;
+}
+
+export async function firewallAllow(ctx: Ctx, p: { port: number; protocol: 'tcp' | 'udp'; source: string | null }) {
+  const backend = await detectFirewall();
+  if (backend === 'ufw') {
+    const args = ['allow', 'proto', p.protocol, 'from', p.source ?? 'any', 'to', 'any', 'port', String(p.port), 'comment', 'dogpanel'];
+    const r = await ctx.exec.run('ufw', args, { mutating: true });
+    return { applied: true, dryRun: r.dryRun };
+  }
+  if (backend === 'firewalld') {
+    const args = p.source
+      ? ['--permanent', `--add-rich-rule=rule family="${p.source.includes(':') ? 'ipv6' : 'ipv4'}" source address="${p.source}" port port="${p.port}" protocol="${p.protocol}" accept`]
+      : ['--permanent', `--add-port=${p.port}/${p.protocol}`];
+    const r = await ctx.exec.run('firewall-cmd', args, { mutating: true });
+    await ctx.exec.run('firewall-cmd', ['--reload'], { mutating: true });
+    return { applied: true, dryRun: r.dryRun };
+  }
+  throw new AgentError('FIREWALL_UNSUPPORTED', `La gestión automática de reglas no está soportada para "${backend}". Configure las reglas manualmente.`);
+}
+
+export async function firewallRemove(ctx: Ctx, p: { port: number; protocol: 'tcp' | 'udp'; source: string | null }) {
+  if (protectedPort(ctx, p.port)) {
+    throw new AgentError('PROTECTED', 'No se pueden eliminar desde el panel las reglas de SSH ni del puerto del panel (riesgo de bloqueo)');
+  }
+  const backend = await detectFirewall();
+  if (backend === 'ufw') {
+    const args = ['delete', 'allow', 'proto', p.protocol, 'from', p.source ?? 'any', 'to', 'any', 'port', String(p.port)];
+    const r = await ctx.exec.run('ufw', args, { mutating: true });
+    return { removed: true, dryRun: r.dryRun };
+  }
+  if (backend === 'firewalld') {
+    const args = p.source
+      ? ['--permanent', `--remove-rich-rule=rule family="${p.source.includes(':') ? 'ipv6' : 'ipv4'}" source address="${p.source}" port port="${p.port}" protocol="${p.protocol}" accept`]
+      : ['--permanent', `--remove-port=${p.port}/${p.protocol}`];
+    const r = await ctx.exec.run('firewall-cmd', args, { mutating: true });
+    await ctx.exec.run('firewall-cmd', ['--reload'], { mutating: true });
+    return { removed: true, dryRun: r.dryRun };
+  }
+  throw new AgentError('FIREWALL_UNSUPPORTED', `La gestión automática de reglas no está soportada para "${backend}".`);
+}
+
+export async function ports(ctx: Ctx): Promise<{ ports: ListeningPort[] }> {
+  const r = await ctx.exec.run('ss', ['-H', '-tulnp'], { allowFailure: true });
+  const out: ListeningPort[] = [];
+  for (const line of r.stdout.split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 5) continue;
+    const local = f[4] ?? '';
+    const idx = local.lastIndexOf(':');
+    const port = Number(local.slice(idx + 1));
+    if (!Number.isFinite(port)) continue;
+    const proc = /users:\(\("([^"]+)"/.exec(line)?.[1] ?? '';
+    out.push({ protocol: f[0] ?? '', address: local.slice(0, idx), port, process: proc });
+  }
+  const uniq = new Map(out.map((p) => [`${p.protocol}/${p.address}/${p.port}`, p]));
+  return { ports: [...uniq.values()].sort((a, b) => a.port - b.port) };
+}
+
+export async function fail2ban(ctx: Ctx) {
+  if (!hasBinary('fail2ban-client')) return { installed: false, jails: [] };
+  const r = await ctx.exec.run('fail2ban-client', ['status'], { allowFailure: true });
+  const list = /Jail list:\s*(.*)/.exec(r.stdout)?.[1]?.split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9_.-]+$/.test(s)) ?? [];
+  const jails = [];
+  for (const j of list) {
+    const s = await ctx.exec.run('fail2ban-client', ['status', j], { allowFailure: true });
+    jails.push({
+      name: j,
+      currentlyBanned: Number(/Currently banned:\s*(\d+)/.exec(s.stdout)?.[1] ?? 0),
+      totalBanned: Number(/Total banned:\s*(\d+)/.exec(s.stdout)?.[1] ?? 0),
+      bannedIps: /Banned IP list:\s*(.*)/.exec(s.stdout)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [],
+    });
+  }
+  return { installed: true, running: r.code === 0, jails };
+}
+
+// ───────────────────────────── Software ─────────────────────────────
+
+interface Component {
+  id: string;
+  label: string;
+  probe: { bin: string; args: string[] };
+  parse: (s: string) => string | null;
+  packages: { debian: string[]; rhel: string[] };
+  service?: { debian: string; rhel: string };
+}
+
+const first = (re: RegExp) => (s: string) => re.exec(s)?.[1] ?? null;
+
+const COMPONENTS: Component[] = [
+  { id: 'nginx', label: 'Nginx', probe: { bin: 'nginx', args: ['-v'] }, parse: first(/nginx\/([\d.]+)/), packages: { debian: ['nginx'], rhel: ['nginx'] }, service: { debian: 'nginx', rhel: 'nginx' } },
+  {
+    id: 'php',
+    label: 'PHP-FPM',
+    probe: { bin: 'php', args: ['-v'] },
+    parse: first(/PHP ([\d.]+)/),
+    packages: {
+      debian: ['php-fpm', 'php-cli', 'php-mysql', 'php-pgsql', 'php-curl', 'php-gd', 'php-mbstring', 'php-xml', 'php-zip', 'php-intl'],
+      rhel: ['php-fpm', 'php-cli', 'php-mysqlnd', 'php-pgsql', 'php-gd', 'php-mbstring', 'php-xml', 'php-intl'],
+    },
+  },
+  { id: 'nodejs', label: 'Node.js', probe: { bin: 'node', args: ['-v'] }, parse: first(/v([\d.]+)/), packages: { debian: ['nodejs', 'npm'], rhel: ['nodejs', 'npm'] } },
+  { id: 'python', label: 'Python 3', probe: { bin: 'python3', args: ['--version'] }, parse: first(/Python ([\d.]+)/), packages: { debian: ['python3', 'python3-venv', 'python3-pip'], rhel: ['python3', 'python3-pip'] } },
+  { id: 'mariadb', label: 'MariaDB', probe: { bin: 'mariadb', args: ['--version'] }, parse: first(/([\d.]+)-MariaDB/), packages: { debian: ['mariadb-server', 'mariadb-client'], rhel: ['mariadb-server'] }, service: { debian: 'mariadb', rhel: 'mariadb' } },
+  { id: 'postgresql', label: 'PostgreSQL', probe: { bin: 'psql', args: ['--version'] }, parse: first(/\(PostgreSQL\) ([\d.]+)/), packages: { debian: ['postgresql'], rhel: ['postgresql-server'] }, service: { debian: 'postgresql', rhel: 'postgresql' } },
+  { id: 'certbot', label: 'Certbot', probe: { bin: 'certbot', args: ['--version'] }, parse: first(/certbot ([\d.]+)/), packages: { debian: ['certbot'], rhel: ['certbot'] } },
+  { id: 'fail2ban', label: 'Fail2ban', probe: { bin: 'fail2ban-client', args: ['--version'] }, parse: first(/v?([\d.]+)/), packages: { debian: ['fail2ban'], rhel: ['fail2ban'] }, service: { debian: 'fail2ban', rhel: 'fail2ban' } },
+  { id: 'openssl', label: 'OpenSSL', probe: { bin: 'openssl', args: ['version'] }, parse: first(/OpenSSL ([\w.]+)/), packages: { debian: ['openssl'], rhel: ['openssl'] } },
+];
+
+export async function softwareDetect(ctx: Ctx): Promise<{ components: SoftwareComponent[]; phpVersions: string[]; packageManager: string }> {
+  const components: SoftwareComponent[] = [];
+  for (const c of COMPONENTS) {
+    let bin = c.probe.bin;
+    if (c.id === 'mariadb' && !hasBinary('mariadb') && hasBinary('mysql')) bin = 'mysql';
+    const installed = hasBinary(bin);
+    let version: string | null = null;
+    if (installed) {
+      const r = await ctx.exec.run(bin, c.probe.args, { allowFailure: true, timeoutMs: 10_000 });
+      version = c.parse(`${r.stdout}\n${r.stderr}`);
+    }
+    components.push({ id: c.id, label: c.label, installed, version, installable: ctx.platform.family !== 'unknown' });
+  }
+  return { components, phpVersions: await detectPhpVersions(ctx.platform), packageManager: ctx.platform.packageManager };
+}
+
+export async function softwareInstall(ctx: Ctx, p: { component: string }) {
+  const c = COMPONENTS.find((x) => x.id === p.component);
+  if (!c) throw new AgentError('NOT_ALLOWED', 'Componente no permitido');
+  const fam = ctx.platform.family;
+  if (fam === 'unknown') throw new AgentError('UNSUPPORTED', 'Gestor de paquetes no soportado');
+  const pkgs = c.packages[fam];
+  let r;
+  if (fam === 'debian') {
+    const env = { DEBIAN_FRONTEND: 'noninteractive' };
+    await ctx.exec.run('apt-get', ['update', '-q'], { mutating: true, env, timeoutMs: 600_000 });
+    r = await ctx.exec.run('apt-get', ['install', '-y', '-q', '--no-install-recommends', ...pkgs], { mutating: true, env, timeoutMs: 1_800_000 });
+  } else {
+    r = await ctx.exec.run('dnf', ['install', '-y', '-q', ...pkgs], { mutating: true, timeoutMs: 1_800_000 });
+    if (c.id === 'postgresql') {
+      await ctx.exec.run('postgresql-setup', ['--initdb'], { mutating: true, allowFailure: true });
+    }
+  }
+  if (c.service) {
+    await ctx.exec.run('systemctl', ['enable', '--now', `${c.service[fam]}.service`], { mutating: true, allowFailure: true });
+  }
+  return { installed: c.id, packages: pkgs, dryRun: r.dryRun };
+}

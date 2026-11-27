@@ -1,0 +1,98 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const PW = 'E2e-Prueba-Segura-1!';
+
+async function login(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('Usuario').fill('admin');
+  await page.getByLabel('Contraseña').fill(PW);
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+}
+
+test('rechaza credenciales incorrectas', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Usuario').fill('admin');
+  await page.getByLabel('Contraseña').fill('incorrecta');
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await expect(page.getByRole('alert')).toContainText('incorrectos');
+});
+
+test('dashboard con métricas reales y aviso de sandbox', async ({ page }) => {
+  await login(page);
+  await expect(page.getByText('Modo sandbox')).toBeVisible();
+  await expect(page.getByText('Memoria RAM')).toBeVisible();
+  await expect(page.getByText('Agente conectado')).toBeVisible();
+});
+
+test('crear un sitio, ver su configuración Nginx y eliminarlo', async ({ page }) => {
+  await login(page);
+  await page.getByRole('link', { name: 'Sitios web' }).click();
+  await page.getByRole('button', { name: 'Nuevo sitio' }).click();
+  await page.getByLabel('Dominio').fill('e2e-demo.test');
+  await page.getByLabel('Tipo de sitio').selectOption('react');
+  await page.getByRole('button', { name: 'Crear sitio' }).click();
+  await expect(page.getByRole('cell', { name: 'e2e-demo.test' })).toBeVisible();
+  await page.getByRole('cell', { name: 'e2e-demo.test' }).click();
+  await page.getByRole('tab', { name: 'Nginx' }).click();
+  await expect(page.locator('pre')).toContainText('try_files $uri $uri/ /index.html;');
+  await page.getByRole('tab', { name: 'General' }).click();
+  await page.getByRole('button', { name: 'Eliminar', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Eliminar sitio' });
+  await expect(dialog.getByRole('button', { name: 'Eliminar definitivamente' })).toBeDisabled();
+  await dialog.getByRole('textbox').fill('e2e-demo.test');
+  await dialog.getByRole('button', { name: 'Eliminar definitivamente' }).click();
+  await expect(page.getByText('No hay sitios')).toBeVisible();
+});
+
+test('todas las secciones cargan sin errores', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await login(page);
+  const sections = [
+    ['Sitios web', 'Sitios web'],
+    ['Aplicaciones', 'Aplicaciones'],
+    ['Dominios y DNS', 'Dominios y DNS'],
+    ['SSL / TLS', 'SSL / TLS'],
+    ['Archivos', 'Administrador de archivos'],
+    ['Bases de datos', 'Bases de datos'],
+    ['SFTP', 'Cuentas SFTP'],
+    ['Backups', 'Backups'],
+    ['Tareas cron', 'Tareas cron'],
+    ['Logs', 'Logs'],
+    ['Tareas', 'Tareas'],
+    ['Servidor web', 'Servidor web (Nginx)'],
+    ['Servicios', 'Servicios'],
+    ['Seguridad', 'Seguridad'],
+    ['Software', 'Software'],
+    ['Usuarios', 'Usuarios del panel'],
+    ['Ajustes', 'Ajustes'],
+  ];
+  for (const [link, heading] of sections) {
+    await page.getByRole('link', { name: link, exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    await expect(page.getByText('No se pudieron cargar los datos')).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('tema claro/oscuro y cierre de sesión', async ({ page }) => {
+  await login(page);
+  const before = await page.locator('html').getAttribute('data-theme');
+  await page.getByRole('button', { name: 'Cambiar tema' }).click();
+  const after = await page.locator('html').getAttribute('data-theme');
+  expect(after).not.toBe(before);
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', after!);
+  await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  await expect(page.getByRole('button', { name: 'Iniciar sesión' })).toBeVisible();
+});
+
+test('diseño responsive: menú lateral en móvil', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page);
+  await expect(page.getByRole('navigation')).not.toBeInViewport();
+  await page.getByRole('button', { name: 'Abrir menú' }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Backups' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Backups' })).toBeVisible();
+});

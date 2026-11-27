@@ -1,0 +1,1359 @@
+#!/usr/bin/env bash
+# =============================================================================
+# DOGPANEL — instalador universal
+#
+# Instalación remota:
+#   curl -fsSL https://DOMINIO/installer/install.sh | sudo bash
+#
+# Instalación local:
+#   sudo ./installer/install.sh
+#
+# Comprobación:
+#   ./installer/install.sh --check
+#
+# Ayuda:
+#   ./installer/install.sh --help
+#
+# Para descarga automática:
+#   DOGPANEL_RELEASE_URL=https://dominio/paquete.tar.gz
+# =============================================================================
+
+set -Eeuo pipefail
+umask 022
+
+# =============================================================================
+# DESCARGA Y PREPARACIÓN DEL PAQUETE
+# =============================================================================
+
+DP_INSTALLER_VERSION="1.0.0"
+
+DP_DOWNLOAD_DIR=""
+DP_REMOTE_INSTALL=0
+DP_ORIGINAL_ARGS=("$@")
+
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+SCRIPT_DIR=""
+BUNDLE_DIR=""
+TPL_DIR=""
+
+cleanup_download() {
+  if [[ -n "${DP_DOWNLOAD_DIR:-}" &&
+        -d "$DP_DOWNLOAD_DIR" &&
+        "$DP_REMOTE_INSTALL" == 1 ]]; then
+    rm -rf -- "$DP_DOWNLOAD_DIR"
+  fi
+}
+
+trap cleanup_download EXIT
+
+installer_die() {
+  printf '\nERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+installer_info() {
+  printf '[DOGPANEL] %s\n' "$*"
+}
+
+installer_download() {
+  command -v curl >/dev/null 2>&1 ||
+    installer_die "Se necesita curl para descargar DOGPANEL."
+
+  command -v tar >/dev/null 2>&1 ||
+    installer_die "Se necesita tar para extraer DOGPANEL."
+
+  local url="${DOGPANEL_RELEASE_URL:-}"
+
+  [[ -n "$url" ]] ||
+    installer_die "No se configuró DOGPANEL_RELEASE_URL. Indique la URL del paquete completo."
+
+  [[ "$url" == https://* || "$url" == http://* ]] ||
+    installer_die "La URL del paquete debe utilizar HTTP o HTTPS."
+
+  DP_DOWNLOAD_DIR="$(mktemp -d /tmp/dogpanel-install.XXXXXX)"
+  chmod 0700 "$DP_DOWNLOAD_DIR"
+
+  local archive="${DP_DOWNLOAD_DIR}/dogpanel.tar.gz"
+
+  installer_info "Descargando paquete completo de DOGPANEL..."
+
+  curl \
+    --fail \
+    --silent \
+    --show-error \
+    --location \
+    --retry 3 \
+    --connect-timeout 15 \
+    --max-time 900 \
+    "$url" \
+    -o "$archive" ||
+    installer_die "No se pudo descargar el paquete."
+
+  [[ -s "$archive" ]] ||
+    installer_die "El paquete descargado está vacío."
+
+  tar -tzf "$archive" >/dev/null 2>&1 ||
+    installer_die "El archivo descargado no es un paquete TAR.GZ válido."
+
+  mkdir -p "${DP_DOWNLOAD_DIR}/extract"
+
+  tar \
+    --extract \
+    --gzip \
+    --file "$archive" \
+    --directory "${DP_DOWNLOAD_DIR}/extract" \
+    --no-same-owner
+
+  local found=""
+
+  if [[ -d "${DP_DOWNLOAD_DIR}/extract/installer/lib" ]]; then
+    found="${DP_DOWNLOAD_DIR}/extract"
+  else
+    local candidate
+
+    while IFS= read -r -d '' candidate; do
+      if [[ -d "${candidate}/installer/lib" ]]; then
+        found="$candidate"
+        break
+      fi
+    done < <(
+      find "${DP_DOWNLOAD_DIR}/extract" \
+        -mindepth 1 \
+        -maxdepth 3 \
+        -type d \
+        -print0
+    )
+  fi
+
+  [[ -n "$found" ]] ||
+    installer_die "El paquete no contiene installer/lib."
+
+  [[ -f "${found}/installer/lib/common.sh" ]] ||
+    installer_die "Falta installer/lib/common.sh."
+
+  [[ -f "${found}/installer/lib/detect.sh" ]] ||
+    installer_die "Falta installer/lib/detect.sh."
+
+  [[ -f "${found}/installer/lib/packages.sh" ]] ||
+    installer_die "Falta installer/lib/packages.sh."
+
+  [[ -f "${found}/installer/lib/configure.sh" ]] ||
+    installer_die "Falta installer/lib/configure.sh."
+
+  BUNDLE_DIR="$found"
+  SCRIPT_DIR="${BUNDLE_DIR}/installer"
+  TPL_DIR="${SCRIPT_DIR}/templates"
+
+  installer_info "Paquete descargado y validado."
+}
+
+installer_prepare() {
+
+  # Detectar ejecución desde paquete local.
+  if [[ -f "$SCRIPT_SOURCE" ]]; then
+
+    local source_dir
+
+    source_dir="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+
+    if [[ -d "${source_dir}/lib" &&
+          -f "${source_dir}/lib/common.sh" ]]; then
+
+      SCRIPT_DIR="$source_dir"
+      BUNDLE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+      TPL_DIR="${SCRIPT_DIR}/templates"
+
+    elif [[ -d "${source_dir}/installer/lib" &&
+            -f "${source_dir}/installer/lib/common.sh" ]]; then
+
+      BUNDLE_DIR="$source_dir"
+      SCRIPT_DIR="${BUNDLE_DIR}/installer"
+      TPL_DIR="${SCRIPT_DIR}/templates"
+
+    fi
+  fi
+
+  # Detectar instalación remota o incompleta.
+  if [[ ! -f "${SCRIPT_DIR}/lib/common.sh" ]]; then
+    DP_REMOTE_INSTALL=1
+
+    installer_info "No se encontró el paquete completo."
+    installer_download
+  fi
+
+  [[ -f "${SCRIPT_DIR}/lib/common.sh" ]] ||
+    installer_die "No se encuentra installer/lib/common.sh."
+
+  [[ -f "${SCRIPT_DIR}/lib/detect.sh" ]] ||
+    installer_die "No se encuentra installer/lib/detect.sh."
+
+  [[ -f "${SCRIPT_DIR}/lib/packages.sh" ]] ||
+    installer_die "No se encuentra installer/lib/packages.sh."
+
+  [[ -f "${SCRIPT_DIR}/lib/configure.sh" ]] ||
+    installer_die "No se encuentra installer/lib/configure.sh."
+
+  export DOGPANEL_BUNDLE_DIR="$BUNDLE_DIR"
+}
+
+# =============================================================================
+# PREPARAR ENTORNO
+# =============================================================================
+
+installer_prepare
+
+# Bibliotecas del instalador.
+. "${SCRIPT_DIR}/lib/common.sh"
+. "${SCRIPT_DIR}/lib/detect.sh"
+. "${SCRIPT_DIR}/lib/packages.sh"
+. "${SCRIPT_DIR}/lib/configure.sh"
+
+# =============================================================================
+# OPCIONES
+# =============================================================================
+
+OPT_CHECK=0
+OPT_PROFILE=""
+OPT_PORT=""
+OPT_API_PORT=""
+OPT_ACCESS_IP=""
+OPT_ALLOW=""
+OPT_ADMIN_USER=""
+OPT_ADMIN_EMAIL=""
+OPT_ADMIN_PW_FILE=""
+OPT_CERTBOT=""
+OPT_FAIL2BAN=""
+OPT_ALLOW_UNSUPPORTED=0
+OPT_BUILD=0
+OPT_NO_FIREWALL=0
+OPT_PUBLIC_IP_LOOKUP=""
+REGEN_CERT=0
+MAX_UPLOAD_MB=50
+
+INSTALLED_PACKAGES=()
+EXTRA_SAN_IPS=()
+PG_CREATED=0
+
+usage() {
+  cat <<EOF
+DOGPANEL — instalador universal
+
+Uso: sudo $0 [opciones]
+
+  --check                      Solo detección y compatibilidad.
+  -y, --yes                    Instalación desatendida.
+  --profile LITE|STANDARD|PERFORMANCE
+  --port N                     Puerto HTTPS del panel (8443).
+  --api-port N                 Puerto interno de la API (3100).
+  --access-ip IP               IP de acceso al panel.
+  --allow lan|ssh|any|CIDR[,CIDR...]
+  --no-firewall                No modificar el firewall.
+  --admin-user NOMBRE          Usuario administrador.
+  --admin-email EMAIL
+  --admin-password-file RUTA   Archivo con la contraseña.
+  --with-certbot
+  --without-certbot
+  --with-fail2ban
+  --without-fail2ban
+  --public-ip-lookup
+  --no-public-ip-lookup
+  --regen-cert
+  --build
+  --allow-unsupported
+  -h, --help
+
+Descarga remota:
+  DOGPANEL_RELEASE_URL=https://dominio/paquete.tar.gz
+
+EOF
+}
+
+require_argument() {
+  local option="$1"
+  local value="${2-}"
+
+  [[ -n "$value" ]] || die "La opción ${option} necesita un argumento."
+}
+
+while (( $# )); do
+  case "$1" in
+    --check)
+      OPT_CHECK=1
+      ;;
+
+    -y|--yes)
+      DP_ASSUME_YES=1
+      ;;
+
+    --profile)
+      require_argument "$1" "${2-}"
+      OPT_PROFILE="${2^^}"
+      shift
+      ;;
+
+    --port)
+      require_argument "$1" "${2-}"
+      OPT_PORT="$2"
+      shift
+      ;;
+
+    --api-port)
+      require_argument "$1" "${2-}"
+      OPT_API_PORT="$2"
+      shift
+      ;;
+
+    --access-ip)
+      require_argument "$1" "${2-}"
+      OPT_ACCESS_IP="$2"
+      shift
+      ;;
+
+    --allow)
+      require_argument "$1" "${2-}"
+      OPT_ALLOW="$2"
+      shift
+      ;;
+
+    --no-firewall)
+      OPT_NO_FIREWALL=1
+      ;;
+
+    --admin-user)
+      require_argument "$1" "${2-}"
+      OPT_ADMIN_USER="$2"
+      shift
+      ;;
+
+    --admin-email)
+      require_argument "$1" "${2-}"
+      OPT_ADMIN_EMAIL="$2"
+      shift
+      ;;
+
+    --admin-password-file)
+      require_argument "$1" "${2-}"
+      OPT_ADMIN_PW_FILE="$2"
+      shift
+      ;;
+
+    --with-certbot)
+      OPT_CERTBOT=1
+      ;;
+
+    --without-certbot)
+      OPT_CERTBOT=0
+      ;;
+
+    --with-fail2ban)
+      OPT_FAIL2BAN=1
+      ;;
+
+    --without-fail2ban)
+      OPT_FAIL2BAN=0
+      ;;
+
+    --public-ip-lookup)
+      OPT_PUBLIC_IP_LOOKUP=1
+      ;;
+
+    --no-public-ip-lookup)
+      OPT_PUBLIC_IP_LOOKUP=0
+      ;;
+
+    --regen-cert)
+      REGEN_CERT=1
+      ;;
+
+    --build)
+      OPT_BUILD=1
+      ;;
+
+    --allow-unsupported)
+      OPT_ALLOW_UNSUPPORTED=1
+      ;;
+
+    -h|--help)
+      usage
+      exit 0
+      ;;
+
+    *)
+      usage
+      die "Opción desconocida: $1"
+      ;;
+  esac
+
+  shift
+done
+
+# =============================================================================
+# VALIDACIONES
+# =============================================================================
+
+if [[ -n "$OPT_PROFILE" ]]; then
+  case "$OPT_PROFILE" in
+    LITE|STANDARD|PERFORMANCE) ;;
+    *) die "Perfil inválido: ${OPT_PROFILE}" ;;
+  esac
+fi
+
+if [[ -n "$OPT_PORT" ]]; then
+  valid_port "$OPT_PORT" || die "Puerto HTTPS inválido: ${OPT_PORT}"
+  (( OPT_PORT >= 1024 )) || [[ "$OPT_PORT" == 443 ]] ||
+    die "El puerto HTTPS debe ser 443 o superior a 1023."
+  [[ "$OPT_PORT" != 80 ]] || die "El puerto 80 está reservado para los sitios."
+fi
+
+if [[ -n "$OPT_API_PORT" ]]; then
+  valid_port "$OPT_API_PORT" || die "Puerto de API inválido: ${OPT_API_PORT}"
+  (( OPT_API_PORT >= 1024 )) || die "El puerto de API debe ser superior a 1023."
+fi
+
+if [[ -n "$OPT_ACCESS_IP" ]]; then
+  valid_ipv4 "$OPT_ACCESS_IP" || die "IP de acceso inválida: ${OPT_ACCESS_IP}"
+fi
+
+if [[ -n "$OPT_ADMIN_USER" ]]; then
+  valid_panel_user "$OPT_ADMIN_USER" || die "Nombre de administrador inválido."
+fi
+
+if [[ -n "$OPT_ADMIN_EMAIL" ]]; then
+  valid_email "$OPT_ADMIN_EMAIL" || die "Email inválido."
+fi
+
+# =============================================================================
+# MANEJO DE ERRORES
+# =============================================================================
+
+CURRENT_STEP="inicio"
+
+on_error() {
+  local code=$?
+  local line="${BASH_LINENO[0]:-?}"
+  local logfile="${DP_LOG_FILE:-/tmp/dogpanel-install.log}"
+
+  trap - ERR
+
+  printf '\n'
+
+  error "La instalación falló en el paso: ${CURRENT_STEP} (línea ${line}, código ${code})."
+  error "Registro completo: ${logfile}"
+
+  cat >&2 <<EOF
+
+  Cómo recuperarse:
+   • Revise el registro para identificar la causa.
+   • Corrija el problema y vuelva a ejecutar el instalador.
+   • Los archivos modificados pueden tener copias *.bak-<fecha>.
+   • No ejecute la desinstalación para intentar reparar una instalación.
+
+EOF
+
+  exit "$code"
+}
+
+trap on_error ERR
+
+STEP_N=0
+STEP_TOTAL=26
+
+step() {
+  STEP_N=$((STEP_N + 1))
+  CURRENT_STEP="$*"
+
+  printf '\n%s\n' "${C_BOLD}[${STEP_N}/${STEP_TOTAL}]${C_RESET} ${C_BOLD}$*${C_RESET}"
+
+  log_raw "---- PASO ${STEP_N}/${STEP_TOTAL}: $*"
+}
+
+# =============================================================================
+# CONFIGURACIÓN INTERACTIVA
+# =============================================================================
+
+choose_profile() {
+  if [[ -n "$OPT_PROFILE" ]]; then
+    apply_profile "$OPT_PROFILE"
+    return
+  fi
+
+  title "Perfil de instalación"
+
+  cat <<EOF
+  1) LITE         ~2 GB RAM
+  2) STANDARD     ~4 GB RAM
+  3) PERFORMANCE  ≥8 GB RAM
+EOF
+
+  local def=2
+  local ans
+
+  case "$PROFILE_RECOMMENDED" in
+    LITE) def=1 ;;
+    STANDARD) def=2 ;;
+    PERFORMANCE) def=3 ;;
+  esac
+
+  info "Recomendado: ${PROFILE_RECOMMENDED} (${HW_RAM_MB} MB RAM)"
+
+  while true; do
+    ask ans "Elija un perfil (1-3)" "$def"
+
+    case "$ans" in
+      1) apply_profile LITE; break ;;
+      2) apply_profile STANDARD; break ;;
+      3) apply_profile PERFORMANCE; break ;;
+      *) warn "Seleccione 1, 2 o 3." ;;
+    esac
+  done
+}
+
+choose_ports() {
+  local prev_port
+  local p
+
+  prev_port="$(conf_get DP_PANEL_PORT 2>/dev/null || true)"
+
+  PANEL_PORT="${OPT_PORT:-${prev_port:-8443}}"
+
+  while true; do
+    if [[ -z "$OPT_PORT" ]]; then
+      ask PANEL_PORT "Puerto HTTPS del panel" "$PANEL_PORT"
+    fi
+
+    valid_port "$PANEL_PORT" || {
+      [[ -n "$OPT_PORT" ]] && die "Puerto HTTPS inválido."
+      warn "Puerto inválido."
+      PANEL_PORT=8443
+      continue
+    }
+
+    (( PANEL_PORT >= 1024 )) || [[ "$PANEL_PORT" == 443 ]] || {
+      [[ -n "$OPT_PORT" ]] && die "Use 443 o un puerto igual o superior a 1024."
+      warn "Use 443 o un puerto igual o superior a 1024."
+      PANEL_PORT=8443
+      continue
+    }
+
+    [[ "$PANEL_PORT" != 80 ]] || {
+      [[ -n "$OPT_PORT" ]] && die "El puerto 80 está reservado para los sitios."
+      warn "El puerto 80 está reservado para los sitios."
+      PANEL_PORT=8443
+      continue
+    }
+
+    if port_in_use "$PANEL_PORT" && [[ "$PANEL_PORT" != "$prev_port" ]]; then
+      warn "El puerto ${PANEL_PORT} está ocupado por: $(port_owner "$PANEL_PORT" || echo desconocido)"
+
+      [[ -n "$OPT_PORT" ]] && die "Elija otro puerto con --port."
+      [[ "$DP_ASSUME_YES" == 1 ]] && die "El puerto predeterminado está ocupado. Indique otro con --port."
+
+      PANEL_PORT=8443
+      continue
+    fi
+
+    break
+  done
+
+  p="${OPT_API_PORT:-$(conf_get DP_API_PORT 2>/dev/null || echo 3100)}"
+
+  valid_port "$p" || die "Puerto de API inválido."
+  (( p >= 1024 )) || die "El puerto de API debe ser superior a 1023."
+
+  if port_in_use "$p"; then
+    if [[ -n "$OPT_API_PORT" ]]; then
+      die "El puerto interno de API ${p} ya está ocupado."
+    fi
+
+    if [[ "$p" == "$(conf_get DP_API_PORT 2>/dev/null || true)" ]]; then
+      die "El puerto de API configurado (${p}) está ocupado."
+    fi
+
+    while port_in_use "$p"; do
+      (( p < 65535 )) || die "No hay puertos disponibles para la API."
+      p=$((p + 1))
+    done
+  fi
+
+  API_PORT="$p"
+}
+
+choose_access() {
+  title "Acceso por IP y HTTPS"
+
+  if (( ${#NET_PUBLIC_IPS[@]} == 0 )); then
+    local lookup="${OPT_PUBLIC_IP_LOOKUP}"
+
+    if [[ -z "$lookup" ]]; then
+      if confirm "No hay IP pública en las interfaces. ¿Consultar api.ipify.org?" n; then
+        lookup=1
+      else
+        lookup=0
+      fi
+    fi
+
+    if [[ "$lookup" == 1 ]]; then
+      local pub
+
+      pub="$(curl -fsS --max-time 6 --proto '=https' https://api.ipify.org 2>/dev/null || true)"
+
+      if valid_ipv4 "$pub"; then
+        NET_DETECTED_PUBLIC="$pub"
+        info "IP pública externa: ${pub}"
+        EXTRA_SAN_IPS+=("$pub")
+      else
+        warn "No se pudo determinar una IP pública válida."
+      fi
+    fi
+  fi
+
+  local candidates=("${NET_PRIVATE_IPS[@]}" "${NET_PUBLIC_IPS[@]}")
+  local def="${OPT_ACCESS_IP:-$(conf_get DP_ACCESS_IP 2>/dev/null || true)}"
+
+  [[ -n "$def" ]] || def="${candidates[0]:-127.0.0.1}"
+
+  if [[ -z "$OPT_ACCESS_IP" ]] && (( ${#candidates[@]} > 0 )); then
+    info "Direcciones disponibles: ${candidates[*]}"
+  fi
+
+  while true; do
+    ACCESS_IP="$def"
+
+    if [[ -z "$OPT_ACCESS_IP" ]]; then
+      ask ACCESS_IP "IP de acceso al panel" "$def"
+    fi
+
+    if valid_ipv4 "$ACCESS_IP"; then
+      break
+    fi
+
+    [[ -n "$OPT_ACCESS_IP" ]] && die "IP de acceso inválida."
+    [[ "$DP_ASSUME_YES" == 1 ]] && die "La IP predeterminada no es válida."
+
+    warn "IP inválida."
+    def="${candidates[0]:-127.0.0.1}"
+  done
+
+  ACCESS_IP_URL="$ACCESS_IP"
+
+  [[ " ${candidates[*]} " == *" ${ACCESS_IP} "* ]] || EXTRA_SAN_IPS+=("$ACCESS_IP")
+
+  local choice="${OPT_ALLOW}"
+
+  if [[ -z "$choice" ]]; then
+    title "¿Desde dónde se podrá acceder al panel?"
+
+    local n=1
+    local opts=()
+
+    if (( ${#NET_LAN_CIDRS[@]} )); then
+      echo "  ${n}) Solo red local: ${NET_LAN_CIDRS[*]}"
+      opts+=(lan)
+      n=$((n + 1))
+    fi
+
+    if [[ -n "$NET_SSH_CLIENT_IP" ]]; then
+      echo "  ${n}) Solo mi IP actual: ${NET_SSH_CLIENT_IP}"
+      opts+=(ssh)
+      n=$((n + 1))
+    fi
+
+    echo "  ${n}) IPs o redes concretas (CIDR)"
+    opts+=(custom)
+    n=$((n + 1))
+
+    echo "  ${n}) Cualquier origen (público)"
+    opts+=(any)
+
+    local ans
+
+    while true; do
+      ask ans "Opción" "1"
+
+      if [[ "$ans" =~ ^[0-9]+$ ]] &&
+        (( ans >= 1 && ans <= ${#opts[@]} )); then
+        choice="${opts[$((ans - 1))]}"
+        break
+      fi
+
+      warn "Opción inválida."
+    done
+
+    if [[ "$choice" == custom ]]; then
+      ask choice "CIDR separados por comas" ""
+    fi
+
+    if [[ "$choice" == any ]]; then
+      local typed
+
+      ask typed "Escriba PUBLICO para confirmar el acceso desde cualquier IP" ""
+
+      [[ "$typed" == PUBLICO ]] || die "Acceso público no confirmado."
+    fi
+  fi
+
+  case "$choice" in
+    lan)
+      (( ${#NET_LAN_CIDRS[@]} )) || die "No se detectó ninguna red local."
+      ALLOWED_SOURCES="${NET_LAN_CIDRS[*]}"
+      ;;
+
+    ssh)
+      [[ -n "$NET_SSH_CLIENT_IP" ]] || die "No hay sesión SSH detectada."
+      ALLOWED_SOURCES="$NET_SSH_CLIENT_IP"
+      ;;
+
+    any)
+      ALLOWED_SOURCES="any"
+      ;;
+
+    *)
+      local s
+      local list=()
+
+      IFS=',' read -r -a list <<<"$choice"
+
+      ALLOWED_SOURCES=""
+
+      for s in "${list[@]}"; do
+        s="${s// /}"
+
+        [[ -z "$s" ]] && continue
+
+        valid_cidr "$s" || die "Origen inválido: ${s}"
+
+        ALLOWED_SOURCES+="${ALLOWED_SOURCES:+ }${s}"
+      done
+
+      [[ -n "$ALLOWED_SOURCES" ]] || die "No se indicó ningún origen."
+      ;;
+  esac
+
+  FW_SKIP="$OPT_NO_FIREWALL"
+
+  if [[ "$FW_ACTIVE" == 1 &&
+        "$FW_SKIP" == 0 &&
+        ( "$FW_BACKEND" == ufw || "$FW_BACKEND" == firewalld ) ]]; then
+
+    confirm "¿Añadir regla TCP ${PANEL_PORT} desde ${ALLOWED_SOURCES}?" s || FW_SKIP=1
+  fi
+}
+
+choose_optional() {
+  local def_cb
+  local def_f2b
+
+  case "$PROFILE" in
+    LITE)
+      def_cb=n
+      def_f2b=s
+      ;;
+    *)
+      def_cb=s
+      def_f2b=s
+      ;;
+  esac
+
+  if [[ -z "$OPT_CERTBOT" ]]; then
+    if confirm "¿Instalar Certbot?" "$def_cb"; then
+      OPT_CERTBOT=1
+    else
+      OPT_CERTBOT=0
+    fi
+  fi
+
+  if [[ -z "$OPT_FAIL2BAN" ]]; then
+    if confirm "¿Instalar Fail2ban?" "$def_f2b"; then
+      OPT_FAIL2BAN=1
+    else
+      OPT_FAIL2BAN=0
+    fi
+  fi
+}
+
+choose_admin() {
+  ADMIN_NEEDED=1
+
+  if [[ "$PREV_INSTALL" == 1 ]] &&
+    [[ "$(admin_count 2>/dev/null || echo 0)" =~ ^[1-9] ]]; then
+
+    ADMIN_NEEDED=0
+
+    info "Ya existe un administrador. Se conservará."
+    return
+  fi
+
+  title "Cuenta de administrador del panel"
+
+  ADMIN_USER="${OPT_ADMIN_USER:-admin}"
+
+  while true; do
+    if [[ -z "$OPT_ADMIN_USER" ]]; then
+      ask ADMIN_USER "Usuario administrador" "$ADMIN_USER"
+    fi
+
+    valid_panel_user "$ADMIN_USER" && break
+
+    [[ -n "$OPT_ADMIN_USER" ]] && die "Usuario administrador inválido."
+    warn "Usuario inválido."
+  done
+
+  ADMIN_EMAIL="$OPT_ADMIN_EMAIL"
+
+  if [[ -z "$ADMIN_EMAIL" && "$DP_ASSUME_YES" != 1 ]]; then
+    ask ADMIN_EMAIL "Email (opcional)" ""
+  fi
+
+  [[ -z "$ADMIN_EMAIL" ]] || valid_email "$ADMIN_EMAIL" || die "Email inválido."
+
+  if [[ -n "$OPT_ADMIN_PW_FILE" ]]; then
+    [[ -r "$OPT_ADMIN_PW_FILE" ]] || die "No se puede leer el archivo de contraseña."
+
+    IFS= read -r ADMIN_PW <"$OPT_ADMIN_PW_FILE" || true
+
+    check_password "$ADMIN_PW" "$ADMIN_USER" ||
+      die "La contraseña no cumple la política: ${PW_ERRORS[*]}"
+
+    return
+  fi
+
+  [[ "$DP_ASSUME_YES" == 1 ]] && die "En modo desatendido indique --admin-password-file."
+
+  info "Política: mínimo 12 caracteres, mayúscula, minúscula, número y símbolo."
+
+  local pw2
+
+  while true; do
+    ask_secret ADMIN_PW "Contraseña"
+
+    if ! check_password "$ADMIN_PW" "$ADMIN_USER"; then
+      warn "Contraseña insegura. Falta: ${PW_ERRORS[*]}"
+      continue
+    fi
+
+    ask_secret pw2 "Repita la contraseña"
+
+    [[ "$ADMIN_PW" == "$pw2" ]] && break
+
+    warn "Las contraseñas no coinciden."
+  done
+
+  unset pw2
+}
+
+# =============================================================================
+# RESUMEN
+# =============================================================================
+
+print_plan() {
+  plan_packages
+  plan_node
+
+  title "Resumen de la instalación"
+
+  printf '  %-26s %s\n' "Versión:" "DOGPANEL ${DP_VERSION}"
+
+  printf '  %-26s %s\n' "Perfil:" \
+    "${PROFILE} (API ${API_MEM_MB} MB · agente ${AGENT_MEM_MB} MB)"
+
+  printf '  %-26s %s\n' "URL de acceso:" \
+    "https://${ACCESS_IP_URL}:${PANEL_PORT}"
+
+  printf '  %-26s %s\n' "Orígenes permitidos:" "$ALLOWED_SOURCES"
+
+  printf '  %-26s %s\n' "Puertos:" \
+    "${PANEL_PORT}/tcp · 127.0.0.1:${API_PORT} · 80/443"
+
+  printf '  %-26s %s\n' "Paquetes:" \
+    "${PLAN_PACKAGES[*]:-ninguno}"
+
+  printf '  %-26s %s\n' "Node.js:" \
+    "${NODE_SOURCE} (${NODE_BIN})"
+
+  printf '  %-26s %s\n' "Firewall:" \
+    "${FW_BACKEND} (skip=${FW_SKIP})"
+
+  printf '  %-26s %s\n' "Administrador:" \
+    "$( [[ "$ADMIN_NEEDED" == 1 ]] && echo "$ADMIN_USER" || echo existente )"
+
+  title "Cambios en el sistema"
+
+  cat <<EOF
+  Programa:       ${DP_PREFIX}
+  Configuración:  ${DP_ETC}
+  Estado:         ${DP_STATE}
+  Logs:           ${DP_LOGDIR}
+  Sitios:         ${DP_SITES}
+  Backups:        ${DP_BACKUPS}
+
+  Usuario:        ${DP_USER}
+  Base de datos:  ${DP_USER}
+  Servicios:      dogpanel-agent y dogpanel-api
+  Web:            Nginx
+  TLS:            Certificado autofirmado
+EOF
+
+  return 0
+}
+
+# =============================================================================
+# COMPILACIÓN
+# =============================================================================
+
+build_from_source() {
+  have node || die "Node.js no está instalado."
+  ver_ge "$(node -v | sed 's/^v//')" "$NODE_MIN" ||
+    die "Se necesita Node.js >= ${NODE_MIN}."
+
+  have pnpm || die "pnpm no está instalado."
+
+  local builder="${SUDO_USER:-}"
+
+  [[ -n "$builder" && "$builder" != root ]] ||
+    die "Ejecute con sudo desde un usuario normal para compilar."
+
+  info "Compilando como ${builder}."
+
+  runuser -u "$builder" -- bash -c \
+    'cd "$1" && pnpm install --frozen-lockfile && pnpm build' \
+    _ "$BUNDLE_DIR" >>"$DP_LOG_FILE" 2>&1 ||
+    die "La compilación falló. Revise ${DP_LOG_FILE}."
+
+  ok "Compilación completada."
+}
+
+# =============================================================================
+# RESULTADO
+# =============================================================================
+
+print_result() {
+  local good="$1"
+  local ips="${NET_PRIVATE_IPS[*]:-—}"
+
+  printf '\n'
+
+  if [[ "$good" == 1 ]]; then
+    printf '%s\n' "${C_GREEN}${C_BOLD}  ✔ INSTALACIÓN COMPLETADA${C_RESET}"
+  else
+    printf '%s\n' "${C_RED}${C_BOLD}  ✖ INSTALACIÓN COMPLETADA CON ERRORES${C_RESET}"
+  fi
+
+  cat <<EOF
+
+  Acceso
+    URL:                 https://${ACCESS_IP_URL}:${PANEL_PORT}
+    IP local:            ${ips}
+    IP pública:          ${NET_PUBLIC_IPS[*]:-${NET_DETECTED_PUBLIC:-no detectada}}
+    Puerto HTTPS:        ${PANEL_PORT}
+    Orígenes permitidos: ${ALLOWED_SOURCES}
+    Administrador:       ${ADMIN_USER:-(existente)}
+
+  Certificado
+    Certificado:         ${DP_ETC}/tls/panel.crt
+    Clave privada:       ${DP_ETC}/tls/panel.key
+    Huella SHA-256:      $(openssl x509 -in "${DP_ETC}/tls/panel.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+
+  Servicios
+    dogpanel-agent:      $(systemctl is-active dogpanel-agent 2>/dev/null || true)
+    dogpanel-api:        $(systemctl is-active dogpanel-api 2>/dev/null || true)
+    nginx:               $(systemctl is-active nginx 2>/dev/null || true)
+    postgresql:          $(systemctl is-active postgresql 2>/dev/null || true)
+
+  Ubicaciones
+    Programa:            ${DP_PREFIX}/current
+    Configuración:       ${DP_ETC}
+    Logs:                ${DP_LOGDIR}
+    Sitios:              ${DP_SITES}
+    Backups:             ${DP_BACKUPS}
+
+  Comandos
+    sudo dogpanel status
+    sudo dogpanel doctor
+    sudo dogpanel logs api
+    sudo dogpanel restart
+    sudo dogpanel reset-password <usuario>
+EOF
+}
+
+# =============================================================================
+# PROGRAMA PRINCIPAL
+# =============================================================================
+
+main() {
+
+  if [[ "$OPT_CHECK" == 1 ]]; then
+    DP_LOG_FILE="/dev/null"
+
+    banner
+
+    detect_all
+    print_detection
+
+    title "Evaluación"
+
+    local okc=1
+
+    detect_systemd || {
+      error "systemd no está disponible."
+      okc=0
+    }
+
+    [[ "$OS_SUPPORT" != unsupported ]] || {
+      error "$OS_SUPPORT_REASON"
+      okc=0
+    }
+
+    [[ "$ARCH_SUPPORTED" == 1 ]] || {
+      error "$ARCH_REASON"
+      okc=0
+    }
+
+    (( HW_RAM_MB >= 900 )) || {
+      error "Memoria insuficiente: ${HW_RAM_MB} MB."
+      okc=0
+    }
+
+    info "Perfil recomendado: ${PROFILE_RECOMMENDED}"
+
+    port_in_use 8443 &&
+      warn "El puerto 8443 está ocupado. Puede usar --port."
+
+    if ! have nginx &&
+      { [[ "$SVC_APACHE" == activo ]] || port_in_use 80; }; then
+
+      error "Conflicto con Apache u otro servicio en el puerto 80."
+      okc=0
+    fi
+
+    [[ "$SVC_DOCKER" == activo ]] &&
+      info "Docker está activo. DOGPANEL no lo modifica."
+
+    if resolve_artifacts; then
+      ok "Artefactos compilados presentes."
+    else
+      warn "No hay artefactos compilados. Use pnpm release o --build."
+    fi
+
+    if (( okc )); then
+      ok "El sistema cumple los requisitos."
+    else
+      error "El sistema NO cumple los requisitos."
+    fi
+
+    exit $(( okc ? 0 : 1 ))
+  fi
+
+  require_root
+
+  cd /
+
+  install -d -m 0771 "$DP_LOGDIR"
+
+  DP_LOG_FILE="${DP_LOGDIR}/install.log"
+
+  touch "$DP_LOG_FILE"
+  chmod 0640 "$DP_LOG_FILE"
+
+  log_raw "======== Instalación iniciada ========"
+
+  banner
+
+  step "Verificar privilegios"
+
+  ok "Ejecutando como root."
+
+  step "Verificar compatibilidad"
+
+  detect_all
+  print_detection
+
+  detect_systemd ||
+    die "systemd no está disponible. DOGPANEL requiere systemd."
+
+  [[ "$ARCH_SUPPORTED" == 1 ]] ||
+    die "Arquitectura no soportada: ${ARCH_REASON}"
+
+  [[ "$OS_FAMILY" != unknown && "$PKG_MANAGER" != unknown ]] ||
+    die "Distribución sin gestor de paquetes compatible."
+
+  if [[ "$OS_SUPPORT" == unsupported ]]; then
+    if [[ "$OPT_ALLOW_UNSUPPORTED" == 1 ]]; then
+      warn "${OS_SUPPORT_REASON}. Continuando bajo su responsabilidad."
+    else
+      die "${OS_SUPPORT_REASON}. Use --allow-unsupported si acepta el riesgo."
+    fi
+  fi
+
+  ok "Sistema compatible: ${OS_PRETTY} (${ARCH})."
+
+  step "Detectar instalaciones previas"
+
+  case "$PREV_INSTALL" in
+    1)
+      warn "DOGPANEL ${PREV_VERSION} ya está instalado."
+
+      confirm "¿Reparar la instalación conservando datos y configuración?" n ||
+        {
+          info "Operación cancelada."
+          exit 0
+        }
+      ;;
+
+    2)
+      warn "Se detectaron restos de una instalación incompleta."
+      ;;
+
+    *)
+      ok "No hay instalaciones previas."
+      ;;
+  esac
+
+  step "Verificar recursos"
+
+  (( HW_RAM_MB >= 900 )) ||
+    die "Memoria insuficiente: ${HW_RAM_MB} MB."
+
+  (( HW_RAM_MB >= 1800 || HW_SWAP_MB >= 1024 )) ||
+    warn "Se recomienda crear 1-2 GB de swap."
+
+  (( ${HW_DISK_OPT_MB:-0} >= 1024 )) ||
+    die "Espacio insuficiente en /opt."
+
+  (( ${HW_DISK_VAR_MB:-0} >= 2048 )) ||
+    die "Espacio insuficiente en /var."
+
+  if [[ "$SVC_APACHE" == activo ]] && ! have nginx; then
+    die "Apache está activo. No se instalará Nginx mientras exista ese conflicto."
+  fi
+
+  if ! have nginx && port_in_use 80; then
+    die "El puerto 80 está ocupado. Libérelo antes de continuar."
+  fi
+
+  if ! resolve_artifacts; then
+    if [[ "$OPT_BUILD" == 1 ]] ||
+      confirm "No hay artefactos compilados. ¿Compilar ahora?" n; then
+
+      build_from_source
+
+      resolve_artifacts ||
+        die "La compilación no produjo los artefactos esperados."
+    else
+      die "Faltan artefactos compilados. Genere el paquete con pnpm release."
+    fi
+  fi
+
+  DP_VERSION="$(bundle_version)"
+
+  [[ "$DP_VERSION" =~ ^[0-9A-Za-z.+-]+$ ]] ||
+    die "Versión del paquete inválida."
+
+  ok "Recursos suficientes. DOGPANEL ${DP_VERSION}."
+
+  choose_profile
+  choose_ports
+  choose_access
+  choose_optional
+  choose_admin
+
+  print_plan
+
+  printf '\n'
+
+  confirm "¿Aplicar estos cambios en el sistema?" s ||
+    {
+      info "Instalación cancelada."
+      exit 0
+    }
+
+  step "Instalar dependencias"
+
+  local pkgs
+
+  pkgs="$(pkgs_base) $(pkgs_nginx) $(pkgs_postgres)"
+
+  [[ "$OPT_CERTBOT" == 1 ]] && pkgs+=" $(pkgs_certbot)"
+  [[ "$OPT_FAIL2BAN" == 1 ]] && pkgs+=" $(pkgs_fail2ban)"
+
+  pkg_install $pkgs
+
+  plan_node
+
+  if [[ "$NODE_SOURCE" == private-download ]]; then
+    install_private_node
+  else
+    ok "Node.js $(node_version_of "$NODE_BIN") (${NODE_SOURCE})."
+  fi
+
+  ok "Dependencias listas."
+
+  step "Crear estructura de directorios"
+
+  getent group "$DP_USER" >/dev/null ||
+    run groupadd --system "$DP_USER"
+
+  ensure_directories
+
+  step "Crear usuario del sistema dedicado"
+
+  ensure_system_user
+
+  chown "$DP_USER":"$DP_USER" "$DP_STATE"
+
+  step "Configurar PostgreSQL"
+
+  ensure_postgres_running
+
+  step "Crear base de datos"
+
+  ensure_database
+
+  step "Configurar variables de entorno y secretos"
+
+  ensure_agent_key
+  write_env_file
+
+  step "Instalar frontend"
+
+  install_release
+
+  [[ -d "${DP_PREFIX}/current/dist/web" ]] ||
+    die "No se encontró el frontend instalado."
+
+  ok "Frontend instalado."
+
+  step "Instalar API"
+
+  [[ -f "${DP_PREFIX}/current/dist/api/api.mjs" ]] ||
+    die "Falta api.mjs."
+
+  ok "API localizada."
+
+  step "Instalar agente"
+
+  [[ -f "${DP_PREFIX}/current/dist/agent/agent.mjs" ]] ||
+    die "Falta agent.mjs."
+
+  ok "Agente localizado."
+
+  step "Configurar servicios systemd"
+
+  write_units
+
+  step "Generar certificado TLS"
+
+  ensure_tls_cert
+
+  step "Configurar Nginx"
+
+  configure_nginx
+
+  step "Configurar firewall"
+
+  configure_firewall
+  configure_selinux
+
+  step "Configurar permisos"
+
+  chown -R root:root "${DP_PREFIX}/releases"
+
+  chmod 0640 "$DP_ENV" "${DP_ETC}/agent.key"
+  chmod 0600 "${DP_ETC}/tls/panel.key"
+
+  ok "Permisos aplicados."
+
+  step "Configurar logs y utilidades"
+
+  install_support_files
+
+  if [[ "$OPT_FAIL2BAN" == 1 ]]; then
+    configure_fail2ban
+  fi
+
+  step "Ejecutar migraciones"
+
+  run_migrations
+
+  step "Crear credenciales iniciales"
+
+  if [[ "$ADMIN_NEEDED" == 1 ]]; then
+
+    printf '%s\n%s\n%s\n' \
+      "$ADMIN_USER" \
+      "$ADMIN_PW" \
+      "$ADMIN_EMAIL" |
+      dp_cli create-admin >>"$DP_LOG_FILE" 2>&1 ||
+      die "No se pudo crear el administrador."
+
+    unset ADMIN_PW
+
+    ok "Administrador creado."
+  else
+    ok "Administrador existente conservado."
+  fi
+
+  step "Iniciar servicios"
+
+  start_services
+
+  ok "Servicios iniciados."
+
+  step "Configurar acceso web"
+
+  conf_set DP_VERSION "$DP_VERSION"
+  conf_set DP_PREFIX "$DP_PREFIX"
+  conf_set DP_NODE_BIN "$NODE_BIN"
+  conf_set DP_NODE_SOURCE "$NODE_SOURCE"
+  conf_set DP_PROFILE "$PROFILE"
+  conf_set DP_PANEL_PORT "$PANEL_PORT"
+  conf_set DP_API_PORT "$API_PORT"
+  conf_set DP_ACCESS_IP "$ACCESS_IP"
+  conf_set DP_ALLOWED "$ALLOWED_SOURCES"
+  conf_set DP_FW_APPLIED "${FW_APPLIED:-}"
+  conf_set DP_OS "${OS_ID} ${OS_VERSION}"
+  conf_set DP_ARCH "$ARCH"
+  conf_set DP_PG_INITIALIZED "$PG_CREATED"
+  conf_set DP_PKGS_INSTALLED "${INSTALLED_PACKAGES[*]:-}"
+
+  conf_set DP_INSTALLED_AT \
+    "$(conf_get DP_INSTALLED_AT 2>/dev/null || date -u +%FT%TZ)"
+
+  conf_set DP_UPDATED_AT "$(date -u +%FT%TZ)"
+
+  ok "Configuración guardada."
+
+  step "Verificar servicios"
+
+  local s
+  local all_ok=1
+
+  for s in dogpanel-agent dogpanel-api nginx postgresql; do
+    if systemctl is-active --quiet "$s"; then
+      ok "$s activo."
+    else
+      error "$s NO está activo."
+      all_ok=0
+    fi
+  done
+
+  step "Pruebas de salud"
+
+  if health_check; then
+    ok "API, HTTPS e interfaz web responden correctamente."
+  else
+    all_ok=0
+
+    error "Prueba de salud fallida."
+    error "API=${HEALTH_API} HTTPS=${HEALTH_HTTPS} UI=${HEALTH_UI}"
+  fi
+
+  step "Resultado"
+
+  print_result "$all_ok"
+
+  trap - ERR
+
+  (( all_ok )) || exit 1
+}
+
+main "$@"

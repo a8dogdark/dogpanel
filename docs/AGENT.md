@@ -1,0 +1,59 @@
+# Agente de administración
+
+El agente (`apps/agent`, servicio `dogpanel-agent`) es el único componente con privilegios de root. Ejecuta **exclusivamente** las acciones definidas en `packages/shared/src/agent-protocol.ts`.
+
+## Protocolo
+
+- Transporte: HTTP/1.1 sobre socket Unix `/run/dogpanel/agent.sock` (`0660 root:dogpanel`, directorio `0750`).
+- Petición: `POST /v1/action` con cuerpo `{"action","params","requestId","actor"}`.
+- Cabeceras obligatorias:
+  - `x-dp-timestamp`: milisegundos Unix (13 dígitos); se rechaza si difiere más de 60 s.
+  - `x-dp-nonce`: 32 hex aleatorios; se rechaza si ya se usó (anti-replay).
+  - `x-dp-signature`: `HMAC-SHA256(secreto, "<timestamp>.<nonce>.<cuerpo>")` en hex.
+- Respuesta: `{"ok", "requestId", "data" | "error":{code,message}, "dryRun"}`.
+- Códigos: 401 (firma/tiempo/replay), 403 `ACTION_NOT_ALLOWED`, 413 (tamaño), 422 `VALIDATION`, 400 (error de dominio), 502 `EXEC_FAILED`.
+
+## Acciones permitidas
+
+| Grupo | Acciones | Notas |
+|---|---|---|
+| Sistema | `agent.ping`, `system.info`, `system.metrics` | `/proc`, `os`, `statfs` |
+| Servicios | `services.list`, `services.control`, `services.diagnose` | Lista blanca: nginx, postgresql, mariadb/mysql, ssh/sshd, cron/crond, fail2ban, ufw, firewalld, redis, php*-fpm, dogpanel-app-*. Panel: solo lectura. SSH/PostgreSQL/firewall: no se pueden detener |
+| Sitios / Nginx | `sites.apply`, `sites.remove`, `sites.status`, `nginx.test`, `nginx.reload`, `nginx.status` | `apply` genera vhost + pool PHP o unidad systemd; `nginx -t` y reversión automática |
+| Apps | `apps.control`, `apps.wordpressInstall` | WordPress: descarga oficial + verificación SHA-1 publicada por wordpress.org |
+| Bases de datos | `db.status`, `db.list`, `db.create`, `db.drop`, `db.userCreate`, `db.userDrop`, `db.userPassword`, `db.grant`, `db.revoke` | SQL por stdin; MariaDB vía unix_socket como root; PostgreSQL vía `runuser -u postgres` |
+| Archivos | `files.list`, `files.read`, `files.write`, `files.mkdir`, `files.rename`, `files.delete`, `files.chmod` | Confinado a `/var/www/dogpanel/<slug>` |
+| SSL | `ssl.issue`, `ssl.renew`, `ssl.status` | certbot `--webroot` sobre `<sitio>/acme` |
+| SFTP | `sftp.create`, `sftp.delete`, `sftp.password`, `sftp.setEnabled` | Solo usuarios del grupo `dogpanel-sftp`; drop-in sshd validado con `sshd -t` |
+| Backups | `backup.create`, `backup.verify`, `backup.restore`, `backup.delete` | tar.gz + SHA-256 + manifest |
+| Cron | `cron.sync`, `cron.history` | Regenera `/etc/cron.d/dogpanel-jobs` completo |
+| Logs | `logs.sources`, `logs.read` | Lista blanca de fuentes |
+| Seguridad | `security.firewall`, `security.firewallAllow`, `security.firewallRemove`, `security.ports`, `security.fail2ban` | ufw y firewalld gestionables; nftables/iptables solo lectura |
+| Software | `software.detect`, `software.install` | Componentes y paquetes fijos por familia (apt/dnf) |
+
+Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama exec/shell/command/run/eval y que cada acción tiene manejador (el tipo `Registry` lo impone además en compilación).
+
+## Ejecutor
+
+`apps/agent/src/exec.ts`:
+- `BINARY_ALLOWLIST`: systemctl, journalctl, nginx, certbot, openssl, useradd/userdel/usermod/groupadd/chpasswd/id/getent, chown, tar, ss, ufw, firewall-cmd, nft, iptables, fail2ban-client, mariadb/mysql/mysqldump/mariadb-dump, psql/pg_dump/runuser, php/php-fpm, node, python3, sshd, apt-get, dpkg-query, dnf, rpm, curl, postgresql-setup.
+- Resolución a ruta absoluta en `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
+- `execFile` con `shell: false`, `PATH` fijo, `LANG=C`, tiempo límite y tamaño máximo de salida.
+- Opción `mutating`: en modo sandbox no se ejecuta.
+
+## Usuarios y permisos de los sitios
+
+- Cada sitio tiene un usuario/grupo `dp_<slug>` sin shell. El servidor web se añade a su grupo para leer los archivos.
+- `/var/www/dogpanel/<slug>` es de root (requisito del chroot SFTP); `public/`, `app/`, `tmp/`, `logs/` son del usuario del sitio (setgid).
+- PHP-FPM: un pool por sitio con ese usuario, `open_basedir` limitado a la carpeta del sitio y funciones de ejecución deshabilitadas.
+- Node/Python: unidad `dogpanel-app-<slug>.service` con `User=dp_<slug>`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`.
+
+## Auditoría
+
+`/var/log/dogpanel/agent-audit.log` (JSON por línea): acciones mutantes, rechazos y fallos de autenticación, con `password`, `contentBase64`, `secret` y `token` redactados.
+
+## Limitaciones conocidas
+
+- Operaciones de archivos ejecutadas como root sobre carpetas escribibles por el sitio: se mitigan symlinks con `realpath` + `O_NOFOLLOW`, pero existe una ventana TOCTOU teórica entre la comprobación y la operación. Para entornos multiusuario hostiles, considere ejecutar las operaciones de archivos como el usuario del sitio (pendiente).
+- Archivos subidos/descargados viajan en base64 dentro del JSON (límite configurable, 50 MB por defecto).
+- Restaurar una BD carga el volcado SQL en memoria.

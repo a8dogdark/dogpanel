@@ -1,0 +1,197 @@
+import type { Permission, Role } from './rbac.js';
+import type { SiteType } from './sites.js';
+import type { ServiceStatus, SystemInfo, SystemMetrics } from './agent-protocol.js';
+
+/** DTOs que la API devuelve al frontend. */
+
+export interface MeDTO {
+  user: UserDTO;
+  permissions: Permission[];
+  csrfToken: string;
+  sandbox: boolean;
+}
+
+export interface UserDTO {
+  id: string;
+  username: string;
+  email: string | null;
+  role: Role;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface SessionDTO {
+  id: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  current: boolean;
+}
+
+export interface SiteDTO {
+  id: string;
+  domain: string;
+  slug: string;
+  type: SiteType;
+  docRoot: string;
+  phpVersion: string | null;
+  appPort: number | null;
+  appCommand: string | null;
+  proxyTarget: string | null;
+  enabled: boolean;
+  sslEnabled: boolean;
+  sslExpiresAt: string | null;
+  forceHttps: boolean;
+  status: 'active' | 'disabled' | 'error' | 'pending';
+  lastError: string | null;
+  systemUser: string;
+  rootPath: string;
+  aliases: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DomainDTO {
+  id: string;
+  siteId: string;
+  siteDomain: string;
+  name: string;
+  kind: 'alias' | 'subdomain';
+  createdAt: string;
+}
+
+export const DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA'] as const;
+export type DnsRecordType = (typeof DNS_RECORD_TYPES)[number];
+
+export interface DnsRecordDTO {
+  id: string;
+  zone: string;
+  name: string;
+  type: DnsRecordType;
+  value: string;
+  ttl: number;
+  priority: number | null;
+}
+
+export interface DatabaseDTO {
+  id: string;
+  engine: 'mariadb' | 'postgresql';
+  name: string;
+  siteId: string | null;
+  createdAt: string;
+  grants: Array<{ userId: string; username: string; privileges: 'all' | 'readonly' }>;
+}
+
+export interface DbUserDTO {
+  id: string;
+  engine: 'mariadb' | 'postgresql';
+  username: string;
+  createdAt: string;
+}
+
+export interface SftpAccountDTO {
+  id: string;
+  username: string;
+  siteId: string;
+  siteDomain: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface BackupDTO {
+  id: string;
+  siteId: string | null;
+  siteDomain: string | null;
+  kind: 'manual' | 'scheduled';
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  filePath: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  includeFiles: boolean;
+  databases: Array<{ engine: string; name: string }>;
+  verifiedAt: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface BackupScheduleDTO {
+  id: string;
+  siteId: string | null;
+  siteDomain: string | null;
+  schedule: string;
+  retention: number;
+  includeDatabases: boolean;
+  enabled: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+}
+
+export interface CronJobDTO {
+  id: string;
+  siteId: string;
+  siteDomain: string;
+  schedule: string;
+  command: string;
+  description: string | null;
+  enabled: boolean;
+  nextRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskDTO {
+  id: string;
+  type: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  title: string;
+  result: unknown;
+  error: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface AuditEntryDTO {
+  id: string;
+  username: string | null;
+  action: string;
+  target: string | null;
+  ip: string | null;
+  success: boolean;
+  details: unknown;
+  createdAt: string;
+}
+
+export interface AlertDTO {
+  level: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+}
+
+export interface DashboardDTO {
+  info: SystemInfo | null;
+  metrics: SystemMetrics | null;
+  services: ServiceStatus[];
+  alerts: AlertDTO[];
+  activity: AuditEntryDTO[];
+  counts: { sites: number; databases: number; backups: number; cronJobs: number; sftp: number };
+  agentOnline: boolean;
+}
+
+export interface MetricSampleDTO {
+  ts: string;
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+  diskUsed: number;
+  diskTotal: number;
+  netRx: number;
+  netTx: number;
+}
+
+export interface ApiErrorBody {
+  error: { code: string; message: string; details?: unknown };
+}

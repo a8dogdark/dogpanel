@@ -1,0 +1,254 @@
+import { z } from 'zod';
+import { siteSpecSchema } from './sites.js';
+import {
+  cronCommandSchema,
+  dbIdentSchema,
+  fileModeSchema,
+  fileNameSchema,
+  ipOrCidrSchema,
+  isValidCron,
+  portSchema,
+  relPathSchema,
+  SERVICE_NAME_RE,
+  servicePasswordSchema,
+  slugSchema,
+  unixUserSchema,
+  domainSchema,
+} from './index-internal.js';
+
+/**
+ * Protocolo API → Agente.
+ *
+ * El agente SOLO ejecuta las acciones listadas en AGENT_ACTIONS. Cada acción
+ * tiene un esquema de parámetros estricto (`.strict()` rechaza claves
+ * desconocidas). No existe ninguna acción de "ejecutar comando".
+ *
+ * Transporte: HTTP sobre socket Unix (0660 root:dogpanel), con firma
+ * HMAC-SHA256 del cuerpo + marca de tiempo + nonce (anti-replay).
+ */
+
+export const AGENT_PROTOCOL_VERSION = 1;
+export const AGENT_HEADER_TS = 'x-dp-timestamp';
+export const AGENT_HEADER_NONCE = 'x-dp-nonce';
+export const AGENT_HEADER_SIG = 'x-dp-signature';
+export const AGENT_MAX_SKEW_MS = 60_000;
+
+const engine = z.enum(['mariadb', 'postgresql']);
+const site = z.object({ slug: slugSchema }).strict();
+const fileTarget = z.object({ slug: slugSchema, path: relPathSchema }).strict();
+const cronExpr = z.string().refine(isValidCron, 'Expresión cron inválida');
+
+export const SERVICE_ACTIONS = ['start', 'stop', 'restart', 'reload'] as const;
+export const LOG_LINES_MAX = 2000;
+
+export const AGENT_ACTIONS = {
+  'agent.ping': z.object({}).strict(),
+
+  // Sistema
+  'system.info': z.object({}).strict(),
+  'system.metrics': z.object({}).strict(),
+
+  // Servicios (solo lista blanca, ver agente)
+  'services.list': z.object({}).strict(),
+  'services.control': z.object({ name: z.string().regex(SERVICE_NAME_RE), action: z.enum(SERVICE_ACTIONS) }).strict(),
+  'services.diagnose': z.object({ name: z.string().regex(SERVICE_NAME_RE) }).strict(),
+
+  // Sitios / Nginx
+  'sites.apply': z.object({ spec: siteSpecSchema }).strict(),
+  'sites.remove': z.object({ slug: slugSchema, deleteFiles: z.boolean().default(false) }).strict(),
+  'sites.status': site,
+  'nginx.test': z.object({}).strict(),
+  'nginx.reload': z.object({}).strict(),
+  'nginx.status': z.object({}).strict(),
+
+  // Aplicaciones de proceso
+  'apps.control': z.object({ slug: slugSchema, action: z.enum(['start', 'stop', 'restart', 'status']) }).strict(),
+  'apps.wordpressInstall': z.object({ slug: slugSchema }).strict(),
+
+  // Bases de datos
+  'db.status': z.object({}).strict(),
+  'db.list': z.object({ engine }).strict(),
+  'db.create': z.object({ engine, name: dbIdentSchema }).strict(),
+  'db.drop': z.object({ engine, name: dbIdentSchema }).strict(),
+  'db.userCreate': z.object({ engine, username: dbIdentSchema, password: servicePasswordSchema }).strict(),
+  'db.userDrop': z.object({ engine, username: dbIdentSchema }).strict(),
+  'db.userPassword': z.object({ engine, username: dbIdentSchema, password: servicePasswordSchema }).strict(),
+  'db.grant': z
+    .object({ engine, database: dbIdentSchema, username: dbIdentSchema, privileges: z.enum(['all', 'readonly']) })
+    .strict(),
+  'db.revoke': z.object({ engine, database: dbIdentSchema, username: dbIdentSchema }).strict(),
+
+  // Administrador de archivos (confinado a la carpeta de cada sitio)
+  'files.list': fileTarget,
+  'files.read': fileTarget.extend({ maxBytes: z.number().int().min(1).max(50 * 1024 * 1024).default(5 * 1024 * 1024) }).strict(),
+  'files.write': fileTarget
+    .extend({ contentBase64: z.string().max(70 * 1024 * 1024), overwrite: z.boolean().default(false) })
+    .strict(),
+  'files.mkdir': fileTarget,
+  'files.rename': fileTarget.extend({ newName: fileNameSchema }).strict(),
+  'files.delete': fileTarget,
+  'files.chmod': fileTarget.extend({ mode: fileModeSchema }).strict(),
+
+  // SSL
+  'ssl.issue': z.object({ slug: slugSchema, domains: z.array(domainSchema).min(1).max(50), email: z.string().email().nullable() }).strict(),
+  'ssl.renew': z.object({}).strict(),
+  'ssl.status': z.object({ domain: domainSchema }).strict(),
+
+  // SFTP
+  'sftp.create': z.object({ username: unixUserSchema, slug: slugSchema, password: servicePasswordSchema }).strict(),
+  'sftp.delete': z.object({ username: unixUserSchema }).strict(),
+  'sftp.password': z.object({ username: unixUserSchema, password: servicePasswordSchema }).strict(),
+  'sftp.setEnabled': z.object({ username: unixUserSchema, enabled: z.boolean() }).strict(),
+
+  // Backups
+  'backup.create': z
+    .object({
+      id: z.string().regex(/^[a-zA-Z0-9-]{8,64}$/),
+      slug: slugSchema.nullable(),
+      databases: z.array(z.object({ engine, name: dbIdentSchema })).max(50).default([]),
+      includeFiles: z.boolean().default(true),
+    })
+    .strict(),
+  'backup.verify': z.object({ id: z.string().regex(/^[a-zA-Z0-9-]{8,64}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+  'backup.restore': z
+    .object({
+      id: z.string().regex(/^[a-zA-Z0-9-]{8,64}$/),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      slug: slugSchema.nullable(),
+      restoreFiles: z.boolean(),
+      restoreDatabases: z.boolean(),
+    })
+    .strict(),
+  'backup.delete': z.object({ id: z.string().regex(/^[a-zA-Z0-9-]{8,64}$/) }).strict(),
+
+  // Cron (sincroniza el conjunto completo de tareas)
+  'cron.sync': z
+    .object({
+      jobs: z
+        .array(
+          z.object({ id: z.string().uuid(), slug: slugSchema, schedule: cronExpr, command: cronCommandSchema, enabled: z.boolean() }).strict(),
+        )
+        .max(500),
+    })
+    .strict(),
+  'cron.history': z.object({ id: z.string().uuid(), lines: z.number().int().min(1).max(500).default(50) }).strict(),
+
+  // Logs
+  'logs.sources': z.object({}).strict(),
+  'logs.read': z
+    .object({ source: z.string().regex(/^[a-z0-9:._-]{1,80}$/), lines: z.number().int().min(1).max(LOG_LINES_MAX).default(200) })
+    .strict(),
+
+  // Seguridad
+  'security.firewall': z.object({}).strict(),
+  'security.firewallAllow': z
+    .object({ port: portSchema, protocol: z.enum(['tcp', 'udp']), source: ipOrCidrSchema.nullable() })
+    .strict(),
+  'security.firewallRemove': z
+    .object({ port: portSchema, protocol: z.enum(['tcp', 'udp']), source: ipOrCidrSchema.nullable() })
+    .strict(),
+  'security.ports': z.object({}).strict(),
+  'security.fail2ban': z.object({}).strict(),
+
+  // Software
+  'software.detect': z.object({}).strict(),
+  'software.install': z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }).strict(),
+} as const;
+
+export type AgentAction = keyof typeof AGENT_ACTIONS;
+export type AgentParams<A extends AgentAction> = z.input<(typeof AGENT_ACTIONS)[A]>;
+export type AgentParsedParams<A extends AgentAction> = z.output<(typeof AGENT_ACTIONS)[A]>;
+
+export const AGENT_ACTION_NAMES = Object.keys(AGENT_ACTIONS) as AgentAction[];
+
+export function isAgentAction(a: string): a is AgentAction {
+  return Object.prototype.hasOwnProperty.call(AGENT_ACTIONS, a);
+}
+
+export interface AgentRequestBody {
+  action: string;
+  params: unknown;
+  requestId: string;
+  actor?: string;
+}
+
+export interface AgentResponse<T = unknown> {
+  ok: boolean;
+  requestId: string;
+  dryRun?: boolean;
+  data?: T;
+  error?: { code: string; message: string };
+}
+
+/** Mensaje canónico firmado: `${ts}.${nonce}.${body}`. */
+export function agentSigningPayload(ts: string, nonce: string, body: string): string {
+  return `${ts}.${nonce}.${body}`;
+}
+
+// ---- Tipos de resultados usados por el frontend ----
+
+export interface SystemMetrics {
+  ts: number;
+  cpu: { usage: number; cores: number; load: [number, number, number]; model: string };
+  memory: { total: number; used: number; available: number; swapTotal: number; swapUsed: number };
+  disks: Array<{ mount: string; fs: string; total: number; used: number; available: number }>;
+  network: { rxBytes: number; txBytes: number; interfaces: Array<{ name: string; rxBytes: number; txBytes: number }> };
+  uptime: number;
+}
+
+export interface SystemInfo {
+  hostname: string;
+  os: { id: string; name: string; version: string; prettyName: string };
+  kernel: string;
+  arch: string;
+  cpuModel: string;
+  cores: number;
+  memoryTotal: number;
+  ips: Array<{ iface: string; address: string; family: 'IPv4' | 'IPv6'; internal: boolean }>;
+  initSystem: 'systemd' | 'other';
+  packageManager: 'apt' | 'dnf' | 'unknown';
+  firewall: 'ufw' | 'firewalld' | 'nftables' | 'iptables' | 'none';
+  agentMode: 'production' | 'sandbox';
+  agentVersion: string;
+}
+
+export interface ServiceStatus {
+  name: string;
+  label: string;
+  installed: boolean;
+  active: string;
+  sub: string;
+  enabled: string;
+  description: string;
+  protected: boolean;
+}
+
+export interface FileEntry {
+  name: string;
+  type: 'file' | 'dir' | 'symlink' | 'other';
+  size: number;
+  mode: string;
+  mtime: number;
+  owner: string;
+}
+
+export interface ListeningPort {
+  protocol: string;
+  address: string;
+  port: number;
+  process: string;
+}
+
+export interface SoftwareComponent {
+  id: string;
+  label: string;
+  installed: boolean;
+  version: string | null;
+  installable: boolean;
+}
+
+export interface LogSource {
+  id: string;
+  label: string;
+  group: 'system' | 'panel' | 'nginx' | 'security' | 'app' | 'service';
+}
