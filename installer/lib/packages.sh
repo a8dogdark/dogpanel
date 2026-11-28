@@ -15,6 +15,19 @@ pkg_installed() {
   esac
 }
 
+# En un sistema recién instalado (Ubuntu Server, Raspberry Pi OS) unattended-upgrades o apt-daily mantienen
+# bloqueado apt durante los primeros minutos: se espera a que terminen en lugar de fallar.
+wait_apt_idle() {
+  local i
+  [[ "$PKG_MANAGER" == apt ]] || return 0
+  for i in $(seq 1 90); do
+    pgrep -x 'apt|apt-get|dpkg|unattended-upgr|apt.systemd.dai|packagekitd' >/dev/null 2>&1 || return 0
+    (( i != 1 )) || info "Esperando a que termine otra instalación de paquetes del sistema (apt/dpkg)…"
+    sleep 5
+  done
+  warn "apt sigue ocupado tras 7 minutos; se intentará de todos modos."
+}
+
 APT_UPDATED=0
 pkg_install() {
   local missing=() p
@@ -23,12 +36,14 @@ pkg_install() {
   info "Instalando paquetes: ${missing[*]}"
   case "$PKG_MANAGER" in
     apt)
+      wait_apt_idle
       if [[ "$APT_UPDATED" == 0 ]]; then
-        run env DEBIAN_FRONTEND=noninteractive apt-get update -q || die "apt-get update falló (ver $DP_LOG_FILE)"
+        run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get update -q -o DPkg::Lock::Timeout=300 \
+          || die "apt-get update falló (ver $DP_LOG_FILE)"
         APT_UPDATED=1
       fi
-      run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" \
+      run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get install -y -q --no-install-recommends \
+        -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" \
         || die "No se pudieron instalar: ${missing[*]} (ver $DP_LOG_FILE)"
       ;;
     dnf)

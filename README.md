@@ -1,7 +1,5 @@
 # DOGPANEL
 
-![Panel de administración](docs/panel.png)
-
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
 > Estado: **1.0.0, desarrollo completo, pendiente de validación en servidor real.** Todo el código está implementado y probado localmente (ver [Pruebas](#pruebas)). Las acciones privilegiadas del sistema (Nginx, systemd, certbot, useradd, firewall, gestores de paquetes) se han probado en **modo sandbox** y deben validarse en un VPS de laboratorio antes de usarse en producción. Consulte [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
@@ -68,16 +66,14 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 ```bash
 # En su equipo:
-mkdir -p /root/dogpanel-install
-cd /root/dogpanel-install
-apt-get update
-apt-get install -y curl unzip
-curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
-unzip dogpanel.zip
-rm dogpanel.zip
-cd dogpanel-main
-chmod +x installer/install.sh
-bash installer/install.sh
+pnpm release                      # → release/dogpanel-1.0.0.tar.gz (+ .sha256)
+scp release/dogpanel-1.0.0.tar.gz* usuario@servidor:
+
+# En el servidor:
+sha256sum -c dogpanel-1.0.0.tar.gz.sha256
+tar -xzf dogpanel-1.0.0.tar.gz && cd dogpanel-1.0.0
+./installer/install.sh --check    # diagnóstico sin cambios
+sudo ./installer/install.sh       # instalación interactiva
 ```
 
 Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).

@@ -37,7 +37,18 @@ SCRIPT_DIR=""
 BUNDLE_DIR=""
 TPL_DIR=""
 
+DP_BUILD_SWAP=""
+
+# Desactiva y borra el swap temporal creado para compilar (equipos de poca RAM).
+release_build_swap() {
+  [[ -n "${DP_BUILD_SWAP:-}" ]] || return 0
+  swapoff "$DP_BUILD_SWAP" >/dev/null 2>&1 || true
+  rm -f -- "$DP_BUILD_SWAP"
+  DP_BUILD_SWAP=""
+}
+
 cleanup_download() {
+  release_build_swap
   if [[ -n "${DP_DOWNLOAD_DIR:-}" &&
         -d "$DP_DOWNLOAD_DIR" &&
         "$DP_REMOTE_INSTALL" == 1 ]]; then
@@ -63,29 +74,65 @@ installer_download() {
   command -v tar >/dev/null 2>&1 ||
     installer_die "Se necesita tar para extraer DOGPANEL."
 
-  local url="${DOGPANEL_RELEASE_URL:-https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.tar.gz}"
+  # Si no se indica otra URL: primero el paquete ya compilado de la última versión publicada
+  # (no hace falta compilar, ideal para una Raspberry Pi de 2 GB) y, si no existe, el código fuente.
+  local -a urls=()
 
-  [[ "$url" == https://* || "$url" == http://* ]] ||
-    installer_die "La URL del paquete debe utilizar HTTP o HTTPS."
+  if [[ -n "${DOGPANEL_RELEASE_URL:-}" ]]; then
+    urls=("$DOGPANEL_RELEASE_URL")
+  else
+    urls=(
+      "https://github.com/a8dogdark/dogpanel/releases/latest/download/dogpanel-release.tar.gz"
+      "https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.tar.gz"
+    )
+  fi
+
+  local url
+
+  for url in "${urls[@]}"; do
+    [[ "$url" == https://* || "$url" == http://* ]] ||
+      installer_die "La URL del paquete debe utilizar HTTP o HTTPS."
+  done
 
   DP_DOWNLOAD_DIR="$(mktemp -d /tmp/dogpanel-install.XXXXXX)"
   chmod 0700 "$DP_DOWNLOAD_DIR"
 
   local archive="${DP_DOWNLOAD_DIR}/dogpanel.tar.gz"
+  local got=0
 
-  installer_info "Descargando paquete completo de DOGPANEL..."
+  installer_info "Descargando DOGPANEL..."
 
-  curl \
-    --fail \
-    --silent \
-    --show-error \
-    --location \
-    --retry 3 \
-    --connect-timeout 15 \
-    --max-time 900 \
-    "$url" \
-    -o "$archive" ||
-    installer_die "No se pudo descargar el paquete."
+  for url in "${urls[@]}"; do
+    if curl \
+      --fail \
+      --silent \
+      --show-error \
+      --location \
+      --retry 3 \
+      --connect-timeout 15 \
+      --max-time 900 \
+      "$url" \
+      -o "$archive" 2>/dev/null; then
+      got=1
+      break
+    fi
+
+    installer_info "No disponible: ${url} (se prueba la siguiente opción)"
+  done
+
+  (( got )) ||
+    installer_die "No se pudo descargar el paquete. Revise la conexión a internet y que la hora del sistema sea correcta."
+
+  # Integridad: si el paquete publica su suma SHA-256, debe coincidir.
+  local want
+  want="$(curl -fsSL --max-time 20 "${url}.sha256" 2>/dev/null | awk '{print $1; exit}' || true)"
+
+  if [[ "$want" =~ ^[a-f0-9]{64}$ ]]; then
+    [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$want" ]] ||
+      installer_die "La suma SHA-256 del paquete NO coincide; instalación abortada."
+
+    installer_info "Suma SHA-256 del paquete verificada."
+  fi
 
   [[ -s "$archive" ]] ||
     installer_die "El paquete descargado está vacío."
@@ -916,6 +963,26 @@ EOF
 # COMPILACIÓN
 # =============================================================================
 
+# Swap temporal para compilar en equipos de poca RAM (Raspberry Pi de 2 GB, VPS pequeños). Se elimina al terminar.
+create_build_swap() {
+  (( HW_RAM_MB < 3000 && HW_SWAP_MB < 1024 )) || return 0
+  have swapon || return 0
+  (( ${HW_DISK_VAR_MB:-0} >= 4096 )) || return 0
+
+  local f="/var/swap.dogpanel-build"
+
+  rm -f -- "$f"
+
+  if { fallocate -l 2G "$f" 2>/dev/null || dd if=/dev/zero of="$f" bs=1M count=2048 status=none 2>/dev/null; } &&
+    chmod 0600 "$f" && mkswap "$f" >/dev/null 2>&1 && swapon "$f" >/dev/null 2>&1; then
+    DP_BUILD_SWAP="$f"
+    info "Poca memoria (${HW_RAM_MB} MB): se usa 2 GB de swap temporal solo para compilar."
+  else
+    rm -f -- "$f"
+    warn "No se pudo crear swap temporal; si la compilación termina con \"Killed\", cree swap manualmente."
+  fi
+}
+
 build_from_source() {
   local nodebin tools pnpm_ver
 
@@ -943,20 +1010,30 @@ build_from_source() {
     >>"$DP_LOG_FILE" 2>&1 ||
     die "No se pudo instalar pnpm. Revise ${DP_LOG_FILE}."
 
-  info "Compilando DOGPANEL (puede tardar varios minutos)..."
+  info "Compilando DOGPANEL (en una Raspberry Pi puede tardar 10-15 minutos)..."
 
+  create_build_swap
+
+  # Con poca RAM se compila un módulo cada vez y con el heap acotado (tres compilaciones
+  # simultáneas agotan 2 GB y el sistema mata el proceso).
   (
     cd "$BUNDLE_DIR"
     export HOME="${HOME:-/root}"
     export PATH="${tools}/node_modules/.bin:${nodebin}:${PATH}"
     export CI=true
     (( HW_RAM_MB >= 3000 )) || export NODE_OPTIONS="--max-old-space-size=1024"
-    pnpm install --frozen-lockfile
-    pnpm build
+    pnpm install --frozen-lockfile --network-concurrency=4
+    pnpm -r --workspace-concurrency=1 --filter "./apps/*" build
   ) >>"$DP_LOG_FILE" 2>&1 || {
+    release_build_swap
     tail -n 25 "$DP_LOG_FILE" >&2
+    if grep -qE "Killed|heap out of memory|ENOMEM" "$DP_LOG_FILE"; then
+      warn "La compilación se quedó sin memoria. Cree swap (p. ej. 2 GB) o use el paquete ya compilado de GitHub Releases."
+    fi
     die "La compilación falló. Revise ${DP_LOG_FILE}."
   }
+
+  release_build_swap
 
   ok "Compilación completada."
 }
@@ -1124,6 +1201,15 @@ main() {
   fi
 
   ok "Sistema compatible: ${OS_PRETTY} (${ARCH})."
+
+  if ! clock_is_sane; then
+    warn "El reloj del sistema parece incorrecto ($(date +%F)); se intenta sincronizarlo."
+    run_quiet timedatectl set-ntp true
+    sleep 5
+
+    clock_is_sane ||
+      warn "Sin hora correcta pueden fallar apt y las descargas HTTPS. Conecte la red o ajuste la hora con: sudo timedatectl set-time 'AAAA-MM-DD HH:MM:SS'"
+  fi
 
   step "Detectar instalaciones previas"
 

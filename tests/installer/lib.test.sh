@@ -80,6 +80,26 @@ t "Ubuntu 26.04" chk ubuntu 26.04 expected
 t "Ubuntu 20.04 no" chk ubuntu 20.04 unsupported
 t "Debian 11" chk debian 11 expected
 t "Debian 13" chk debian 13 expected
+t "Debian 12 (Raspberry Pi OS)" chk debian 12 expected
+t "Raspbian 11" chk raspbian 11 expected
+t "Debian 10 no" chk debian 10 unsupported
+t "Ubuntu 24.10 (intermedia)" chk ubuntu 24.10 expected
+t "Ubuntu 25.04 (intermedia)" chk ubuntu 25.04 expected
+t "Ubuntu 25.10 (intermedia)" chk ubuntu 25.10 expected
+t "Ubuntu 28.04 (futura)" chk ubuntu 28.04 expected
+t "Ubuntu 18.04 no" chk ubuntu 18.04 unsupported
+t "Ubuntu 21.10 no" chk ubuntu 21.10 unsupported
+OS_ID=debian; OS_VERSION=""; OS_CODENAME=trixie; detect_os_support; t "Debian sin VERSION_ID (trixie)" eq "$OS_SUPPORT" expected
+OS_CODENAME=""
+# Reloj del sistema (Raspberry Pi sin batería)
+date() { echo "${FAKE_YEAR}"; }
+FAKE_YEAR=1970; nt "reloj en 1970 no es válido" clock_is_sane
+FAKE_YEAR=2026; t "reloj en 2026 es válido" clock_is_sane
+unset -f date
+# RAM de las Raspberry Pi (MemTotal real: ~1.8 GB en el modelo de 2 GB, ~3.7 GB en el de 4 GB, ~7.6 GB en el de 8 GB)
+HW_RAM_MB=1800; recommend_profile; t "Pi 2GB→LITE" eq "$PROFILE_RECOMMENDED" LITE
+HW_RAM_MB=3700; recommend_profile; t "Pi 4GB→STANDARD" eq "$PROFILE_RECOMMENDED" STANDARD
+HW_RAM_MB=7600; recommend_profile; t "Pi 8GB→PERFORMANCE" eq "$PROFILE_RECOMMENDED" PERFORMANCE
 t "Debian 10 no" chk debian 10 unsupported
 t "Raspbian 12" chk raspbian 12 expected
 t "Fedora 41" chk fedora 41 expected

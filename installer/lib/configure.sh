@@ -394,7 +394,7 @@ start_services() {
   run systemctl enable dogpanel-agent.service dogpanel-api.service
   run systemctl restart dogpanel-agent.service || die "El agente no arrancó: journalctl -u dogpanel-agent"
   local i
-  for i in $(seq 1 20); do [[ -S /run/dogpanel/agent.sock ]] && break; sleep 0.5; done
+  for i in $(seq 1 120); do [[ -S /run/dogpanel/agent.sock ]] && break; sleep 0.5; done
   [[ -S /run/dogpanel/agent.sock ]] || die "El socket del agente no apareció: journalctl -u dogpanel-agent"
   run systemctl restart dogpanel-api.service || die "La API no arrancó: journalctl -u dogpanel-api"
 }
@@ -402,7 +402,7 @@ start_services() {
 health_check() {
   local i body=""
   HEALTH_API=0; HEALTH_HTTPS=0; HEALTH_UI=0
-  for i in $(seq 1 40); do
+  for i in $(seq 1 120); do
     body="$(curl -fsS --max-time 3 "http://127.0.0.1:${API_PORT}/api/health" 2>/dev/null || true)"
     [[ "$body" == *'"ok":true'* ]] && { HEALTH_API=1; break; }
     sleep 1

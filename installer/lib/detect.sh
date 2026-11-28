@@ -18,7 +18,8 @@ detect_os() {
     OS_CODENAME="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")"
   fi
   OS_IS_RPI=0
-  if [[ "$OS_ID" == "raspbian" ]] || [[ -f /etc/rpi-issue ]] || grep -qi 'raspberry pi' /proc/device-tree/model 2>/dev/null; then
+  OS_RPI_MODEL="$(tr -d '\0' </proc/device-tree/model 2>/dev/null || true)"
+  if [[ "$OS_ID" == "raspbian" ]] || [[ -f /etc/rpi-issue ]] || [[ "$OS_RPI_MODEL" == *[Rr]aspberry\ [Pp]i* ]]; then
     OS_IS_RPI=1
   fi
   if [[ "$OS_ID" =~ ^(debian|ubuntu|raspbian)$ ]] || [[ " $OS_LIKE " == *" debian "* ]]; then
@@ -38,15 +39,21 @@ detect_os_support() {
   local major="${OS_VERSION%%.*}"
   case "$OS_ID" in
     ubuntu)
-      case "$OS_VERSION" in
-        22.04|24.04|26.04) OS_SUPPORT="expected" ;;
-        *) OS_SUPPORT_REASON="Ubuntu ${OS_VERSION} no está en la lista (22.04, 24.04, 26.04)" ;;
-      esac ;;
+      # Ubuntu 22.04 o superior: LTS e intermedias (24.04, 24.10, 25.04, 25.10, 26.04…), también en Raspberry Pi.
+      if [[ -n "$OS_VERSION" ]] && ver_ge "$OS_VERSION" "22.04"; then
+        OS_SUPPORT="expected"
+      else
+        OS_SUPPORT_REASON="Ubuntu ${OS_VERSION:-?} es demasiado antigua (mínimo 22.04)"
+      fi ;;
     debian|raspbian)
-      case "$major" in
-        11|12|13) OS_SUPPORT="expected" ;;
-        *) OS_SUPPORT_REASON="Debian/Raspberry Pi OS ${OS_VERSION} no está en la lista (11, 12, 13)" ;;
-      esac ;;
+      # Debian / Raspberry Pi OS 11 o superior (11, 12, 13…); testing/sid sin VERSION_ID por su nombre en clave.
+      if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 11 )); then
+        OS_SUPPORT="expected"
+      elif [[ -z "$OS_VERSION" && "$OS_CODENAME" =~ ^(trixie|forky|sid)$ ]]; then
+        OS_SUPPORT="expected"
+      else
+        OS_SUPPORT_REASON="Debian/Raspberry Pi OS ${OS_VERSION:-?} es demasiado antigua (mínimo 11)"
+      fi ;;
     fedora)
       if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 39 )); then OS_SUPPORT="expected"; else OS_SUPPORT_REASON="Fedora ${OS_VERSION} es demasiado antigua (mínimo 39)"; fi ;;
     *)
@@ -119,6 +126,9 @@ apply_profile() {
   esac
   PROFILE="$1"
 }
+
+# El reloj puede estar mal en equipos sin batería (Raspberry Pi sin red al arrancar): rompe HTTPS y apt.
+clock_is_sane() { (( $(date +%Y) >= 2024 )); }
 
 detect_systemd() {
   [[ -d /run/systemd/system ]] && have systemctl
@@ -251,7 +261,7 @@ detect_all() {
 print_detection() {
   title "Sistema detectado"
   printf '  %-22s %s\n' "Distribución:" "$OS_PRETTY (${OS_ID} ${OS_VERSION}, familia ${OS_FAMILY})"
-  [[ "$OS_IS_RPI" == 1 ]] && printf '  %-22s %s\n' "Hardware:" "Raspberry Pi"
+  [[ "$OS_IS_RPI" == 1 ]] && printf '  %-22s %s\n' "Hardware:" "${OS_RPI_MODEL:-Raspberry Pi}"
   printf '  %-22s %s\n' "Compatibilidad:" "$( [[ "$OS_SUPPORT" == unsupported ]] && echo "${C_RED}no soportada${C_RESET} — ${OS_SUPPORT_REASON}" || echo "${C_GREEN}prevista${C_RESET} (pendiente de verificación en servidor real)")"
   printf '  %-22s %s\n' "Kernel:" "$OS_KERNEL"
   printf '  %-22s %s\n' "Arquitectura:" "$ARCH_RAW → ${ARCH}$( [[ "$ARCH_SUPPORTED" == 0 ]] && echo " ${C_RED}(no soportada: ${ARCH_REASON})${C_RESET}")"

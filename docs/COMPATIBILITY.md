@@ -6,9 +6,9 @@
 
 | Distribución | Versiones | Arquitecturas | Estado | Notas |
 |---|---|---|---|---|
-| Ubuntu | 22.04, 24.04, 26.04 | amd64, arm64 | Prevista | `--check` ejecutado en Ubuntu 26.04 amd64 (equipo de desarrollo). Node del sistema: 22.04 → 12.x, 24.04 → 18.x (se descarga Node 22 oficial) |
-| Debian | 11, 12, 13 | amd64, arm64, armv7 | Prevista | PostgreSQL 13/15/17. Debian 11/12 tienen Node < 20 → descarga oficial |
-| Raspberry Pi OS | 11, 12, 13 (base Debian) | arm64, armv7 | Prevista | Pi Zero/1 (ARMv6) **no soportado**. Recomendado perfil LITE y swap |
+| Ubuntu | 22.04 o superior (22.04, 24.04, 24.10, 25.04, 25.10, 26.04…) | amd64, arm64, armv7 | Prevista | `--check` ejecutado en Ubuntu 26.04 amd64 (equipo de desarrollo). Node del sistema: 22.04 → 12.x, 24.04 → 18.x (se descarga Node 22 oficial) |
+| Debian | 11 o superior (11, 12, 13…) | amd64, arm64, armv7 | Prevista | PostgreSQL 13/15/17. Debian 11/12 tienen Node < 20 → descarga oficial |
+| Raspberry Pi OS | 11, 12, 13 (base Debian) | arm64, armv7 | Prevista | Pi Zero/1 (ARMv6) **no soportado**. Ver «Raspberry Pi» más abajo |
 | Fedora | ≥ 39 | amd64, arm64 | Prevista, requiere más validación | `postgresql-setup --initdb`, SELinux (booleano y contextos), firewalld, `crond`, usuario web `nginx`, pool PHP en `/etc/php-fpm.d` |
 | Otras (Arch, Alpine, RHEL/Rocky/Alma, openSUSE…) | — | — | No soportadas | El instalador se detiene. `--allow-unsupported` permite continuar en derivados de Debian/Fedora bajo su responsabilidad |
 
@@ -40,3 +40,21 @@
 | Fecha | Sistema | Arquitectura | Resultado | Observaciones |
 |---|---|---|---|---|
 | — | — | — | — | Pendiente |
+
+## Raspberry Pi (4 y 5, de 2 a 8 GB)
+
+Funciona con **Raspberry Pi OS** (Debian 12/13) y con **Ubuntu Server 22.04 o superior** (24.04, 25.x, 26.04) en arm64.
+
+| RAM de la Pi | Perfil automático | Notas |
+|---|---|---|
+| 2 GB | LITE | Se crea 2 GB de **swap temporal** solo mientras se compila y se elimina después |
+| 4 GB | STANDARD | |
+| 8 GB | PERFORMANCE | |
+
+- **Compilar en una Pi es lento** (10-15 minutos con 2 GB). Lo más rápido es instalar el paquete ya compilado: el instalador lo descarga de GitHub Releases cuando existe (ejecute el workflow *Release* o publique una etiqueta `vX.Y.Z`) y, si no, compila el código fuente.
+- Con poca memoria se compila **un módulo cada vez** y con el heap acotado; tres compilaciones simultáneas agotan 2 GB.
+- En un Ubuntu recién instalado, `unattended-upgrades` bloquea apt unos minutos: el instalador espera a que termine.
+- Las tarjetas SD son lentas: el instalador espera hasta 60 s al agente y 2 min a la API en el primer arranque. Un SSD por USB mejora mucho la experiencia.
+- Sin batería, una Pi puede arrancar con la hora equivocada y fallar apt y HTTPS: el instalador lo detecta e intenta sincronizar la hora.
+- En algunos kernels de Raspberry el control de memoria de cgroups está desactivado; entonces systemd ignora `MemoryMax=` (no es un error, solo no se limita la memoria de cada servicio).
+- **Pi Zero y Pi 1 (ARMv6)** no tienen Node.js ≥ 20 oficial: no soportadas. Pi 3 (1 GB) cumple el mínimo de 900 MB pero no se ha probado.
