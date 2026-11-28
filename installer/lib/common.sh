@@ -144,7 +144,7 @@ valid_cidr() {
 check_password() {
   local pw="$1" user="${2:-}"
   PW_ERRORS=()
-  (( ${#pw} >= 12 )) || PW_ERRORS+=("mínimo 12 caracteres")
+  (( ${#pw} >= 6 )) || PW_ERRORS+=("mínimo 6 caracteres")
   (( ${#pw} <= 256 )) || PW_ERRORS+=("máximo 256 caracteres")
   [[ "$pw" =~ [a-z] ]] || PW_ERRORS+=("una minúscula")
   [[ "$pw" =~ [A-Z] ]] || PW_ERRORS+=("una mayúscula")

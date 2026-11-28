@@ -824,7 +824,7 @@ choose_admin() {
 
   [[ "$DP_ASSUME_YES" == 1 ]] && die "En modo desatendido indique --admin-password-file."
 
-  info "Política: mínimo 12 caracteres, mayúscula, minúscula, número y símbolo."
+  info "Política: mínimo 6 caracteres, mayúscula, minúscula, número y símbolo."
 
   local pw2
 

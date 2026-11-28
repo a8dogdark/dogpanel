@@ -125,7 +125,7 @@ export interface PasswordCheck {
 /** Política de contraseñas del panel (misma regla en instalador, API y frontend). */
 export function checkPasswordPolicy(pw: string, username?: string): PasswordCheck {
   const errors: string[] = [];
-  if (pw.length < 12) errors.push('Mínimo 12 caracteres');
+  if (pw.length < 6) errors.push('Mínimo 6 caracteres');
   if (pw.length > 256) errors.push('Máximo 256 caracteres');
   if (!/[a-z]/.test(pw)) errors.push('Debe incluir una minúscula');
   if (!/[A-Z]/.test(pw)) errors.push('Debe incluir una mayúscula');

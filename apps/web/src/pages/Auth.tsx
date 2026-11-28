@@ -95,7 +95,7 @@ export function PasswordForm({ onDone }: { onDone?: () => void }) {
       <Field label="Contraseña actual">
         {(id) => <Input id={id} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />}
       </Field>
-      <Field label="Nueva contraseña" hint="Mínimo 12 caracteres, con mayúscula, minúscula, número y símbolo." error={next && !policy.ok ? policy.errors[0] : null}>
+      <Field label="Nueva contraseña" hint="Mínimo 6 caracteres, con mayúscula, minúscula, número y símbolo." error={next && !policy.ok ? policy.errors[0] : null}>
         {(id) => <Input id={id} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />}
       </Field>
       <Field label="Confirmar nueva contraseña" error={confirm && confirm !== next ? 'No coincide' : null}>
