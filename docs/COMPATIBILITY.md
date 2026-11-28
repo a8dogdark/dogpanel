@@ -58,3 +58,7 @@ Funciona con **Raspberry Pi OS** (Debian 12/13) y con **Ubuntu Server 22.04 o su
 - Sin batería, una Pi puede arrancar con la hora equivocada y fallar apt y HTTPS: el instalador lo detecta e intenta sincronizar la hora.
 - En algunos kernels de Raspberry el control de memoria de cgroups está desactivado; entonces systemd ignora `MemoryMax=` (no es un error, solo no se limita la memoria de cada servicio).
 - **Pi Zero y Pi 1 (ARMv6)** no tienen Node.js ≥ 20 oficial: no soportadas. Pi 3 (1 GB) cumple el mínimo de 900 MB pero no se ha probado.
+
+## Contenedores y VPS virtualizados (modo compatible)
+
+Si systemd no puede crear espacios de nombres (algunos contenedores Docker/LXC y VPS OpenVZ), los servicios fallan con `status=226/NAMESPACE`. El instalador lo detecta, desactiva **solo** el aislamiento de sistema de archivos de systemd (`ProtectSystem`, `PrivateTmp`, etc., mediante un *drop-in* `10-compat.conf`), lo avisa y reintenta. Se conservan el usuario sin privilegios, `NoNewPrivileges`, los límites de memoria y los filtros de sockets y llamadas. Queda anotado como `DP_COMPAT_MODE="1"` en `/etc/dogpanel/install.conf`. En un servidor o Raspberry Pi normal no se activa.

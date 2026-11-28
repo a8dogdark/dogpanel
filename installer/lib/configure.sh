@@ -390,13 +390,69 @@ admin_count() {
 
 # ---------- Servicios y salud ----------
 
+# ---------- Modo compatible (entornos que no permiten espacios de nombres) ----------
+
+COMPAT_MODE=0
+
+# systemd termina con 226/NAMESPACE cuando no puede crear el aislamiento de montajes de la unidad
+# (algunos contenedores Docker/LXC y VPS virtualizados). En un servidor o Raspberry Pi normal no ocurre.
+unit_namespace_failed() {
+  local st
+  st="$(systemctl show -p ExecMainStatus --value "$1" 2>/dev/null || true)"
+  [[ "$st" == 226 ]] || systemctl status "$1" --no-pager 2>/dev/null | grep -q 'status=226/NAMESPACE'
+}
+
+# Desactiva solo el aislamiento que necesita espacios de nombres; el resto del endurecimiento se conserva
+# (usuario sin privilegios, NoNewPrivileges, límites de memoria, filtros de llamadas y de sockets).
+enable_compat_mode() {
+  local u
+  for u in dogpanel-agent dogpanel-api; do
+    install -d -m 0755 "${DP_UNIT_DIR}/${u}.service.d"
+    cat >"${DP_UNIT_DIR}/${u}.service.d/10-compat.conf" <<'EOF'
+# DOGPANEL — modo compatible: este entorno no permite los espacios de nombres que usa el aislamiento de systemd.
+[Service]
+PrivateTmp=no
+PrivateDevices=no
+PrivateMounts=no
+PrivateUsers=no
+ProtectSystem=no
+ProtectHome=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectKernelLogs=no
+ProtectControlGroups=no
+ProtectClock=no
+ProtectHostname=no
+ProtectProc=default
+ReadWritePaths=
+ReadOnlyPaths=
+InaccessiblePaths=
+EOF
+  done
+  run systemctl daemon-reload
+  run_quiet systemctl reset-failed dogpanel-agent.service dogpanel-api.service
+  COMPAT_MODE=1
+  warn "Este entorno no permite el aislamiento de sistema de archivos de systemd (error 226/NAMESPACE)."
+  warn "Los servicios se ejecutan en modo compatible: funcionan igual, pero con menos aislamiento. En un VPS o Raspberry Pi normal no se activa."
+}
+
 start_services() {
   run systemctl enable dogpanel-agent.service dogpanel-api.service
-  run systemctl restart dogpanel-agent.service || die "El agente no arrancó: journalctl -u dogpanel-agent"
+  run systemctl restart dogpanel-agent.service || die "El agente no arrancó: systemctl status dogpanel-agent"
+  sleep 2
+  if unit_namespace_failed dogpanel-agent.service; then
+    enable_compat_mode
+    run systemctl restart dogpanel-agent.service || die "El agente no arrancó: systemctl status dogpanel-agent"
+  fi
   local i
   for i in $(seq 1 120); do [[ -S /run/dogpanel/agent.sock ]] && break; sleep 0.5; done
-  [[ -S /run/dogpanel/agent.sock ]] || die "El socket del agente no apareció: journalctl -u dogpanel-agent"
-  run systemctl restart dogpanel-api.service || die "La API no arrancó: journalctl -u dogpanel-api"
+  [[ -S /run/dogpanel/agent.sock ]] || die "El socket del agente no apareció. Revise: systemctl status dogpanel-agent  (y journalctl -u dogpanel-agent)"
+  run systemctl restart dogpanel-api.service || die "La API no arrancó: systemctl status dogpanel-api"
+  sleep 2
+  if [[ "$COMPAT_MODE" != 1 ]] && unit_namespace_failed dogpanel-api.service; then
+    enable_compat_mode
+    run systemctl restart dogpanel-api.service || die "La API no arrancó: systemctl status dogpanel-api"
+  fi
 }
 
 health_check() {

@@ -1451,6 +1451,7 @@ main() {
   conf_set DP_ARCH "$ARCH"
   conf_set DP_PG_INITIALIZED "$PG_CREATED"
   conf_set DP_PKGS_INSTALLED "${INSTALLED_PACKAGES[*]:-}"
+  conf_set DP_COMPAT_MODE "$COMPAT_MODE"
 
   conf_set DP_INSTALLED_AT \
     "$(conf_get DP_INSTALLED_AT 2>/dev/null || date -u +%FT%TZ)"

@@ -91,6 +91,16 @@ t "Ubuntu 18.04 no" chk ubuntu 18.04 unsupported
 t "Ubuntu 21.10 no" chk ubuntu 21.10 unsupported
 OS_ID=debian; OS_VERSION=""; OS_CODENAME=trixie; detect_os_support; t "Debian sin VERSION_ID (trixie)" eq "$OS_SUPPORT" expected
 OS_CODENAME=""
+# Modo compatible (contenedores/VPS sin espacios de nombres: systemd falla con 226/NAMESPACE)
+tmpu="$(mktemp -d)"
+( DP_UNIT_DIR="$tmpu"; run() { return 0; }; run_quiet() { return 0; }; warn() { :; }; enable_compat_mode )
+t "modo compatible: drop-in del agente" grep -q 'ProtectSystem=no' "$tmpu/dogpanel-agent.service.d/10-compat.conf"
+t "modo compatible: drop-in de la API" grep -q 'PrivateTmp=no' "$tmpu/dogpanel-api.service.d/10-compat.conf"
+t "modo compatible conserva NoNewPrivileges (no lo desactiva)" bash -c '! grep -q NoNewPrivileges "$1"' _ "$tmpu/dogpanel-api.service.d/10-compat.conf"
+rm -rf "$tmpu"
+t "detecta 226/NAMESPACE" bash -c '. "$1"; systemctl() { [[ "$1" == show ]] && echo 226; return 0; }; unit_namespace_failed x' _ "$ROOT/installer/lib/configure.sh"
+nt "no confunde otro fallo con 226" bash -c '. "$1"; systemctl() { [[ "$1" == show ]] && echo 1; return 0; }; unit_namespace_failed x' _ "$ROOT/installer/lib/configure.sh"
+
 # Reloj del sistema (Raspberry Pi sin batería)
 date() { echo "${FAKE_YEAR}"; }
 FAKE_YEAR=1970; nt "reloj en 1970 no es válido" clock_is_sane
