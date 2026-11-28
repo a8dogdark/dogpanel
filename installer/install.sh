@@ -1187,16 +1187,15 @@ main() {
 
   ok "Dependencias listas."
 
-  step "Crear estructura de directorios"
-
-  getent group "$DP_USER" >/dev/null ||
-    run groupadd --system "$DP_USER"
-
-  ensure_directories
-
+  # El usuario y el grupo deben existir ANTES de crear los directorios,
+  # porque ensure_directories usa "install -o dogpanel -g dogpanel".
   step "Crear usuario del sistema dedicado"
 
   ensure_system_user
+
+  step "Crear estructura de directorios"
+
+  ensure_directories
 
   chown "$DP_USER":"$DP_USER" "$DP_STATE"
 
