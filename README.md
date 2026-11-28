@@ -1,5 +1,7 @@
 # DOGPANEL
 
+![Panel de administración](docs/panel.png)
+
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
 > Estado: **1.0.0, desarrollo completo, pendiente de validación en servidor real.** Todo el código está implementado y probado localmente (ver [Pruebas](#pruebas)). Las acciones privilegiadas del sistema (Nginx, systemd, certbot, useradd, firewall, gestores de paquetes) se han probado en **modo sandbox** y deben validarse en un VPS de laboratorio antes de usarse en producción. Consulte [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
