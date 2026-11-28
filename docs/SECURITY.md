@@ -13,7 +13,7 @@
 ## Autenticación y sesiones
 
 - **Hash**: scrypt (N=2¹⁵, r=8, p=1, sal de 16 bytes, clave de 64 bytes), comparación en tiempo constante. El usuario inexistente consume el mismo tiempo (hash ficticio) para no revelar qué cuentas existen; el mensaje de error es idéntico.
-- **Política**: ≥ 12 caracteres, mayúscula, minúscula, número, símbolo, sin el nombre de usuario. Misma regla en instalador (bash), API y frontend.
+- **Política**: ≥ 6 caracteres, mayúscula, minúscula, número, símbolo, sin el nombre de usuario. Misma regla en instalador (bash), API y frontend.
 - **Sesiones**: token aleatorio de 256 bits en cookie `dp_session` (`HttpOnly`, `Secure` en producción, `SameSite=Strict`, `Path=/`). En la BD solo se guarda su **SHA-256**. Caducidad absoluta (12 h) y por inactividad (60 min). Cambiar la contraseña cierra las demás sesiones; desactivar un usuario o restablecer su contraseña cierra todas.
 - **Bloqueo**: 8 fallos → 15 min bloqueada. Rate limit del login: 10/min por IP (además de 600/min global). Jail de Fail2ban `dogpanel-auth` sobre el log de Nginx del panel.
 - **Primer acceso**: los usuarios creados por un admin deben cambiar su contraseña (opcional, activado por defecto).

@@ -58,7 +58,7 @@ El instalador pregunta:
 4. **Orígenes permitidos**: solo red local (CIDR detectado), solo su IP actual de SSH, IPs/CIDR concretos, o cualquier origen (exige escribir `PUBLICO`). Se aplica en Nginx (`allow/deny`) y, si acepta, en el firewall.
 5. **Firewall**: si ufw/firewalld está activo, pide permiso para **añadir** una regla para el puerto del panel. Nunca activa, desactiva ni reinicia el firewall, ni borra reglas.
 6. **Componentes opcionales**: certbot y Fail2ban.
-7. **Administrador**: usuario, email opcional y contraseña (oculta, dos veces). Política: ≥ 12 caracteres con mayúscula, minúscula, número y símbolo, sin contener el usuario. **No existe contraseña predeterminada.**
+7. **Administrador**: usuario, email opcional y contraseña (oculta, dos veces). Política: ≥ 6 caracteres con mayúscula, minúscula, número y símbolo, sin contener el usuario. **No existe contraseña predeterminada.**
 
 Después muestra el resumen completo (paquetes que faltan, puertos, directorios, servicios y archivos que se crearán) y pide confirmación antes de tocar el sistema.
 

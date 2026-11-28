@@ -64,7 +64,7 @@ describe('permisos de archivos', () => {
 describe('política de contraseñas', () => {
   it('acepta una contraseña fuerte', () => expect(checkPasswordPolicy('Un4-Clave-Segura!').ok).toBe(true));
   it('rechaza débiles', () => {
-    expect(checkPasswordPolicy('corta1!A').ok).toBe(false);
+    expect(checkPasswordPolicy('Ab1!').ok).toBe(false);
     expect(checkPasswordPolicy('sinmayusculas123!').ok).toBe(false);
     expect(checkPasswordPolicy('SINMINUSCULAS123!').ok).toBe(false);
     expect(checkPasswordPolicy('SinNumerosAqui!!').ok).toBe(false);
