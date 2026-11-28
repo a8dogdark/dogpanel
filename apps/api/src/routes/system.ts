@@ -211,13 +211,15 @@ export async function systemRoutes(app: FastifyInstance) {
 
   // ───────────── Tareas ─────────────
 
-  r.get('/tasks', 'tasks:read', async () => {
-    const res = await db.query('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100');
+  r.get('/tasks', 'tasks:read', async (req) => {
+    const own = req.user?.role === 'client' ? req.user.username : null;
+    const res = await db.query('SELECT * FROM tasks WHERE ($1::text IS NULL OR created_by = $1) ORDER BY created_at DESC LIMIT 100', [own]);
     return res.rows.map(taskRow);
   });
 
   r.get('/tasks/:id', 'tasks:read', async (req) => {
-    const res = await db.query('SELECT * FROM tasks WHERE id = $1', [uuidParam(req)]);
+    const own = req.user?.role === 'client' ? req.user.username : null;
+    const res = await db.query('SELECT * FROM tasks WHERE id = $1 AND ($2::text IS NULL OR created_by = $2)', [uuidParam(req), own]);
     if (!res.rows[0]) throw notFound('Tarea');
     return taskRow(res.rows[0]);
   });

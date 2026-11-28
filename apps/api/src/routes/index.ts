@@ -4,6 +4,7 @@ import { siteRoutes } from './sites.js';
 import { dataRoutes } from './data.js';
 import { opsRoutes } from './ops.js';
 import { systemRoutes } from './system.js';
+import { accountRoutes } from './accounts.js';
 
 /** Registra todos los módulos en el mismo contexto (comparten decoradores). */
 export async function registerRoutes(app: FastifyInstance) {
@@ -12,4 +13,5 @@ export async function registerRoutes(app: FastifyInstance) {
   await siteRoutes(app);
   await dataRoutes(app);
   await opsRoutes(app);
+  await accountRoutes(app);
 }

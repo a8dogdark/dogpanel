@@ -57,6 +57,7 @@ export const AGENT_ACTIONS = {
   'sites.apply': z.object({ spec: siteSpecSchema }).strict(),
   'sites.remove': z.object({ slug: slugSchema, deleteFiles: z.boolean().default(false) }).strict(),
   'sites.status': site,
+  'sites.usage': site,
   'nginx.test': z.object({}).strict(),
   'nginx.reload': z.object({}).strict(),
   'nginx.status': z.object({}).strict(),

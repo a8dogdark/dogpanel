@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # variables de opciones usadas según el modo de ejecución
 # =============================================================================
 # DOGPANEL — instalador universal
 #
@@ -565,7 +566,17 @@ choose_ports() {
   valid_port "$p" || die "Puerto de API inválido."
   (( p >= 1024 )) || die "El puerto de API debe ser superior a 1023."
 
-  if port_in_use "$p"; then
+  # En una reparación, el puerto de la API lo ocupa el propio servicio
+  # dogpanel-api (que se reiniciará más adelante): no es un conflicto.
+  local own_api=0
+
+  if [[ "$PREV_INSTALL" == 1 &&
+        "$p" == "$(conf_get DP_API_PORT 2>/dev/null || true)" ]] &&
+     systemctl is-active --quiet dogpanel-api.service; then
+    own_api=1
+  fi
+
+  if (( ! own_api )) && port_in_use "$p"; then
     if [[ -n "$OPT_API_PORT" ]]; then
       die "El puerto interno de API ${p} ya está ocupado."
     fi

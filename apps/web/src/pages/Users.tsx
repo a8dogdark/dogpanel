@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { checkPasswordPolicy, ROLES, type Role, type UserDTO } from '@dogpanel/shared';
+import { checkPasswordPolicy, STAFF_ROLES, type UserDTO } from '@dogpanel/shared';
+
+type Role = (typeof STAFF_ROLES)[number];
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
@@ -14,7 +16,7 @@ const ROLE_INFO: Record<Role, string> = {
 function UserModal({ user, onClose, onDone }: { user: UserDTO | null; onClose: () => void; onDone: () => void }) {
   const [username, setUsername] = useState(user?.username ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
-  const [role, setRole] = useState<Role>(user?.role ?? 'operator');
+  const [role, setRole] = useState<Role>((user?.role as Role | undefined) ?? 'operator');
   const [password, setPassword] = useState('');
   const [active, setActive] = useState(user?.isActive ?? true);
   const [mustChange, setMustChange] = useState(true);
@@ -47,7 +49,7 @@ function UserModal({ user, onClose, onDone }: { user: UserDTO | null; onClose: (
         <Field label="Rol" hint={ROLE_INFO[role]}>
           {(id) => (
             <Select id={id} value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              {ROLES.map((r) => (
+              {STAFF_ROLES.map((r) => (
                 <option key={r} value={r}>
                   {r}
                 </option>
@@ -91,7 +93,7 @@ export function UsersPage() {
     <div className="stack">
       <PageHead
         title="Usuarios del panel"
-        subtitle="Cuentas de acceso a DOGPANEL y sus roles (RBAC)."
+        subtitle="Personal que administra el servidor y sus roles. Los clientes de hosting se gestionan en «Cuentas»."
         actions={
           write && (
             <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>

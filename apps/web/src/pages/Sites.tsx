@@ -61,7 +61,10 @@ function toPayload(f: SiteForm, includeDomain: boolean) {
 }
 
 function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteForm>) => void; creating: boolean }) {
+  const { can } = useAuth();
   const rt = SITE_TYPE_INFO[f.type].runtime;
+  // Los clientes solo crean sitios estáticos o PHP; Node, Python y proxies son del personal.
+  const types = SITE_TYPES.filter((t) => can('apps:control') || ['nginx', 'php'].includes(SITE_TYPE_INFO[t].runtime));
   return (
     <>
       {creating && (
@@ -72,7 +75,7 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
           <Field label="Tipo de sitio">
             {(id) => (
               <Select id={id} value={f.type} onChange={(e) => set({ type: e.target.value as SiteType })}>
-                {SITE_TYPES.map((t) => (
+                {types.map((t) => (
                   <option key={t} value={t}>
                     {SITE_TYPE_INFO[t].label}
                   </option>
@@ -194,7 +197,7 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
         tabs={[
           { id: 'general', label: 'General' },
           { id: 'config', label: 'Configuración' },
-          { id: 'nginx', label: 'Nginx' },
+          ...(can('webserver:read') ? [{ id: 'nginx' as const, label: 'Nginx' }] : []),
         ]}
       />
       {tab === 'general' && (
@@ -275,9 +278,11 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
               <Link className="btn" to={`/files?site=${site.id}`}>
                 Archivos
               </Link>
-              <Link className="btn" to={`/logs?source=site:${site.slug}:access`}>
-                Logs
-              </Link>
+              {can('logs:read') && (
+                <Link className="btn" to={`/logs?source=site:${site.slug}:access`}>
+                  Logs
+                </Link>
+              )}
               <span style={{ flex: 1 }} />
               <Button variant="danger" icon="trash" onClick={() => setConfirmDelete(true)}>
                 Eliminar

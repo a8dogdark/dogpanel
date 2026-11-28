@@ -14,10 +14,13 @@ import {
   slugFromDomain,
   type DnsRecordDTO,
   type DomainDTO,
+  type SiteDTO,
+  type SiteType,
 } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask } from '../lib/services.js';
-import { actor, buildSpec, getSite, router, SITE_COLS, siteDTO, uuidParam, type SiteRow } from './helpers.js';
+import { enforceLimit, ensureDiskAvailable } from '../lib/accounts.js';
+import { actor, buildSpec, getSite, router, scopeOf, siteFor, SITE_COLS, siteDTO, uuidParam, type SiteRow } from './helpers.js';
 
 const siteCreate = z
   .object({
@@ -29,6 +32,8 @@ const siteCreate = z
     appCommand: appCommandSchema.nullable().optional(),
     proxyTarget: proxyTargetSchema.nullable().optional(),
     forceHttps: z.boolean().optional(),
+    /** Solo personal: asigna el sitio a una cuenta de hosting. */
+    accountId: z.string().uuid().nullable().optional(),
   })
   .superRefine((v, ctx) => {
     const rt = SITE_TYPE_INFO[v.type].runtime;
@@ -74,15 +79,17 @@ export async function siteRoutes(app: FastifyInstance) {
     await app.agent.call('cron.sync', { jobs: jobs.rows }, { actor: actor(req) });
   }
 
-  r.get('/sites', 'sites:read', async () => {
-    const res = await db.query<SiteRow>(`SELECT ${SITE_COLS} FROM sites s ORDER BY s.domain`);
+  r.get('/sites', 'sites:read', async (req) => {
+    const res = await db.query<SiteRow>(`SELECT ${SITE_COLS} FROM sites s WHERE ($1::uuid IS NULL OR s.account_id = $1) ORDER BY s.domain`, [scopeOf(req)]);
     return res.rows.map((s) => siteDTO(s, sitesRoot));
   });
 
-  r.get('/sites/:id', 'sites:read', async (req) => siteDTO(await getSite(db, uuidParam(req)), sitesRoot));
+  r.get('/sites/:id', 'sites:read', async (req) => siteDTO(await siteFor(db, req, uuidParam(req)), sitesRoot));
 
-  r.post('/sites', 'sites:write', async (req, reply) => {
-    const b = parse(siteCreate, req.body);
+  type SiteCreateInput = z.infer<typeof siteCreate>;
+
+  /** Registra el sitio (propiedad de `accountId`) y lo aplica en el servidor. */
+  async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null) {
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso');
     let slug = slugFromDomain(b.domain);
@@ -93,8 +100,8 @@ export async function siteRoutes(app: FastifyInstance) {
     let id: string;
     try {
       const res = await db.query<{ id: string }>(
-        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
         [
           b.domain,
           slug,
@@ -105,6 +112,7 @@ export async function siteRoutes(app: FastifyInstance) {
           rt === 'process' ? (b.appCommand ?? null) : null,
           rt === 'proxy' ? (b.proxyTarget ?? null) : null,
           b.forceHttps ?? true,
+          accountId,
         ],
       );
       id = res.rows[0]!.id;
@@ -112,21 +120,39 @@ export async function siteRoutes(app: FastifyInstance) {
       if (isUniqueViolation(e)) throw conflict('Dominio o puerto de aplicación ya en uso');
       throw e;
     }
-    await audit(db, req, 'sites.create', b.domain, true, { type: b.type });
+    await audit(db, req, 'sites.create', b.domain, true, { type: b.type, accountId });
     try {
-      const dto = await applySite(req, id);
-      return reply.status(201).send(dto);
+      return await applySite(req, id);
     } catch (e) {
       // El registro se conserva en estado "error" para poder reintentar o eliminar.
       if (e instanceof HttpError) throw new HttpError(e.status, e.code, `Sitio registrado pero no aplicado: ${e.message}`);
       throw e;
     }
+  }
+
+  r.post('/sites', 'sites:write', async (req, reply) => {
+    const b = parse(siteCreate, req.body);
+    const scope = scopeOf(req);
+    let accountId: string | null = null;
+    if (scope) {
+      // Un cliente solo crea sitios estáticos o PHP; las aplicaciones de proceso y los proxies son del personal.
+      if (!['nginx', 'php'].includes(SITE_TYPE_INFO[b.type].runtime)) {
+        throw new HttpError(403, 'NOT_ALLOWED', 'Su cuenta solo puede crear sitios estáticos o PHP');
+      }
+      await enforceLimit(db, scope, 'sites');
+      await ensureDiskAvailable(app, scope);
+      accountId = scope;
+    } else if (b.accountId) {
+      if (!(await db.query('SELECT 1 FROM accounts WHERE id = $1', [b.accountId])).rows.length) throw notFound('Cuenta');
+      accountId = b.accountId;
+    }
+    return reply.status(201).send(await createSite(req, b, accountId));
   });
 
   r.patch('/sites/:id', 'sites:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(siteUpdate, req.body);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     const rt = SITE_TYPE_INFO[s.type].runtime;
     try {
       await db.query(
@@ -160,14 +186,15 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.post('/sites/:id/reapply', 'sites:write', async (req) => {
     const id = uuidParam(req);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     await audit(db, req, 'sites.reapply', s.domain);
     return applySite(req, id);
   });
 
   r.post('/sites/:id/enable', 'sites:write', async (req) => {
     const id = uuidParam(req);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
+    if (scopeOf(req) && s.suspended) throw new HttpError(403, 'SUSPENDED', 'El sitio fue suspendido por el administrador');
     await db.query('UPDATE sites SET enabled = true WHERE id = $1', [id]);
     await audit(db, req, 'sites.enable', s.domain);
     return applySite(req, id);
@@ -175,7 +202,7 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.post('/sites/:id/disable', 'sites:write', async (req) => {
     const id = uuidParam(req);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     await db.query('UPDATE sites SET enabled = false WHERE id = $1', [id]);
     await audit(db, req, 'sites.disable', s.domain);
     return applySite(req, id);
@@ -184,7 +211,7 @@ export async function siteRoutes(app: FastifyInstance) {
   r.del('/sites/:id', 'sites:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(z.object({ confirm: z.string(), deleteFiles: z.boolean().default(false) }), req.body ?? {});
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     if (b.confirm !== s.domain) throw badRequest('Debe escribir el dominio exacto para confirmar la eliminación');
     const sftp = await db.query<{ username: string }>('SELECT username FROM sftp_accounts WHERE site_id = $1', [id]);
     for (const a of sftp.rows) {
@@ -197,21 +224,21 @@ export async function siteRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  r.get('/sites/:id/nginx', 'sites:read', async (req) => {
-    const s = await getSite(db, uuidParam(req));
+  r.get('/sites/:id/nginx', 'webserver:read', async (req) => {
+    const s = await siteFor(db, req, uuidParam(req));
     const spec = buildSpec(s);
     return { config: renderNginxVhost(spec, { siteDir: `${sitesRoot}/${s.slug}`, phpFpmSocket: `/run/php/dogpanel-${s.slug}.sock` }) };
   });
 
   r.get('/sites/:id/status', 'sites:read', async (req) => {
-    const s = await getSite(db, uuidParam(req));
+    const s = await siteFor(db, req, uuidParam(req));
     return app.agent.call('sites.status', { slug: s.slug });
   });
 
   // ───────────── Aplicaciones (Node/Python) ─────────────
 
   r.post('/sites/:id/app/:action', 'apps:control', async (req) => {
-    const s = await getSite(db, uuidParam(req));
+    const s = await siteFor(db, req, uuidParam(req));
     const action = parse(z.enum(['start', 'stop', 'restart', 'status']), (req.params as { action: string }).action);
     if (SITE_TYPE_INFO[s.type].runtime !== 'process') throw badRequest('Este sitio no ejecuta una aplicación de proceso');
     const out = await app.agent.call('apps.control', { slug: s.slug, action }, { actor: actor(req) });
@@ -220,7 +247,7 @@ export async function siteRoutes(app: FastifyInstance) {
   });
 
   r.post('/sites/:id/wordpress', 'sites:write', async (req) => {
-    const s = await getSite(db, uuidParam(req));
+    const s = await siteFor(db, req, uuidParam(req));
     if (s.type !== 'wordpress') throw badRequest('El sitio no es de tipo WordPress');
     await audit(db, req, 'apps.wordpress_install', s.domain);
     const taskId = await runTask(db, { type: 'wordpress.install', title: `Instalar WordPress en ${s.domain}`, createdBy: actor(req) }, () =>
@@ -241,16 +268,19 @@ export async function siteRoutes(app: FastifyInstance) {
 
   // ───────────── Dominios (alias y subdominios) ─────────────
 
-  r.get('/domains', 'domains:read', async (): Promise<DomainDTO[]> => {
+  r.get('/domains', 'domains:read', async (req): Promise<DomainDTO[]> => {
     const res = await db.query<{ id: string; site_id: string; site_domain: string; name: string; kind: DomainDTO['kind']; created_at: Date }>(
-      'SELECT d.id, d.site_id, s.domain AS site_domain, d.name, d.kind, d.created_at FROM domains d JOIN sites s ON s.id = d.site_id ORDER BY d.name',
+      'SELECT d.id, d.site_id, s.domain AS site_domain, d.name, d.kind, d.created_at FROM domains d JOIN sites s ON s.id = d.site_id WHERE ($1::uuid IS NULL OR s.account_id = $1) ORDER BY d.name',
+      [scopeOf(req)],
     );
     return res.rows.map((d) => ({ id: d.id, siteId: d.site_id, siteDomain: d.site_domain, name: d.name, kind: d.kind, createdAt: iso(d.created_at)! }));
   });
 
   r.post('/domains', 'domains:write', async (req, reply) => {
     const b = parse(z.object({ siteId: z.string().uuid(), name: domainSchema, kind: z.enum(['alias', 'subdomain']) }), req.body);
-    const s = await getSite(db, b.siteId);
+    const s = await siteFor(db, req, b.siteId);
+    const scope = scopeOf(req);
+    if (scope) await enforceLimit(db, scope, 'subdomains');
     if (b.kind === 'subdomain' && !b.name.endsWith(`.${s.domain}`)) throw badRequest(`Un subdominio debe terminar en .${s.domain}`);
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1', [b.name]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso por otro sitio');
@@ -273,7 +303,10 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.del('/domains/:id', 'domains:write', async (req) => {
     const id = uuidParam(req);
-    const res = await db.query<{ site_id: string; name: string }>('DELETE FROM domains WHERE id = $1 RETURNING site_id, name', [id]);
+    const res = await db.query<{ site_id: string; name: string }>(
+      `DELETE FROM domains d USING sites s WHERE d.id = $1 AND s.id = d.site_id AND ($2::uuid IS NULL OR s.account_id = $2) RETURNING d.site_id, d.name`,
+      [id, scopeOf(req)],
+    );
     const d = res.rows[0];
     if (!d) throw notFound('Dominio');
     await audit(db, req, 'domains.delete', d.name);
@@ -311,7 +344,7 @@ export async function siteRoutes(app: FastifyInstance) {
     priority: d.priority === null ? null : Number(d.priority),
   });
 
-  r.get('/dns', 'domains:read', async (req) => {
+  r.get('/dns', 'dns:read', async (req) => {
     const zone = (req.query as { zone?: string }).zone;
     const res = zone
       ? await db.query('SELECT * FROM dns_records WHERE zone = $1 ORDER BY name, type', [parse(domainSchema, zone)])
@@ -319,7 +352,7 @@ export async function siteRoutes(app: FastifyInstance) {
     return res.rows.map(dnsDTO);
   });
 
-  r.post('/dns', 'domains:write', async (req, reply) => {
+  r.post('/dns', 'dns:write', async (req, reply) => {
     const b = parse(dnsRecord, req.body);
     const res = await db.query('INSERT INTO dns_records (zone, name, type, value, ttl, priority) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [
       b.zone,
@@ -333,14 +366,14 @@ export async function siteRoutes(app: FastifyInstance) {
     return reply.status(201).send(dnsDTO(res.rows[0]!));
   });
 
-  r.del('/dns/:id', 'domains:write', async (req) => {
+  r.del('/dns/:id', 'dns:write', async (req) => {
     const res = await db.query<{ zone: string; name: string }>('DELETE FROM dns_records WHERE id = $1 RETURNING zone, name', [uuidParam(req)]);
     if (!res.rows[0]) throw notFound('Registro');
     await audit(db, req, 'dns.delete', `${res.rows[0].name}.${res.rows[0].zone}`);
     return { ok: true };
   });
 
-  r.get('/dns/export/:zone', 'domains:read', async (req, reply) => {
+  r.get('/dns/export/:zone', 'dns:read', async (req, reply) => {
     const zone = parse(domainSchema, (req.params as { zone: string }).zone);
     const res = await db.query('SELECT * FROM dns_records WHERE zone = $1 ORDER BY name, type', [zone]);
     const serial = new Date().toISOString().slice(0, 10).replace(/-/g, '') + '01';
@@ -361,8 +394,8 @@ export async function siteRoutes(app: FastifyInstance) {
 
   // ───────────── SSL ─────────────
 
-  r.get('/ssl', 'ssl:read', async () => {
-    const res = await db.query<SiteRow>(`SELECT ${SITE_COLS} FROM sites s ORDER BY s.domain`);
+  r.get('/ssl', 'ssl:read', async (req) => {
+    const res = await db.query<SiteRow>(`SELECT ${SITE_COLS} FROM sites s WHERE ($1::uuid IS NULL OR s.account_id = $1) ORDER BY s.domain`, [scopeOf(req)]);
     return res.rows.map((s) => ({
       siteId: s.id,
       domain: s.domain,
@@ -377,7 +410,7 @@ export async function siteRoutes(app: FastifyInstance) {
   r.post('/ssl/:id/issue', 'ssl:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(z.object({ email: z.string().email().nullable().optional() }), req.body ?? {});
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     await audit(db, req, 'ssl.issue', s.domain);
     const taskId = await runTask(db, { type: 'ssl.issue', title: `Certificado Let's Encrypt para ${s.domain}`, createdBy: actor(req) }, async () => {
       const out = await app.agent.call<{ certPath: string; keyPath: string; dryRun: boolean; status: { expiresAt: string | null } | null }>(
@@ -400,7 +433,7 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.post('/ssl/:id/disable', 'ssl:write', async (req) => {
     const id = uuidParam(req);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     await db.query('UPDATE sites SET ssl_enabled = false WHERE id = $1', [id]);
     await audit(db, req, 'ssl.disable', s.domain);
     return applySite(req, id);
@@ -408,13 +441,13 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.post('/ssl/:id/refresh', 'ssl:read', async (req) => {
     const id = uuidParam(req);
-    const s = await getSite(db, id);
+    const s = await siteFor(db, req, id);
     const st = await app.agent.call<{ exists: boolean; expiresAt?: string | null }>('ssl.status', { domain: s.domain });
     if (st.exists) await db.query('UPDATE sites SET ssl_expires_at = $2 WHERE id = $1', [id, st.expiresAt ?? null]);
     return st;
   });
 
-  r.post('/ssl/renew', 'ssl:write', async (req) => {
+  r.post('/ssl/renew', 'ssl:renew', async (req) => {
     await audit(db, req, 'ssl.renew', 'all');
     const taskId = await runTask(db, { type: 'ssl.renew', title: 'Renovar certificados', createdBy: actor(req) }, () =>
       app.agent.call('ssl.renew', {}, { timeoutMs: 620_000, actor: actor(req) }),
@@ -424,10 +457,14 @@ export async function siteRoutes(app: FastifyInstance) {
 
   // Exponer para otros módulos.
   app.decorate('syncCron', syncCron);
+  app.decorate('applySite', applySite);
+  app.decorate('createSite', createSite);
 }
 
 declare module 'fastify' {
   interface FastifyInstance {
     syncCron(req: FastifyRequest): Promise<void>;
+    applySite(req: FastifyRequest, id: string): Promise<SiteDTO>;
+    createSite(req: FastifyRequest, input: { domain: string; type: SiteType; forceHttps?: boolean }, accountId: string | null): Promise<SiteDTO>;
   }
 }

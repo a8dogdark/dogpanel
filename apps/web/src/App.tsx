@@ -17,6 +17,9 @@ import { LogsPage } from './pages/Logs';
 import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
 import { SecurityPage } from './pages/Security';
 import { UsersPage } from './pages/Users';
+import { AccountsPage } from './pages/Accounts';
+import { PlansPage } from './pages/Plans';
+import { ClientHomePage } from './pages/ClientHome';
 import { SettingsPage, TasksPage } from './pages/Settings';
 
 function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
@@ -32,7 +35,9 @@ export function App() {
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
 
   const routes: Array<[string, Permission, ReactNode]> = [
-    ['/', 'dashboard:read', <DashboardPage />],
+    ['/', me.user.role === 'client' ? 'my:use' : 'dashboard:read', me.user.role === 'client' ? <ClientHomePage /> : <DashboardPage />],
+    ['/accounts', 'accounts:read', <AccountsPage />],
+    ['/plans', 'plans:read', <PlansPage />],
     ['/sites', 'sites:read', <SitesPage />],
     ['/apps', 'sites:read', <AppsPage />],
     ['/domains', 'domains:read', <DomainsPage />],

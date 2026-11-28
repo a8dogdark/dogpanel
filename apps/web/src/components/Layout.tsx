@@ -15,13 +15,23 @@ interface NavItem {
 export const NAV: Array<{ group: string; items: NavItem[] }> = [
   {
     group: 'General',
-    items: [{ to: '/', label: 'Dashboard', icon: 'dashboard', perm: 'dashboard:read' }],
+    items: [
+      { to: '/', label: 'Dashboard', icon: 'dashboard', perm: 'dashboard:read' },
+      { to: '/', label: 'Inicio', icon: 'dashboard', perm: 'my:use' },
+    ],
+  },
+  {
+    group: 'Hosting de clientes',
+    items: [
+      { to: '/accounts', label: 'Cuentas', icon: 'users', perm: 'accounts:read' },
+      { to: '/plans', label: 'Planes', icon: 'package', perm: 'plans:read' },
+    ],
   },
   {
     group: 'Hosting',
     items: [
       { to: '/sites', label: 'Sitios web', icon: 'globe', perm: 'sites:read' },
-      { to: '/apps', label: 'Aplicaciones', icon: 'app', perm: 'sites:read' },
+      { to: '/apps', label: 'Aplicaciones', icon: 'app', perm: 'apps:control' },
       { to: '/domains', label: 'Dominios y DNS', icon: 'dns', perm: 'domains:read' },
       { to: '/ssl', label: 'SSL / TLS', icon: 'lock', perm: 'ssl:read' },
       { to: '/files', label: 'Archivos', icon: 'folder', perm: 'files:read' },

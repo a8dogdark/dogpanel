@@ -31,7 +31,7 @@ export function router(app: FastifyInstance) {
 
 export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.proxy_target,
   s.enabled, s.force_https, s.ssl_enabled, s.ssl_cert_path, s.ssl_key_path, s.ssl_expires_at, s.status, s.last_error,
-  s.created_at, s.updated_at,
+  s.created_at, s.updated_at, s.account_id, s.suspended,
   COALESCE((SELECT array_agg(d.name ORDER BY d.name) FROM domains d WHERE d.site_id = s.id), '{}') AS aliases`;
 
 export interface SiteRow {
@@ -54,6 +54,8 @@ export interface SiteRow {
   last_error: string | null;
   created_at: Date;
   updated_at: Date;
+  account_id: string | null;
+  suspended: boolean;
   aliases: string[];
 }
 
@@ -87,6 +89,27 @@ export async function getSite(db: Db, id: string): Promise<SiteRow> {
   const r = await db.query<SiteRow>(`SELECT ${SITE_COLS} FROM sites s WHERE s.id = $1`, [id]);
   if (!r.rows[0]) throw notFound('Sitio');
   return r.rows[0];
+}
+
+/**
+ * Cuenta a la que está acotada la petición: el id de la cuenta si el usuario es un cliente,
+ * o null para el personal del servidor (sin restricción de propiedad).
+ */
+export function scopeOf(req: FastifyRequest): string | null {
+  return req.user?.role === 'client' ? (req.user.accountId ?? '00000000-0000-0000-0000-000000000000') : null;
+}
+
+/** Lanza 404 si el recurso pertenece a otra cuenta (nunca revela que existe). */
+export function ensureOwned(req: FastifyRequest, ownerAccountId: string | null | undefined, what = 'Recurso'): void {
+  const scope = scopeOf(req);
+  if (scope && ownerAccountId !== scope) throw notFound(what);
+}
+
+/** Como getSite, pero un cliente solo puede obtener los sitios de su cuenta. */
+export async function siteFor(db: Db, req: FastifyRequest, id: string): Promise<SiteRow> {
+  const s = await getSite(db, id);
+  ensureOwned(req, s.account_id, 'Sitio');
+  return s;
 }
 
 export function buildSpec(s: SiteRow): SiteSpec {

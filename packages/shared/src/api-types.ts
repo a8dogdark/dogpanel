@@ -195,3 +195,58 @@ export interface MetricSampleDTO {
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown };
 }
+
+// ───────────── Planes y cuentas de hosting (estilo WHM / cPanel) ─────────────
+
+/** Límites de un plan. `null` = ilimitado. */
+export interface PlanLimits {
+  diskMb: number | null;
+  maxSites: number | null;
+  maxSubdomains: number | null;
+  maxDatabases: number | null;
+  maxSftp: number | null;
+  maxCron: number | null;
+  maxBackups: number | null;
+}
+
+export interface PlanDTO extends PlanLimits {
+  id: string;
+  name: string;
+  description: string | null;
+  accounts: number;
+  createdAt: string;
+}
+
+export interface AccountUsage {
+  sites: number;
+  subdomains: number;
+  databases: number;
+  sftp: number;
+  cron: number;
+  backups: number;
+  diskBytes: number;
+  diskCheckedAt: string | null;
+}
+
+export interface AccountDTO {
+  id: string;
+  userId: string;
+  username: string;
+  email: string | null;
+  prefix: string;
+  status: 'active' | 'suspended';
+  suspendedReason: string | null;
+  notes: string | null;
+  plan: { id: string; name: string } & PlanLimits;
+  usage: AccountUsage;
+  domains: string[];
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface MyOverviewDTO {
+  account: Pick<AccountDTO, 'id' | 'username' | 'email' | 'prefix' | 'status' | 'suspendedReason'>;
+  plan: { id: string; name: string } & PlanLimits;
+  usage: AccountUsage;
+  sites: Array<{ id: string; domain: string; type: string; enabled: boolean; status: string; sslEnabled: boolean }>;
+}

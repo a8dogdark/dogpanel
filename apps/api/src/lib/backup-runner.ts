@@ -15,11 +15,13 @@ export async function performBackup(
     includeFiles: boolean;
     kind: 'manual' | 'scheduled';
     scheduleId?: string | null;
+    /** Cuenta propietaria; si se omite se hereda del sitio. */
+    accountId?: string | null;
     actor: string;
   },
 ): Promise<{ backupId: string; result: unknown }> {
   const site = opts.siteId
-    ? (await db.query<{ slug: string; domain: string }>('SELECT slug, domain FROM sites WHERE id = $1', [opts.siteId])).rows[0]
+    ? (await db.query<{ slug: string; domain: string; account_id: string | null }>('SELECT slug, domain, account_id FROM sites WHERE id = $1', [opts.siteId])).rows[0]
     : null;
   if (opts.siteId && !site) throw new Error('Sitio no encontrado');
   const dbs = opts.databaseIds.length
@@ -27,9 +29,9 @@ export async function performBackup(
     : [];
   const id = randomUUID();
   await db.query(
-    `INSERT INTO backups (id, site_id, site_domain, kind, status, include_files, databases, schedule_id)
-     VALUES ($1,$2,$3,$4,'running',$5,$6,$7)`,
-    [id, opts.siteId, site?.domain ?? null, opts.kind, Boolean(site) && opts.includeFiles, JSON.stringify(dbs), opts.scheduleId ?? null],
+    `INSERT INTO backups (id, site_id, site_domain, kind, status, include_files, databases, schedule_id, account_id)
+     VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8)`,
+    [id, opts.siteId, site?.domain ?? null, opts.kind, Boolean(site) && opts.includeFiles, JSON.stringify(dbs), opts.scheduleId ?? null, opts.accountId ?? site?.account_id ?? null],
   );
   try {
     const res = await agent.call<{ filePath: string; sizeBytes: number; sha256: string; databases: unknown[]; warnings: string[] }>(

@@ -10,6 +10,9 @@ export interface SessionUser {
   username: string;
   role: Role;
   mustChangePassword: boolean;
+  /** Cuenta de hosting (solo rol client). */
+  accountId: string | null;
+  accountSuspended: boolean;
 }
 
 export interface SessionInfo {
@@ -52,11 +55,14 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
     role: Role;
     must_change_password: boolean;
     is_active: boolean;
+    account_id: string | null;
+    account_status: string | null;
     last_seen_at: Date;
     expires_at: Date;
   }>(
-    `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active
-       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+    `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active,
+            a.id AS account_id, a.status AS account_status
+       FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN accounts a ON a.user_id = u.id WHERE s.id = $1`,
     [id],
   );
   const s = r.rows[0];
@@ -73,7 +79,14 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
   return {
     id: s.id,
     csrfToken: s.csrf_token,
-    user: { id: s.user_id, username: s.username, role: s.role, mustChangePassword: s.must_change_password },
+    user: {
+      id: s.user_id,
+      username: s.username,
+      role: s.role,
+      mustChangePassword: s.must_change_password,
+      accountId: s.account_id,
+      accountSuspended: s.account_status === 'suspended',
+    },
   };
 }
 

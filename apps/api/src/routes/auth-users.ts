@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { checkPasswordPolicy, PANEL_USER_RE, permissionsFor, ROLES, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
+import { checkPasswordPolicy, PANEL_USER_RE, permissionsFor, STAFF_ROLES, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { dummyVerify, hashPassword, verifyPassword } from '../lib/password.js';
 import { audit, createSession, iso, SESSION_COOKIE } from '../lib/services.js';
@@ -82,7 +82,7 @@ export async function authRoutes(app: FastifyInstance) {
       await db.query('UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = now() WHERE id = $1', [u.id]);
       const { token } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
       reply.setCookie(SESSION_COOKIE, token, cookieOpts());
-      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password };
+      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountSuspended: false };
       await audit(db, req, 'auth.login', u.username, true);
       return { ok: true, mustChangePassword: u.must_change_password };
     },
@@ -169,13 +169,13 @@ export async function authRoutes(app: FastifyInstance) {
   const userCreate = z.object({
     username: z.string().regex(PANEL_USER_RE, 'Usuario inválido (3-32, letras, números, . _ -)'),
     email: z.string().email().max(200).nullable().optional(),
-    role: z.enum(ROLES),
+    role: z.enum(STAFF_ROLES),
     password: z.string().max(256),
     mustChangePassword: z.boolean().default(true),
   });
 
   r.get('/users', 'users:read', async () => {
-    const res = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users ORDER BY username`);
+    const res = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE role <> 'client' ORDER BY username`);
     return res.rows.map(userDTO);
   });
 
@@ -206,13 +206,13 @@ export async function authRoutes(app: FastifyInstance) {
     const b = parse(
       z.object({
         email: z.string().email().max(200).nullable().optional(),
-        role: z.enum(ROLES).optional(),
+        role: z.enum(STAFF_ROLES).optional(),
         isActive: z.boolean().optional(),
         password: z.string().max(256).optional(),
       }),
       req.body,
     );
-    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1`, [id]);
+    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1 AND role <> 'client'`, [id]);
     const u = cur.rows[0];
     if (!u) throw notFound('Usuario');
     const losingAdmin = u.role === 'admin' && u.is_active && ((b.role && b.role !== 'admin') || b.isActive === false);
@@ -245,7 +245,7 @@ export async function authRoutes(app: FastifyInstance) {
   r.del('/users/:id', 'users:write', async (req) => {
     const id = uuidParam(req);
     if (id === req.user!.id) throw conflict('No puede eliminar su propio usuario');
-    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1`, [id]);
+    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1 AND role <> 'client'`, [id]);
     const u = cur.rows[0];
     if (!u) throw notFound('Usuario');
     if (u.role === 'admin' && (await adminCount()) <= 1) throw conflict('Debe existir al menos un administrador activo');

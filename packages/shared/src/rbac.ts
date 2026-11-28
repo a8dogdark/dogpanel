@@ -3,9 +3,13 @@
  * admin    → todo.
  * operator → gestión diaria de sitios, BD, archivos, backups, cron, SSL; sin usuarios ni firewall/software.
  * viewer   → solo lectura.
+ * client   → titular de una cuenta de hosting (estilo cPanel): solo ve y gestiona los recursos de SU cuenta,
+ *            dentro de los límites de su plan. Nunca accede a rutas de administración (denegación por defecto).
  */
-export const ROLES = ['admin', 'operator', 'viewer'] as const;
+export const ROLES = ['admin', 'operator', 'viewer', 'client'] as const;
 export type Role = (typeof ROLES)[number];
+/** Roles del personal que administra el servidor (los clientes se crean desde "Cuentas"). */
+export const STAFF_ROLES = ['admin', 'operator', 'viewer'] as const;
 
 export const PERMISSIONS = [
   'dashboard:read',
@@ -15,7 +19,8 @@ export const PERMISSIONS = [
   'databases:read', 'databases:write',
   'files:read', 'files:write',
   'domains:read', 'domains:write',
-  'ssl:read', 'ssl:write',
+  'dns:read', 'dns:write',
+  'ssl:read', 'ssl:write', 'ssl:renew',
   'sftp:read', 'sftp:write',
   'backups:read', 'backups:write', 'backups:restore',
   'cron:read', 'cron:write',
@@ -27,21 +32,41 @@ export const PERMISSIONS = [
   'audit:read',
   'tasks:read',
   'settings:write',
+  'accounts:read', 'accounts:write',
+  'plans:read', 'plans:write',
+  'my:use',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 const READ_ONLY = PERMISSIONS.filter((p) => p.endsWith(':read'));
 
+/** Solo para administradores: usuarios, auditoría, cuentas de hosting y planes. */
+const ADMIN_READ_ONLY: Permission[] = ['users:read', 'accounts:read', 'plans:read'];
+
 const OPERATOR: Permission[] = [
-  ...READ_ONLY.filter((p) => p !== 'users:read'),
+  ...READ_ONLY.filter((p) => !ADMIN_READ_ONLY.includes(p)),
   'sites:write', 'apps:control', 'webserver:write', 'databases:write', 'files:write',
-  'domains:write', 'ssl:write', 'sftp:write', 'backups:write', 'cron:write', 'services:control',
+  'domains:write', 'dns:write', 'ssl:write', 'ssl:renew', 'sftp:write', 'backups:write', 'cron:write', 'services:control',
+];
+
+/** Lo que puede hacer el titular de una cuenta (siempre acotado a su cuenta en la API). */
+const CLIENT: Permission[] = [
+  'my:use', 'tasks:read',
+  'sites:read', 'sites:write',
+  'domains:read', 'domains:write',
+  'ssl:read', 'ssl:write',
+  'files:read', 'files:write',
+  'databases:read', 'databases:write',
+  'sftp:read', 'sftp:write',
+  'backups:read', 'backups:write',
+  'cron:read', 'cron:write',
 ];
 
 export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
-  admin: new Set(PERMISSIONS),
+  admin: new Set(PERMISSIONS.filter((p) => p !== 'my:use')),
   operator: new Set(OPERATOR),
-  viewer: new Set(READ_ONLY.filter((p) => p !== 'users:read' && p !== 'audit:read')),
+  viewer: new Set(READ_ONLY.filter((p) => p !== 'audit:read' && !ADMIN_READ_ONLY.includes(p))),
+  client: new Set(CLIENT),
 };
 
 export function can(role: Role, perm: Permission): boolean {

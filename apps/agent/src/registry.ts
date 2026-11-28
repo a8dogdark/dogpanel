@@ -28,6 +28,7 @@ export const HANDLERS: Registry = {
   'sites.apply': (ctx, p) => sites.apply(ctx, p),
   'sites.remove': (ctx, p) => sites.remove(ctx, p),
   'sites.status': (ctx, p) => sites.status(ctx, p),
+  'sites.usage': (ctx, p) => sites.usage(ctx, p),
   'nginx.test': (ctx) => sites.nginxTest(ctx),
   'nginx.reload': (ctx) => sites.nginxReload(ctx),
   'nginx.status': (ctx) => sites.nginxStatus(ctx),
@@ -75,7 +76,7 @@ export const HANDLERS: Registry = {
 
 /** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
 export const READ_ONLY_ACTIONS = new Set<AgentAction>([
-  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status',
+  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
   'security.fail2ban', 'software.detect',

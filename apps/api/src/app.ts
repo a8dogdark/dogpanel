@@ -100,6 +100,12 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
     if (session.user.mustChangePassword && !cfg?.allowPasswordChange) {
       throw new HttpError(403, 'PASSWORD_CHANGE_REQUIRED', 'Debe cambiar su contraseña antes de continuar');
     }
+    if (session.user.role === 'client') {
+      if (!session.user.accountId) throw new HttpError(403, 'NO_ACCOUNT', 'Su usuario no tiene una cuenta de hosting asociada');
+      if (session.user.accountSuspended && cfg?.perm && cfg.perm !== 'my:use') {
+        throw new HttpError(403, 'ACCOUNT_SUSPENDED', 'Su cuenta está suspendida. Contacte con su proveedor de hosting.');
+      }
+    }
     if (cfg?.perm && !can(session.user.role, cfg.perm)) {
       throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
     }

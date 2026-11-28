@@ -23,6 +23,7 @@ Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Ng
 | Servicios | Estado, inicio/parada/reinicio y diagnóstico de servicios permitidos |
 | Software | Detección de versiones e instalación de componentes desde los repositorios oficiales |
 | Usuarios | Usuarios del panel con roles (admin / operator / viewer) |
+| Cuentas de hosting | Planes con límites, cuentas de cliente con su propio panel de iconos (estilo cPanel), suspensión y cuota de disco. Ver [docs/ACCOUNTS.md](docs/ACCOUNTS.md) |
 
 Interfaz propia en React con CSS escrito a mano (sin frameworks CSS), tema claro/oscuro y diseño responsive.
 

@@ -201,8 +201,8 @@ export function DomainsPage() {
   return (
     <div className="stack">
       <PageHead
-        title="Dominios y DNS"
-        subtitle="Dominios principales, alias, subdominios y registros DNS."
+        title={can('dns:read') ? 'Dominios y DNS' : 'Dominios'}
+        subtitle={can('dns:read') ? 'Dominios principales, alias, subdominios y registros DNS.' : 'Subdominios y alias de sus sitios.'}
         actions={
           tab === 'domains' &&
           can('domains:write') && (
@@ -212,15 +212,17 @@ export function DomainsPage() {
           )
         }
       />
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { id: 'domains', label: 'Dominios' },
-          { id: 'dns', label: 'Registros DNS' },
-        ]}
-      />
-      {tab === 'dns' ? (
+      {can('dns:read') && (
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'domains', label: 'Dominios' },
+            { id: 'dns', label: 'Registros DNS' },
+          ]}
+        />
+      )}
+      {tab === 'dns' && can('dns:read') ? (
         <DnsTab />
       ) : (
         <Card flush>
@@ -334,7 +336,7 @@ export function SslPage() {
         title="SSL / TLS"
         subtitle="Certificados Let's Encrypt (certbot, validación HTTP-01) con renovación automática."
         actions={
-          can('ssl:write') && (
+          can('ssl:renew') && (
             <Button
               icon="refresh"
               loading={busy === 'renew'}

@@ -273,6 +273,36 @@ export async function status(ctx: Ctx, p: { slug: string }) {
   };
 }
 
+/** Bytes que ocupa el directorio de un sitio (recorrido sin seguir enlaces simbólicos). */
+export async function usage(ctx: Ctx, p: { slug: string }) {
+  const root = ctx.siteDir(p.slug);
+  let bytes = 0;
+  let entries = 0;
+  const pending = [root];
+  while (pending.length) {
+    const dir = pending.pop()!;
+    let items: import('node:fs').Dirent[];
+    try {
+      items = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const it of items) {
+      if (++entries > 3_000_000) return { bytes, truncated: true };
+      const full = path.join(dir, it.name);
+      if (it.isDirectory()) pending.push(full);
+      else if (it.isFile()) {
+        try {
+          bytes += (await fs.lstat(full)).size;
+        } catch {
+          /* archivo desaparecido durante el recorrido */
+        }
+      }
+    }
+  }
+  return { bytes, truncated: false };
+}
+
 export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 'stop' | 'restart' | 'status' }) {
   const unit = appUnitName(p.slug);
   const unitFile = path.join(ctx.sys(PATHS.systemdDir), unit);
