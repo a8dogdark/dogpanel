@@ -2,8 +2,8 @@
 # =============================================================================
 # DOGPANEL — instalador universal
 #
-# Instalación remota:
-#   curl -fsSL https://DOMINIO/installer/install.sh | sudo bash
+# Instalación remota (descarga, compila e instala todo; solo pide usuario y contraseña):
+#   curl -fsSL https://raw.githubusercontent.com/a8dogdark/dogpanel/main/installer/install.sh | sudo bash
 #
 # Instalación local:
 #   sudo ./installer/install.sh
@@ -31,7 +31,7 @@ DP_DOWNLOAD_DIR=""
 DP_REMOTE_INSTALL=0
 DP_ORIGINAL_ARGS=("$@")
 
-SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR=""
 BUNDLE_DIR=""
 TPL_DIR=""
@@ -62,10 +62,7 @@ installer_download() {
   command -v tar >/dev/null 2>&1 ||
     installer_die "Se necesita tar para extraer DOGPANEL."
 
-  local url="${DOGPANEL_RELEASE_URL:-}"
-
-  [[ -n "$url" ]] ||
-    installer_die "No se configuró DOGPANEL_RELEASE_URL. Indique la URL del paquete completo."
+  local url="${DOGPANEL_RELEASE_URL:-https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.tar.gz}"
 
   [[ "$url" == https://* || "$url" == http://* ]] ||
     installer_die "La URL del paquete debe utilizar HTTP o HTTPS."
@@ -225,6 +222,9 @@ OPT_CERTBOT=""
 OPT_FAIL2BAN=""
 OPT_ALLOW_UNSUPPORTED=0
 OPT_BUILD=0
+OPT_INTERACTIVE=0
+DP_AUTO=0
+NEED_BUILD=0
 OPT_NO_FIREWALL=0
 OPT_PUBLIC_IP_LOOKUP=""
 REGEN_CERT=0
@@ -258,6 +258,7 @@ Uso: sudo $0 [opciones]
   --public-ip-lookup
   --no-public-ip-lookup
   --regen-cert
+  --interactive                Preguntar también perfil, puerto, IP, firewall, etc.
   --build
   --allow-unsupported
   -h, --help
@@ -367,6 +368,10 @@ while (( $# )); do
 
     --build)
       OPT_BUILD=1
+      ;;
+
+    --interactive)
+      OPT_INTERACTIVE=1
       ;;
 
     --allow-unsupported)
@@ -800,7 +805,7 @@ choose_admin() {
 
   ADMIN_EMAIL="$OPT_ADMIN_EMAIL"
 
-  if [[ -z "$ADMIN_EMAIL" && "$DP_ASSUME_YES" != 1 ]]; then
+  if [[ -z "$ADMIN_EMAIL" && "$DP_ASSUME_YES" != 1 && "$DP_AUTO" != 1 ]]; then
     ask ADMIN_EMAIL "Email (opcional)" ""
   fi
 
@@ -901,23 +906,46 @@ EOF
 # =============================================================================
 
 build_from_source() {
-  have node || die "Node.js no está instalado."
-  ver_ge "$(node -v | sed 's/^v//')" "$NODE_MIN" ||
-    die "Se necesita Node.js >= ${NODE_MIN}."
+  local nodebin tools pnpm_ver
 
-  have pnpm || die "pnpm no está instalado."
+  tools="${DP_PREFIX}/buildtools"
 
-  local builder="${SUDO_USER:-}"
+  # El paquete "nodejs" de la distribución no siempre trae npm: en ese caso se
+  # usa el Node.js oficial (verificado por SHA-256), que incluye npm.
+  if ! have npm && [[ ! -x "$(dirname "$NODE_BIN")/npm" ]]; then
+    info "Node.js del sistema sin npm: se usará el Node.js oficial para compilar."
+    NODE_SOURCE="private-download"
+    install_private_node
+  fi
 
-  [[ -n "$builder" && "$builder" != root ]] ||
-    die "Ejecute con sudo desde un usuario normal para compilar."
+  nodebin="$(dirname "$NODE_BIN")"
 
-  info "Compilando como ${builder}."
+  pnpm_ver="$(sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9][0-9.]*\).*/\1/p' "${BUNDLE_DIR}/package.json" | head -n1)"
+  pnpm_ver="${pnpm_ver:-latest}"
 
-  runuser -u "$builder" -- bash -c \
-    'cd "$1" && pnpm install --frozen-lockfile && pnpm build' \
-    _ "$BUNDLE_DIR" >>"$DP_LOG_FILE" 2>&1 ||
+  info "Instalando pnpm ${pnpm_ver}."
+
+  mkdir -p "$tools"
+
+  ( export PATH="${nodebin}:${PATH}"
+    npm install --prefix "$tools" --no-audit --no-fund --loglevel=error "pnpm@${pnpm_ver}" ) \
+    >>"$DP_LOG_FILE" 2>&1 ||
+    die "No se pudo instalar pnpm. Revise ${DP_LOG_FILE}."
+
+  info "Compilando DOGPANEL (puede tardar varios minutos)..."
+
+  (
+    cd "$BUNDLE_DIR"
+    export HOME="${HOME:-/root}"
+    export PATH="${tools}/node_modules/.bin:${nodebin}:${PATH}"
+    export CI=true
+    (( HW_RAM_MB >= 3000 )) || export NODE_OPTIONS="--max-old-space-size=1024"
+    pnpm install --frozen-lockfile
+    pnpm build
+  ) >>"$DP_LOG_FILE" 2>&1 || {
+    tail -n 25 "$DP_LOG_FILE" >&2
     die "La compilación falló. Revise ${DP_LOG_FILE}."
+  }
 
   ok "Compilación completada."
 }
@@ -1031,7 +1059,7 @@ main() {
     if resolve_artifacts; then
       ok "Artefactos compilados presentes."
     else
-      warn "No hay artefactos compilados. Use pnpm release o --build."
+      warn "No hay artefactos compilados: el instalador los compilará automáticamente."
     fi
 
     if (( okc )); then
@@ -1131,16 +1159,8 @@ main() {
   fi
 
   if ! resolve_artifacts; then
-    if [[ "$OPT_BUILD" == 1 ]] ||
-      confirm "No hay artefactos compilados. ¿Compilar ahora?" n; then
-
-      build_from_source
-
-      resolve_artifacts ||
-        die "La compilación no produjo los artefactos esperados."
-    else
-      die "Faltan artefactos compilados. Genere el paquete con pnpm release."
-    fi
+    NEED_BUILD=1
+    info "No hay artefactos compilados: se compilarán automáticamente."
   fi
 
   DP_VERSION="$(bundle_version)"
@@ -1150,11 +1170,25 @@ main() {
 
   ok "Recursos suficientes. DOGPANEL ${DP_VERSION}."
 
+  # Por defecto todo es automático y solo se pregunta usuario y contraseña.
+  # Con --interactive se pregunta todo; con --yes no se pregunta nada.
+  if [[ "$OPT_INTERACTIVE" != 1 ]]; then
+    [[ -n "$OPT_ALLOW" ]] || OPT_ALLOW="any"
+
+    if [[ "$DP_ASSUME_YES" != 1 ]]; then
+      DP_AUTO=1
+      DP_ASSUME_YES=1
+    fi
+  fi
+
   choose_profile
   choose_ports
   choose_access
   choose_optional
+
+  [[ "$DP_AUTO" == 1 ]] && DP_ASSUME_YES=0
   choose_admin
+  [[ "$DP_AUTO" == 1 ]] && DP_ASSUME_YES=1
 
   print_plan
 
@@ -1183,6 +1217,13 @@ main() {
     install_private_node
   else
     ok "Node.js $(node_version_of "$NODE_BIN") (${NODE_SOURCE})."
+  fi
+
+  if [[ "$NEED_BUILD" == 1 ]]; then
+    build_from_source
+
+    resolve_artifacts ||
+      die "La compilación no produjo los artefactos esperados."
   fi
 
   ok "Dependencias listas."
