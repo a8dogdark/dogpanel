@@ -74,7 +74,7 @@ export function ClientHomePage() {
 
   if (q.error) return <ErrorBox error={q.error} onRetry={q.reload} />;
   if (!q.data) return <Loading />;
-  const { account, plan, usage, sites } = q.data;
+  const { account, plan, usage, sites, pendingOrderToken } = q.data;
   const diskMax = plan.diskMb === null ? null : plan.diskMb * 1048576;
 
   return (
@@ -95,6 +95,12 @@ export function ClientHomePage() {
       {account.status === 'suspended' && (
         <Alert level="critical" title="Su cuenta está suspendida">
           {account.suspendedReason ? `${account.suspendedReason}. ` : ''}Sus sitios están desactivados. Contacte con su proveedor de hosting para reactivarla.
+        </Alert>
+      )}
+
+      {account.status === 'pending_payment' && (
+        <Alert level="warning" title="Falta completar el pago">
+          Su cuenta se activará cuando se confirme el pago. {pendingOrderToken && <Link to={`/pago/${pendingOrderToken}`}>Completar el pago</Link>}
         </Alert>
       )}
 

@@ -209,12 +209,64 @@ export interface PlanLimits {
   maxBackups: number | null;
 }
 
+export type BillingPeriod = 'monthly' | 'yearly';
+export type AccountStatus = 'active' | 'suspended' | 'pending_payment';
+
 export interface PlanDTO extends PlanLimits {
   id: string;
   name: string;
   description: string | null;
+  /** Precio en centavos de la moneda del plan (0 = gratis). */
+  priceCents: number;
+  currency: string;
+  billingPeriod: BillingPeriod;
+  /** Visible en la página pública de registro. */
+  public: boolean;
   accounts: number;
   createdAt: string;
+}
+
+/** Lo que ve un visitante sin sesión en la página de planes. */
+export interface PublicPlanDTO extends PlanLimits {
+  id: string;
+  name: string;
+  description: string | null;
+  priceCents: number;
+  currency: string;
+  billingPeriod: BillingPeriod;
+}
+
+export interface SignupSettings {
+  enabled: boolean;
+  /** Sufijo del dominio de prueba que se asigna a quien se registra sin dominio (usuario.sufijo). */
+  freeDomainSuffix: string;
+  paymentsMode: 'test';
+}
+
+export interface PublicConfigDTO extends SignupSettings {
+  signupEnabled: boolean;
+}
+
+export interface SignupResultDTO {
+  username: string;
+  /** Contraseña temporal (se muestra una sola vez; debe cambiarse al primer acceso). */
+  generatedPassword: string;
+  domain: string;
+  status: AccountStatus;
+  order: { token: string; amountCents: number; currency: string } | null;
+  siteError: string | null;
+}
+
+export interface PublicOrderDTO {
+  token: string;
+  status: 'pending' | 'paid' | 'cancelled';
+  planName: string;
+  amountCents: number;
+  currency: string;
+  billingPeriod: BillingPeriod;
+  username: string;
+  domain: string | null;
+  paymentsMode: 'test';
 }
 
 export interface AccountUsage {
@@ -234,7 +286,7 @@ export interface AccountDTO {
   username: string;
   email: string | null;
   prefix: string;
-  status: 'active' | 'suspended';
+  status: AccountStatus;
   suspendedReason: string | null;
   notes: string | null;
   plan: { id: string; name: string } & PlanLimits;
@@ -246,6 +298,8 @@ export interface AccountDTO {
 
 export interface MyOverviewDTO {
   account: Pick<AccountDTO, 'id' | 'username' | 'email' | 'prefix' | 'status' | 'suspendedReason'>;
+  /** Token del pedido pendiente de pago (si la cuenta aún no está activa por falta de pago). */
+  pendingOrderToken: string | null;
   plan: { id: string; name: string } & PlanLimits;
   usage: AccountUsage;
   sites: Array<{ id: string; domain: string; type: string; enabled: boolean; status: string; sslEnabled: boolean }>;

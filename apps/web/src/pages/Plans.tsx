@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import type { PlanDTO } from '@dogpanel/shared';
+import type { PlanDTO, SignupSettings } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
-import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead } from '../components/ui';
+import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select } from '../components/ui';
+import { money } from './Public';
 
 const LIMIT_FIELDS = [
   ['diskMb', 'Espacio en disco (MB)'],
@@ -21,6 +22,10 @@ export const limitText = (v: number | null, unit = '') => (v === null ? 'Ilimita
 function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState(plan?.name ?? '');
   const [description, setDescription] = useState(plan?.description ?? '');
+  const [price, setPrice] = useState(plan ? String(plan.priceCents / 100) : '0');
+  const [currency, setCurrency] = useState(plan?.currency ?? 'USD');
+  const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>(plan?.billingPeriod ?? 'monthly');
+  const [isPublic, setIsPublic] = useState(plan?.public ?? false);
   const [limits, setLimits] = useState<Record<LimitKey, string>>(() =>
     Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null || plan?.[k] === undefined ? '' : String(plan[k])])) as Record<LimitKey, string>,
   );
@@ -32,7 +37,9 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
     setErr(null);
     setBusy(true);
     try {
-      const body: Record<string, unknown> = { name, description: description.trim() || null };
+      const cents = Math.round(Number(price.replace(',', '.')) * 100);
+      if (!Number.isFinite(cents) || cents < 0) throw new Error('Precio inválido');
+      const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, public: isPublic };
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
       if (plan) await api.patch(`/plans/${plan.id}`, body);
       else await api.post('/plans', body);
@@ -50,6 +57,21 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
       <form onSubmit={submit}>
         <Field label="Nombre del plan">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} required maxLength={60} autoFocus placeholder="Básico" />}</Field>
         <Field label="Descripción (opcional)">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={300} />}</Field>
+        <div className="grid grid--3">
+          <Field label="Precio" hint="0 = gratis">{(id) => <Input id={id} type="number" min={0} step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required />}</Field>
+          <Field label="Moneda">{(id) => <Input id={id} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} maxLength={3} minLength={3} required placeholder="USD" />}</Field>
+          <Field label="Cobro">
+            {(id) => (
+              <Select id={id} value={billingPeriod} onChange={(e) => setBillingPeriod(e.target.value as 'monthly' | 'yearly')}>
+                <option value="monthly">Mensual</option>
+                <option value="yearly">Anual</option>
+              </Select>
+            )}
+          </Field>
+        </div>
+        <div className="field">
+          <Checkbox label="Mostrar este plan en la página pública de registro" checked={isPublic} onChange={setIsPublic} />
+        </div>
         <div className="grid grid--2">
           {LIMIT_FIELDS.map(([k, label]) => (
             <Field key={k} label={label} hint="Vacío = ilimitado">
@@ -67,6 +89,54 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
         </div>
       </form>
     </Modal>
+  );
+}
+
+function SignupCard() {
+  const { can } = useAuth();
+  const q = useQuery<SignupSettings>('/signup-settings');
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [suffix, setSuffix] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!q.data) return q.error ? <ErrorBox error={q.error} onRetry={q.reload} /> : <Loading />;
+  const en = enabled ?? q.data.enabled;
+  const suf = suffix ?? q.data.freeDomainSuffix;
+  const write = can('plans:write');
+
+  async function save() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api.put('/signup-settings', { enabled: en, freeDomainSuffix: suf });
+      await q.reload();
+      setMsg({ ok: true, text: 'Guardado' });
+    } catch (ex) {
+      setMsg({ ok: false, text: errorMessage(ex) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Registro público" icon="globe">
+      <p className="small muted">
+        Cuando está activo, quien visite la dirección del panel sin iniciar sesión ve los planes marcados como públicos y puede registrarse. Si el plan es gratis, la cuenta se crea al instante; si es de pago, queda pendiente hasta el pago.
+      </p>
+      <div className="field">
+        <Checkbox label="Permitir que los visitantes se registren" checked={en} onChange={write ? setEnabled : () => undefined} />
+      </div>
+      <Field label="Dominio de prueba para quien se registra sin dominio" hint={`Se asigna usuario.${suf}. Solo para pruebas: ese dominio no existe en internet.`}>
+        {(id) => <Input id={id} value={suf} onChange={(e) => setSuffix(e.target.value)} disabled={!write} />}
+      </Field>
+      <Alert level="info">Pagos en modo de pruebas: el botón de pago es simulado y no se cobra nada. Para cobrar de verdad hay que conectar una pasarela de pago.</Alert>
+      {msg && <Alert level={msg.ok ? 'info' : 'error'}>{msg.text}</Alert>}
+      {write && (
+        <Button variant="primary" loading={busy} onClick={() => void save()}>
+          Guardar
+        </Button>
+      )}
+    </Card>
   );
 }
 
@@ -90,6 +160,7 @@ export function PlansPage() {
           )
         }
       />
+      <SignupCard />
       <Card flush>
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data ? (
@@ -104,6 +175,7 @@ export function PlansPage() {
               <thead>
                 <tr>
                   <th>Plan</th>
+                  <th>Precio</th>
                   <th>Disco</th>
                   <th>Sitios</th>
                   <th>Subdominios</th>
@@ -121,6 +193,11 @@ export function PlansPage() {
                     <td>
                       <strong>{p.name}</strong>
                       {p.description && <div className="small faint">{p.description}</div>}
+                    </td>
+                    <td>
+                      {money(p.priceCents, p.currency)}
+                      {p.priceCents > 0 && <span className="small faint"> /{p.billingPeriod === 'yearly' ? 'año' : 'mes'}</span>}
+                      <div>{p.public ? <Badge tone="ok" plain>público</Badge> : <Badge plain>oculto</Badge>}</div>
                     </td>
                     <td>{limitText(p.diskMb, ' MB')}</td>
                     <td>{limitText(p.maxSites)}</td>

@@ -66,6 +66,7 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 ```bash
 # En su equipo:
+# En su equipo:
 mkdir -p /root/dogpanel-install
 cd /root/dogpanel-install
 apt-get update

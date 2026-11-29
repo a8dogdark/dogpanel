@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { checkPasswordPolicy } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -11,6 +12,14 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [signupOpen, setSignupOpen] = useState(false);
+
+  useEffect(() => {
+    api
+      .get<{ signupEnabled: boolean }>('/public/config')
+      .then((c) => setSignupOpen(c.signupEnabled))
+      .catch(() => setSignupOpen(false));
+  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -54,6 +63,11 @@ export function LoginPage() {
         <Button type="submit" variant="primary" loading={busy} className="" style={{ width: '100%' }}>
           Iniciar sesión
         </Button>
+        {signupOpen && (
+          <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
+            ¿Aún no tiene cuenta? <Link to="/">Ver planes y registrarse</Link>
+          </p>
+        )}
       </form>
     </div>
   );

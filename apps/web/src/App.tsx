@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from './lib/auth';
 import { Layout } from './components/Layout';
@@ -20,6 +20,7 @@ import { UsersPage } from './pages/Users';
 import { AccountsPage } from './pages/Accounts';
 import { PlansPage } from './pages/Plans';
 import { ClientHomePage } from './pages/ClientHome';
+import { CheckoutPage, PublicHome, SignupPage } from './pages/Public';
 import { SettingsPage, TasksPage } from './pages/Settings';
 
 function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
@@ -30,16 +31,35 @@ function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
 
 export function App() {
   const { me, loading } = useAuth();
+  const { pathname } = useLocation();
   if (loading) return <Loading />;
-  if (!me) return <LoginPage />;
+  // Visitantes sin sesión: página de planes, registro y pago; cualquier otra ruta pide iniciar sesión.
+  if (!me) {
+    return (
+      <Routes>
+        <Route path="/" element={<PublicHome />} />
+        <Route path="/registro" element={<SignupPage />} />
+        <Route path="/pago/:token" element={<CheckoutPage />} />
+        <Route path="*" element={<LoginPage />} />
+      </Routes>
+    );
+  }
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
+  // Un cliente con el pago pendiente puede completarlo desde su sesión.
+  if (pathname.startsWith('/pago/')) {
+    return (
+      <Routes>
+        <Route path="/pago/:token" element={<CheckoutPage />} />
+      </Routes>
+    );
+  }
 
   const routes: Array<[string, Permission, ReactNode]> = [
     ['/', me.user.role === 'client' ? 'my:use' : 'dashboard:read', me.user.role === 'client' ? <ClientHomePage /> : <DashboardPage />],
     ['/accounts', 'accounts:read', <AccountsPage />],
     ['/plans', 'plans:read', <PlansPage />],
     ['/sites', 'sites:read', <SitesPage />],
-    ['/apps', 'sites:read', <AppsPage />],
+    ['/apps', 'apps:control', <AppsPage />],
     ['/domains', 'domains:read', <DomainsPage />],
     ['/ssl', 'ssl:read', <SslPage />],
     ['/files', 'files:read', <FilesPage />],

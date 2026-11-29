@@ -259,7 +259,7 @@ export function AccountsPage() {
                       <UsageBar label="Bases de datos" used={a.usage.databases} max={a.plan.maxDatabases} />
                     </td>
                     <td>
-                      {a.status === 'active' ? <Badge tone="ok">activa</Badge> : <Badge tone="danger">suspendida</Badge>}
+                      {a.status === 'active' ? <Badge tone="ok">activa</Badge> : a.status === 'pending_payment' ? <Badge tone="warn">pago pendiente</Badge> : <Badge tone="danger">suspendida</Badge>}
                       {a.suspendedReason && <div className="small faint">{a.suspendedReason}</div>}
                     </td>
                     <td className="actions">
@@ -267,7 +267,9 @@ export function AccountsPage() {
                         <>
                           <Button size="sm" variant="ghost" icon="refresh" aria-label="Recalcular uso" title="Recalcular uso de disco" loading={busy === `u${a.id}`} onClick={() => void run(`u${a.id}`, async () => { await api.post(`/accounts/${a.id}/refresh-usage`); await q.reload(); })} />
                           <Button size="sm" variant="ghost" icon="edit" aria-label="Editar" onClick={() => setEditing(a)} />
-                          {a.status === 'active' ? (
+                          {a.status === 'pending_payment' ? (
+                            <Button size="sm" variant="ghost" icon="check" aria-label="Marcar como pagada" title="Marcar como pagada y activar" loading={busy === `a${a.id}`} onClick={() => void run(`a${a.id}`, async () => { await api.post(`/accounts/${a.id}/activate`); await q.reload(); }, 'Cuenta activada')} />
+                          ) : a.status === 'active' ? (
                             <Button size="sm" variant="ghost" icon="stop" aria-label="Suspender" title="Suspender" onClick={() => setSuspending(a)} />
                           ) : (
                             <Button size="sm" variant="ghost" icon="play" aria-label="Reactivar" title="Reactivar" loading={busy === `s${a.id}`} onClick={() => void run(`s${a.id}`, async () => { await api.post(`/accounts/${a.id}/unsuspend`); await q.reload(); }, 'Cuenta reactivada')} />

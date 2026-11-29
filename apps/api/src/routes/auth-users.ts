@@ -82,7 +82,7 @@ export async function authRoutes(app: FastifyInstance) {
       await db.query('UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = now() WHERE id = $1', [u.id]);
       const { token } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
       reply.setCookie(SESSION_COOKIE, token, cookieOpts());
-      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountSuspended: false };
+      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountStatus: null };
       await audit(db, req, 'auth.login', u.username, true);
       return { ok: true, mustChangePassword: u.must_change_password };
     },

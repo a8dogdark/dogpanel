@@ -8,11 +8,13 @@ import {
   type AccountUsage,
   type MyOverviewDTO,
   type PlanDTO,
+  type SignupSettings,
 } from '@dogpanel/shared';
 import { accountUsage, limitsDTO, PLAN_LIMIT_COLS, prefixFromUsername, refreshDisk, type PlanLimitRow } from '../lib/accounts.js';
 import { badRequest, conflict, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { hashPassword } from '../lib/password.js';
 import { audit, iso } from '../lib/services.js';
+import { activateAccount, getSignupSettings, saveSignupSettings } from '../lib/signup.js';
 import { actor, router, uuidParam } from './helpers.js';
 
 const limit = z.number().int().min(0).max(1_000_000).nullable();
@@ -20,9 +22,17 @@ const disk = z.number().int().min(1).max(100_000_000).nullable();
 const planName = z.string().trim().min(2).max(60);
 const planDesc = z.string().trim().max(300).nullable();
 
+const priceCents = z.number().int().min(0).max(100_000_000);
+const currency = z.string().regex(/^[A-Z]{3}$/, 'Moneda de 3 letras (USD, CLP, EUR…)');
+const period = z.enum(['monthly', 'yearly']);
+
 const planCreate = z.object({
   name: planName,
   description: planDesc.optional(),
+  priceCents: priceCents.default(0),
+  currency: currency.default('USD'),
+  billingPeriod: period.default('monthly'),
+  public: z.boolean().default(false),
   diskMb: disk.default(null),
   maxSites: limit.default(null),
   maxSubdomains: limit.default(null),
@@ -35,6 +45,10 @@ const planCreate = z.object({
 const planUpdate = z.object({
   name: planName.optional(),
   description: planDesc.optional(),
+  priceCents: priceCents.optional(),
+  currency: currency.optional(),
+  billingPeriod: period.optional(),
+  public: z.boolean().optional(),
   diskMb: disk.optional(),
   maxSites: limit.optional(),
   maxSubdomains: limit.optional(),
@@ -93,6 +107,10 @@ export async function accountRoutes(app: FastifyInstance) {
     id: String(p.id),
     name: String(p.name),
     description: (p.description as string) ?? null,
+    priceCents: Number(p.price_cents ?? 0),
+    currency: String(p.currency ?? 'USD'),
+    billingPeriod: (p.billing_period as 'monthly' | 'yearly') ?? 'monthly',
+    public: Boolean(p.public),
     ...limitsDTO(p as unknown as PlanLimitRow),
     accounts: Number(p.accounts ?? 0),
     createdAt: iso(p.created_at)!,
@@ -109,9 +127,10 @@ export async function accountRoutes(app: FastifyInstance) {
     const b = parse(planCreate, req.body);
     try {
       const res = await db.query<{ id: string }>(
-        `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups],
+        `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups,
+                            price_cents, currency, billing_period, public)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public],
       );
       await audit(db, req, 'plans.create', b.name);
       const p = await db.query(`${PLAN_SQL} WHERE p.id = $1`, [res.rows[0]!.id]);
@@ -135,6 +154,10 @@ export async function accountRoutes(app: FastifyInstance) {
     if (b.maxSftp !== undefined) cols.push(['max_sftp', b.maxSftp]);
     if (b.maxCron !== undefined) cols.push(['max_cron', b.maxCron]);
     if (b.maxBackups !== undefined) cols.push(['max_backups', b.maxBackups]);
+    if (b.priceCents !== undefined) cols.push(['price_cents', b.priceCents]);
+    if (b.currency !== undefined) cols.push(['currency', b.currency]);
+    if (b.billingPeriod !== undefined) cols.push(['billing_period', b.billingPeriod]);
+    if (b.public !== undefined) cols.push(['public', b.public]);
     if (!cols.length) throw badRequest('No hay cambios que aplicar');
     try {
       const sets = cols.map(([c], i) => `${c} = $${i + 2}`).join(', ');
@@ -156,6 +179,28 @@ export async function accountRoutes(app: FastifyInstance) {
     await db.query('DELETE FROM plans WHERE id = $1', [id]);
     await audit(db, req, 'plans.delete', p.name);
     return { ok: true };
+  });
+
+  // ───────────── Registro público (ajustes) ─────────────
+
+  r.get('/signup-settings', 'plans:read', async (): Promise<SignupSettings> => getSignupSettings(db));
+
+  r.put('/signup-settings', 'plans:write', async (req): Promise<SignupSettings> => {
+    const b = parse(
+      z.object({
+        enabled: z.boolean(),
+        freeDomainSuffix: z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'Sufijo de dominio inválido (por ejemplo dogpanel.test)'),
+      }),
+      req.body,
+    );
+    const next: SignupSettings = { ...(await getSignupSettings(db)), enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix };
+    await saveSignupSettings(db, next);
+    await audit(db, req, 'signup.settings', null, true, { enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix });
+    return next;
   });
 
   // ───────────── Cuentas de hosting ─────────────
@@ -283,11 +328,21 @@ export async function accountRoutes(app: FastifyInstance) {
     return loadAccount(id);
   });
 
+  /** Activa a mano una cuenta pendiente de pago (por ejemplo, tras cobrar fuera del panel). */
+  r.post('/accounts/:id/activate', 'accounts:write', async (req) => {
+    const id = uuidParam(req);
+    const acc = await loadAccount(id);
+    const { siteError } = await activateAccount(app, req, id, 'manual');
+    await audit(db, req, 'accounts.activate', acc.username);
+    return { ...(await loadAccount(id)), siteError };
+  });
+
   r.post('/accounts/:id/suspend', 'accounts:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(z.object({ reason: z.string().trim().max(200).nullable().optional() }), req.body ?? {});
     const acc = await loadAccount(id);
     if (acc.status === 'suspended') throw conflict('La cuenta ya está suspendida');
+    if (acc.status === 'pending_payment') throw conflict('La cuenta aún no está activa (pago pendiente)');
     await db.query("UPDATE accounts SET status = 'suspended', suspended_reason = $2, updated_at = now() WHERE id = $1", [id, b.reason ?? null]);
     // Los sitios activos se desactivan y se marcan para reactivarlos al levantar la suspensión.
     const sites = await db.query<{ id: string }>('UPDATE sites SET suspended = true, enabled = false WHERE account_id = $1 AND enabled RETURNING id', [id]);
@@ -358,8 +413,12 @@ export async function accountRoutes(app: FastifyInstance) {
       'SELECT id, domain, type, enabled, status, ssl_enabled FROM sites WHERE account_id = $1 ORDER BY domain',
       [id],
     );
+    const pending = (
+      await db.query<{ token: string }>("SELECT token FROM orders WHERE account_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 1", [id])
+    ).rows[0];
     return {
       account: { id: acc.id, username: acc.username, email: acc.email, prefix: acc.prefix, status: acc.status, suspendedReason: acc.suspendedReason },
+      pendingOrderToken: pending?.token ?? null,
       plan: acc.plan,
       usage: acc.usage,
       sites: sites.rows.map((s) => ({ id: s.id, domain: s.domain, type: s.type, enabled: s.enabled, status: s.status, sslEnabled: s.ssl_enabled })),

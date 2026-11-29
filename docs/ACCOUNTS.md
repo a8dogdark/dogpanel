@@ -14,6 +14,25 @@ DOGPANEL funciona con dos áreas, como WHM + cPanel:
 3. Entregue al cliente su usuario y contraseña. Entra por la misma URL del panel.
 4. Desde *Cuentas* puede cambiar el plan, restablecer la contraseña, **suspender** (desactiva sus sitios y bloquea su panel), reactivar o eliminar la cuenta (borra sitios, archivos, bases de datos, SFTP, cron y backups).
 
+## Registro público y pagos (fase de pruebas)
+
+Un visitante sin sesión puede ver los planes, registrarse y pagar, sin intervención del administrador.
+
+1. **Planes** → edite un plan: ponga precio, moneda y periodo (mensual/anual) y marque *«Mostrar en la página pública»*.
+2. **Planes** → tarjeta *Registro público*: active *«Permitir que los visitantes se registren»*. **Viene desactivado** porque crea usuarios y sitios reales.
+3. Quien visite la dirección del panel sin iniciar sesión ve los planes (si el registro está desactivado ve el inicio de sesión de siempre).
+
+| Plan | Qué se pide | Qué ocurre |
+|---|---|---|
+| **Gratis** | Usuario y correo (dominio opcional) | La cuenta y su sitio se crean al instante |
+| **De pago** | Usuario y correo (dominio opcional) | La cuenta queda **pendiente de pago**; al pagar se activa y se crea el sitio |
+
+- **Contraseña:** se genera una temporal (16 caracteres) que se muestra **una sola vez** en pantalla y debe cambiarse al primer acceso. No se envía por correo porque DOGPANEL no incluye servidor de correo.
+- **Dominio de prueba:** si el visitante no tiene dominio se le asigna `usuario.dogpanel.test` (el sufijo se cambia en *Registro público*). Ese dominio no existe en internet: sirve para probar el alta, y para verlo en un navegador hay que apuntarlo a la IP del servidor en el archivo *hosts*.
+- **Pagos:** están en **modo de pruebas**. El botón *«Pagar (simulado)»* activa la cuenta sin cobrar nada. Para cobrar de verdad hay que conectar una pasarela (Stripe, Mercado Pago, Flow, Webpay…): su confirmación (*webhook*) debe llamar a `activateAccount()` en `apps/api/src/lib/signup.ts`. Mientras tanto, el administrador puede activar a mano una cuenta pendiente (*Cuentas → ✓*).
+- **Protecciones:** máximo 5 registros por hora y por IP, nombres reservados (`admin`, `root`, `soporte`…), un solo registro por correo, y un cliente con el pago pendiente puede entrar pero no operar.
+- **Limitación conocida:** el correo **no se verifica** (no hay servidor de correo). Antes de abrir el registro a internet conviene añadir verificación por correo o un captcha.
+
 ## Reglas que aplica la API
 
 - **Aislamiento:** un cliente solo ve y toca los recursos de su cuenta. Un recurso ajeno responde siempre `404`, sin revelar que existe.

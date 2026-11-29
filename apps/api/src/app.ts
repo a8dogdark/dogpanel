@@ -102,8 +102,12 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
     }
     if (session.user.role === 'client') {
       if (!session.user.accountId) throw new HttpError(403, 'NO_ACCOUNT', 'Su usuario no tiene una cuenta de hosting asociada');
-      if (session.user.accountSuspended && cfg?.perm && cfg.perm !== 'my:use') {
+      const st = session.user.accountStatus;
+      if (st === 'suspended' && cfg?.perm && cfg.perm !== 'my:use') {
         throw new HttpError(403, 'ACCOUNT_SUSPENDED', 'Su cuenta está suspendida. Contacte con su proveedor de hosting.');
+      }
+      if (st === 'pending_payment' && cfg?.perm && cfg.perm !== 'my:use') {
+        throw new HttpError(403, 'ACCOUNT_PENDING_PAYMENT', 'Su cuenta se activará cuando se complete el pago.');
       }
     }
     if (cfg?.perm && !can(session.user.role, cfg.perm)) {

@@ -12,7 +12,7 @@ export interface SessionUser {
   mustChangePassword: boolean;
   /** Cuenta de hosting (solo rol client). */
   accountId: string | null;
-  accountSuspended: boolean;
+  accountStatus: 'active' | 'suspended' | 'pending_payment' | null;
 }
 
 export interface SessionInfo {
@@ -85,7 +85,7 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
       role: s.role,
       mustChangePassword: s.must_change_password,
       accountId: s.account_id,
-      accountSuspended: s.account_status === 'suspended',
+      accountStatus: (s.account_status as 'active' | 'suspended' | 'pending_payment' | null) ?? null,
     },
   };
 }
