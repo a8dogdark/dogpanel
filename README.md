@@ -66,14 +66,16 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 ```bash
 # En su equipo:
-pnpm release                      # → release/dogpanel-1.0.0.tar.gz (+ .sha256)
-scp release/dogpanel-1.0.0.tar.gz* usuario@servidor:
-
-# En el servidor:
-sha256sum -c dogpanel-1.0.0.tar.gz.sha256
-tar -xzf dogpanel-1.0.0.tar.gz && cd dogpanel-1.0.0
-./installer/install.sh --check    # diagnóstico sin cambios
-sudo ./installer/install.sh       # instalación interactiva
+mkdir -p /root/dogpanel-install
+cd /root/dogpanel-install
+apt-get update
+apt-get install -y curl unzip
+curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
+unzip dogpanel.zip
+rm dogpanel.zip
+cd dogpanel-main
+chmod +x installer/install.sh
+bash installer/install.sh
 ```
 
 Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).
