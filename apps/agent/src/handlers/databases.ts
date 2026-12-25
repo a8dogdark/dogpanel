@@ -14,9 +14,9 @@ import { unitStatus } from './services.js';
  * - Se conecta como root (unix_socket) en MariaDB y como `postgres` (peer) en PostgreSQL.
  */
 
-type Engine = 'mariadb' | 'postgresql';
+export type Engine = 'mariadb' | 'postgresql';
 
-function ident(v: string): string {
+export function ident(v: string): string {
   if (!DB_IDENT_RE.test(v) || RESERVED_NAMES.has(v)) throw new AgentError('BAD_IDENT', `Identificador inválido: ${v}`);
   return v;
 }
@@ -30,7 +30,7 @@ function mariaBin(): 'mariadb' | 'mysql' {
   return hasBinary('mariadb') ? 'mariadb' : 'mysql';
 }
 
-async function maria(ctx: Ctx, sql: string, mutating = true): Promise<string> {
+export async function maria(ctx: Ctx, sql: string, mutating = true): Promise<string> {
   if (!hasBinary('mariadb') && !hasBinary('mysql') && !ctx.exec.isSandbox) {
     throw new AgentError('ENGINE_NOT_INSTALLED', 'MariaDB/MySQL no está instalado');
   }
@@ -38,7 +38,7 @@ async function maria(ctx: Ctx, sql: string, mutating = true): Promise<string> {
   return r.stdout;
 }
 
-async function pg(ctx: Ctx, sql: string, db = 'postgres', mutating = true): Promise<string> {
+export async function pg(ctx: Ctx, sql: string, db = 'postgres', mutating = true): Promise<string> {
   if (!hasBinary('psql') && !ctx.exec.isSandbox) throw new AgentError('ENGINE_NOT_INSTALLED', 'PostgreSQL no está instalado');
   const r = await ctx.exec.run('runuser', ['-u', 'postgres', '--', 'psql', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-d', ident2(db)], {
     stdin: sql,
@@ -104,7 +104,7 @@ export async function create(ctx: Ctx, p: { engine: Engine; name: string }) {
 
 export async function drop(ctx: Ctx, p: { engine: Engine; name: string }) {
   const n = ident(p.name);
-  if (p.engine === 'mariadb') await maria(ctx, `DROP DATABASE IF EXISTS \`${n}\`;`);
+  if (p.engine === 'mariadb') await maria(ctx, `DROP DATABASE IF EXISTS \`${n}\`;\nDROP USER IF EXISTS '${`dp_imp_${n}`.slice(0, 32)}'@'localhost';`);
   else await pg(ctx, `DROP DATABASE IF EXISTS "${n}" WITH (FORCE);`);
   return { dropped: n, dryRun: ctx.exec.isSandbox };
 }
@@ -130,14 +130,17 @@ export async function userDrop(ctx: Ctx, p: { engine: Engine; username: string }
   return { dropped: u, dryRun: ctx.exec.isSandbox };
 }
 
+/** En GRANT de MariaDB, "_" y "%" son comodines: sin escaparlos, "ana_a_b" alcanzaría "anaxa_b". */
+export const grantPattern = (db: string) => db.replace(/[_%]/g, '\\$&');
+
 export async function grant(ctx: Ctx, p: { engine: Engine; database: string; username: string; privileges: 'all' | 'readonly' }) {
   const d = ident(p.database);
   const u = ident(p.username);
   if (p.engine === 'mariadb') {
     const privs = p.privileges === 'all' ? 'ALL PRIVILEGES' : 'SELECT, SHOW VIEW';
     // Revocar primero (falla si no había permisos previos: se ignora) y luego conceder.
-    await maria(ctx, `REVOKE ALL PRIVILEGES ON \`${d}\`.* FROM '${u}'@'localhost';`).catch(() => '');
-    await maria(ctx, `GRANT ${privs} ON \`${d}\`.* TO '${u}'@'localhost';\nFLUSH PRIVILEGES;`);
+    await revokeMaria(ctx, d, u);
+    await maria(ctx, `GRANT ${privs} ON \`${grantPattern(d)}\`.* TO '${u}'@'localhost';\nFLUSH PRIVILEGES;`);
   } else if (p.privileges === 'all') {
     await pg(ctx, `GRANT ALL PRIVILEGES ON DATABASE "${d}" TO "${u}";\nALTER DATABASE "${d}" OWNER TO "${u}";`);
     await pg(ctx, `ALTER SCHEMA public OWNER TO "${u}";`, d);
@@ -152,11 +155,18 @@ export async function grant(ctx: Ctx, p: { engine: Engine; database: string; use
   return { granted: true, dryRun: ctx.exec.isSandbox };
 }
 
+/** Retira el permiso escapado y también el de versiones anteriores (sin escapar). */
+async function revokeMaria(ctx: Ctx, db: string, user: string): Promise<void> {
+  for (const pattern of new Set([grantPattern(db), db])) {
+    await maria(ctx, `REVOKE ALL PRIVILEGES ON \`${pattern}\`.* FROM '${user}'@'localhost';\nFLUSH PRIVILEGES;`).catch(() => '');
+  }
+}
+
 export async function revoke(ctx: Ctx, p: { engine: Engine; database: string; username: string }) {
   const d = ident(p.database);
   const u = ident(p.username);
   if (p.engine === 'mariadb') {
-    await maria(ctx, `REVOKE ALL PRIVILEGES ON \`${d}\`.* FROM '${u}'@'localhost';\nFLUSH PRIVILEGES;`).catch(() => '');
+    await revokeMaria(ctx, d, u);
   } else {
     await pg(ctx, `ALTER DATABASE "${d}" OWNER TO postgres;\nREVOKE ALL ON DATABASE "${d}" FROM "${u}";`);
     await pg(ctx, `ALTER SCHEMA public OWNER TO pg_database_owner;\nREVOKE ALL ON ALL TABLES IN SCHEMA public FROM "${u}";\nREVOKE ALL ON SCHEMA public FROM "${u}";`, d).catch(() => '');
@@ -170,7 +180,8 @@ export function dumpCommand(engine: Engine, name: string): { bin: string; args: 
   if (engine === 'mariadb') {
     return { bin: hasBinary('mariadb-dump') ? 'mariadb-dump' : 'mysqldump', args: ['--single-transaction', '--routines', '--triggers', '--databases', n] };
   }
-  return { bin: 'runuser', args: ['-u', 'postgres', '--', 'pg_dump', '--clean', '--if-exists', '--create', '-d', n] };
+  // Sin --create ni propietarios: el volcado se puede restaurar con un usuario sin privilegios.
+  return { bin: 'runuser', args: ['-u', 'postgres', '--', 'pg_dump', '--clean', '--if-exists', '--no-owner', '--no-privileges', '-d', n] };
 }
 
 export function restoreCommand(engine: Engine): { bin: string; args: string[] } {

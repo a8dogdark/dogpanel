@@ -48,6 +48,7 @@ ensure_postgres_running() {
       info "Inicializando el clúster de PostgreSQL"
       run postgresql-setup --initdb || die "postgresql-setup --initdb falló"
       PG_CREATED=1
+      if is_alma; then alma_pg_hba_scram "$data"; fi
     fi
   fi
   run systemctl enable --now postgresql.service || die "No se pudo iniciar PostgreSQL"
@@ -70,11 +71,12 @@ ensure_database() {
   fi
   if [[ "$(pg_psql -Atc "SELECT 1 FROM pg_database WHERE datname = '${DP_USER}'")" != "1" ]]; then
     pg_psql -c "CREATE DATABASE ${DP_USER} OWNER ${DP_USER} ENCODING 'UTF8' TEMPLATE template0" >>"$DP_LOG_FILE" 2>&1
-    pg_psql -c "REVOKE ALL ON DATABASE ${DP_USER} FROM PUBLIC" >>"$DP_LOG_FILE" 2>&1
     ok "Base de datos '${DP_USER}' creada"
   else
     ok "Base de datos '${DP_USER}' ya existe (se conserva)"
   fi
+  # También en bases ya existentes: los roles de las bases de clientes no deben poder conectarse.
+  pg_psql -c "REVOKE ALL ON DATABASE ${DP_USER} FROM PUBLIC" >>"$DP_LOG_FILE" 2>&1
   if ! (cd / && runuser -u "$DP_USER" -- psql -X -h /var/run/postgresql -d "$DP_USER" -Atc 'SELECT 1') >/dev/null 2>&1; then
     die "El usuario '${DP_USER}' no puede conectar por socket (autenticación peer). Revise pg_hba.conf: se necesita 'local all all peer'."
   fi
@@ -263,6 +265,346 @@ configure_nginx() {
   ok "Nginx: panel en el puerto ${PANEL_PORT} (HTTPS) + include de sitios en ${DP_NGINX_SITES_DIR}"
 }
 
+# ---------- Web pública (puertos 80 y 443) ----------
+
+# 0 = no se publica por HTTPS (el panel ya usa el 443, u otro programa lo ocupa).
+public_https_port() {
+  if [[ "$PANEL_PORT" == 443 ]]; then echo 0; return; fi
+  if port_in_use 443 && [[ "$(port_owner 443)" != nginx ]]; then echo 0; return; fi
+  echo 443
+}
+
+# render_public_server destino puerto-https tls(0|1)
+render_public_server() {
+  local dest="$1" https="$2" tls="$3" listen tlsconf="" guard="" port=80 ssl=""
+  if [[ "$tls" == 1 ]]; then
+    port="$https"; ssl=" ssl http2"
+    tlsconf="    ssl_certificate ${DP_ETC}/tls/panel.crt;"$'\n'"    ssl_certificate_key ${DP_ETC}/tls/panel.key;"$'\n'"    ssl_protocols TLSv1.2 TLSv1.3;"
+  else
+    # Por HTTP solo se consulta: registro y pago exigen HTTPS.
+    guard="        limit_except GET { deny all; }"
+  fi
+  listen="    listen ${port}${ssl} default_server;"
+  [[ "${NET_IPV6_STACK:-0}" == 1 ]] && listen+=$'\n'"    listen [::]:${port}${ssl} default_server;"
+  render "${TPL_DIR}/nginx-public.conf" "$dest" "LISTEN=${listen}" "TLS=${tlsconf}" "PREFIX=${DP_PREFIX}" \
+    "PANEL_PORT=${PANEL_PORT}" "HTTPS_PORT=${https}" "API_GUARD=${guard}" "API_PORT=${API_PORT}"
+}
+
+# El sitio "Welcome to nginx" de Debian/Ubuntu reclama default_server en el puerto 80.
+# Solo se desactiva si es el original del paquete, sin cambios del administrador.
+disable_stock_default_site() {
+  local link="${DP_NGINX_ROOT:-/etc/nginx}/sites-enabled/default" file="${DP_NGINX_ROOT:-/etc/nginx}/sites-available/default" sum
+  [[ -L "$link" && "$(readlink -f "$link")" == "$(readlink -f "$file")" ]] || return 0
+  sum="$(dpkg-query -W -f='${Conffiles}\n' nginx-common 2>/dev/null | awk -v f=/etc/nginx/sites-available/default '$1 == f {print $2}')"
+  [[ -n "$sum" && "$(md5sum "$file" | awk '{print $1}')" == "$sum" ]] || return 0
+  rm -f "$link"
+  PUBLIC_DEFAULT_DISABLED=1
+  info "Desactivado el sitio de bienvenida de Nginx (se restaura al desinstalar)"
+}
+
+restore_stock_default_site() {
+  local root="${DP_NGINX_ROOT:-/etc/nginx}"
+  [[ "${PUBLIC_DEFAULT_DISABLED:-0}" == 1 && -f "${root}/sites-available/default" && ! -e "${root}/sites-enabled/default" ]] || return 0
+  ln -s "${root}/sites-available/default" "${root}/sites-enabled/default"
+  PUBLIC_DEFAULT_DISABLED=0
+}
+
+configure_public_site() {
+  PUBLIC_ACTIVE=0
+  PUBLIC_DEFAULT_DISABLED="$(conf_get DP_PUBLIC_DEFAULT_DISABLED 2>/dev/null || echo 0)"
+  if [[ "${PUBLIC_SITE:-0}" != 1 ]]; then
+    if [[ -f "$DP_NGINX_PUBLIC" ]]; then
+      rm -f "$DP_NGINX_PUBLIC"
+      restore_stock_default_site
+      nginx -t >>"$DP_LOG_FILE" 2>&1 && run systemctl reload nginx.service
+    fi
+    return 0
+  fi
+  local https t1 t2 out
+  if [[ "$PANEL_PORT" == 80 ]] || { port_in_use 80 && [[ "$(port_owner 80)" != nginx ]]; }; then
+    warn "No se publicó la web pública: el puerto 80 lo usa el panel u otro programa ($(port_owner 80))."
+    return 0
+  fi
+  https="$(public_https_port)"
+  t1="$(mktemp)"; t2="$(mktemp)"
+  render_public_server "$t1" "$https" 0
+  if [[ "$https" != 0 ]]; then render_public_server "$t2" "$https" 1; cat "$t2" >>"$t1"; fi
+  disable_stock_default_site
+  install -m 0644 "$t1" "$DP_NGINX_PUBLIC"
+  rm -f "$t1" "$t2"
+  if ! out="$(nginx -t 2>&1)"; then
+    log_raw "nginx -t (web pública): $out"
+    rm -f "$DP_NGINX_PUBLIC"
+    restore_stock_default_site
+    warn "No se publicó la web pública: otra configuración de Nginx ya es el sitio predeterminado o no es compatible."
+    warn "No se modificó. Revise 'nginx -T | grep default_server' y el registro ${DP_LOG_FILE}."
+    return 0
+  fi
+  run systemctl reload nginx.service
+  PUBLIC_ACTIVE=1
+  [[ "$https" != 0 ]] || warn "La web pública solo usa HTTP: el 443 no está disponible; el registro se abre en el puerto del panel."
+  ok "Web pública publicada en el puerto 80$([[ "$https" != 0 ]] && echo " y ${https}")"
+}
+
+# Puertos 80/443 para visitantes. Las reglas no se retiran al desinstalar: los sitios siguen activos.
+open_web_ports() {
+  [[ "${PUBLIC_ACTIVE:-0}" == 1 && "${FW_SKIP:-0}" != 1 && "$FW_ACTIVE" == 1 ]] || return 0
+  case "$FW_BACKEND" in
+    ufw)
+      run ufw allow 80/tcp comment 'dogpanel-web'
+      run ufw allow 443/tcp comment 'dogpanel-web' ;;
+    firewalld)
+      run firewall-cmd --permanent --add-service=http --add-service=https
+      run firewall-cmd --reload ;;
+    *)
+      warn "Firewall ${FW_BACKEND}: permita manualmente TCP 80 y 443 para la web pública."
+      return 0 ;;
+  esac
+  ok "Firewall: puertos 80 y 443 abiertos para la web"
+}
+
+# ---------- Sitios ya existentes ----------
+
+ensure_site_log() {
+  [[ -e "$1" ]] || install -m 0640 /dev/null "$1"
+  chown "$2:$2" "$1"
+  chmod 0640 "$1"
+}
+
+# Aplica a los sitios creados con versiones anteriores las mismas reglas que usa el agente:
+# logs/ de root (sin enlaces simbólicos) y unidades de aplicación sin rutas ".." (systemd las ignoraba).
+# Vhosts anteriores: añade disable_symlinks (un sitio no puede publicar archivos de otro).
+repair_vhost_symlinks() {
+  local f slug changed=0 bk
+  bk="$(mktemp -d)"
+  for f in "$DP_NGINX_SITES_DIR"/*.conf "$DP_NGINX_SITES_DIR"/*.conf.disabled; do
+    [[ -f "$f" ]] || continue
+    grep -q disable_symlinks "$f" && continue
+    slug="${f##*/}"; slug="${slug%.disabled}"; slug="${slug%.conf}"
+    cp -a "$f" "$bk/"
+    sed -i "/^    client_max_body_size /a \\    disable_symlinks if_not_owner from=${DP_SITES}/${slug};" "$f"
+    changed=$((changed + 1))
+  done
+  if (( changed )); then
+    if nginx -t >>"$DP_LOG_FILE" 2>&1; then
+      run systemctl reload nginx.service
+      ok "Sitios protegidos frente a enlaces simbólicos ajenos: ${changed}"
+    else
+      cp -a "$bk/." "$DP_NGINX_SITES_DIR/"
+      warn "nginx -t falló al proteger los sitios; se dejaron como estaban (ver ${DP_LOG_FILE})."
+    fi
+  fi
+  rm -rf "$bk"
+}
+
+# Lanzador de las aplicaciones: carga su .env ya sin privilegios (ver templates/app-run.sh).
+install_app_launcher() {
+  install -d -m 0755 "$DP_LIBEXEC"
+  install -m 0755 "${TPL_DIR}/app-run.sh" "${DP_LIBEXEC}/app-run"
+  if is_alma; then alma_fcontext bin_t "${DP_LIBEXEC}/app-run"; fi
+}
+
+# Unidades anteriores: systemd (root) leía el .env y seguía enlaces hacia archivos de otros clientes.
+# Devuelve 0 si la unidad se reescribió.
+repair_app_env() {
+  local unit="$1" env
+  grep -q '^EnvironmentFile=' "$unit" || return 1
+  env="$(sed -n 's/^EnvironmentFile=-\{0,1\}//p' "$unit" | head -n1)"
+  sed -i -e '/^EnvironmentFile=/d' -e "s#^ExecStart=\(.*\)\$#ExecStart=${DP_LIBEXEC}/app-run ${env} \1#" "$unit"
+}
+
+# Cuentas SFTP anteriores: tenían un uid propio y no podían sobrescribir lo creado por el panel
+# o la aplicación. Pasan a compartir el uid de su sitio (como las cuentas FTP de cPanel).
+repair_sftp_accounts() {
+  local u group uid dir changed=0
+  local -a users=()
+  # Sin cuentas SFTP el grupo no existe todavía.
+  IFS=, read -r -a users <<<"$(getent group dogpanel-sftp 2>/dev/null | cut -d: -f4 || true)"
+  for u in "${users[@]}"; do
+    group="$(id -gn "$u" 2>/dev/null)" || continue
+    [[ "$group" == dp_* ]] || continue
+    uid="$(id -u "$group" 2>/dev/null)" || continue
+    [[ "$(id -u "$u")" != "$uid" ]] || continue
+    if run usermod --non-unique --uid "$uid" "$u"; then
+      changed=$((changed + 1))
+    else
+      warn "No se pudo actualizar la cuenta SFTP ${u} (¿hay una sesión abierta?). Repita la actualización al cerrarla."
+    fi
+  done
+  (( changed == 0 )) || ok "Cuentas SFTP unificadas con el usuario de su sitio: ${changed}"
+}
+
+# Archivos de los sitios con el propietario correcto (chown -R no sigue enlaces simbólicos).
+repair_site_ownership() {
+  local dir="$1" user="$2" sub
+  for sub in public app tmp; do
+    if [[ -d "${dir}/${sub}" && ! -L "${dir}/${sub}" ]]; then run_quiet chown -R -P "${user}:${user}" "${dir}/${sub}"; fi
+  done
+}
+
+# Scripts de cron: antes eran legibles por todos los usuarios del servidor.
+repair_cron_scripts() {
+  local f slug user
+  for f in "$DP_ETC"/cron/*.sh; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    slug="$(sed -n '2s/^# DOGPANEL cron .* (\(.*\))$/\1/p' "$f")"
+    [[ -n "$slug" ]] || continue
+    user="dp_${slug//-/_}"; user="${user:0:31}"
+    getent passwd "$user" >/dev/null || continue
+    chown "root:${user}" "$f"
+    chmod 0750 "$f"
+  done
+}
+
+# En GRANT, "_" es un comodín: el permiso sobre "ana_a_b" alcanzaba también bases de otra cuenta.
+repair_mariadb_grants() {
+  local client
+  if have mariadb; then client=mariadb; elif have mysql; then client=mysql; else return 0; fi
+  run_quiet "$client" --batch -e "UPDATE mysql.db SET Db = REPLACE(Db, '_', CONCAT(CHAR(92), '_')) WHERE LOCATE(CHAR(92), Db) = 0 AND LOCATE('_', Db) > 0 AND Db IN (SELECT schema_name FROM information_schema.schemata); FLUSH PRIVILEGES;"
+}
+
+# Con Node.js privado, las unidades anteriores no encontraban "node" ni "npm". Devuelve 0 si cambia.
+repair_app_path() {
+  local unit="$1" bin="${DP_PREFIX}/node/bin"
+  [[ -x "${bin}/node" ]] || return 1
+  grep -q '^Environment=PATH=' "$unit" && return 1
+  sed -i "/^Environment=NODE_ENV=production\$/a Environment=PATH=${bin}:/usr/local/bin:/usr/bin:/bin" "$unit"
+}
+
+repair_sites() {
+  local dir slug user unit f
+  local -a restart=()
+  install_app_launcher
+  repair_sftp_accounts
+  repair_cron_scripts
+  repair_mariadb_grants
+  for dir in "$DP_SITES"/*/; do
+    dir="${dir%/}"; slug="${dir##*/}"
+    user="dp_${slug//-/_}"; user="${user:0:31}"
+    [[ -d "${dir}/logs" && ! -L "${dir}/logs" ]] || continue
+    getent passwd "$user" >/dev/null || continue
+    repair_site_ownership "$dir" "$user"
+    chown "root:${user}" "${dir}/logs"
+    chmod 2750 "${dir}/logs"
+    find "${dir}/logs" -mindepth 1 -maxdepth 1 -type l -delete
+    for f in "${DP_PHP_GLOB:-/etc/php}"/*/fpm/pool.d/"dogpanel-${slug}.conf" "${DP_FPM_DIR:-/etc/php-fpm.d}/dogpanel-${slug}.conf"; do
+      if [[ -f "$f" ]]; then ensure_site_log "${dir}/logs/php-error.log" "$user"; fi
+    done
+    unit="${DP_UNIT_DIR}/dogpanel-app-${slug}.service"
+    if [[ -f "$unit" ]]; then
+      ensure_site_log "${dir}/logs/app.log" "$user"
+      if grep -q '/app/\.\.' "$unit"; then
+        sed -i -e "s#${dir}/app/\.\./#${dir}/#g" -e "s#${dir}/app/\.\.\$#${dir}#" \
+          -e "/^Environment=NODE_ENV=production\$/a Environment=HOME=${dir}/tmp\nEnvironment=PYTHONUNBUFFERED=1" "$unit"
+        restart+=("dogpanel-app-${slug}.service")
+      fi
+      if repair_app_path "$unit" && [[ " ${restart[*]} " != *" dogpanel-app-${slug}.service "* ]]; then
+        restart+=("dogpanel-app-${slug}.service")
+      fi
+      if repair_app_env "$unit" && [[ " ${restart[*]} " != *" dogpanel-app-${slug}.service "* ]]; then
+        restart+=("dogpanel-app-${slug}.service")
+      fi
+    fi
+    if is_alma && have restorecon; then run_quiet restorecon -R "$dir"; fi
+  done
+  repair_vhost_symlinks
+  if (( ${#restart[@]} )); then
+    run systemctl daemon-reload
+    run_quiet systemctl try-restart "${restart[@]}"
+    ok "Aplicaciones reparadas (.env sin root, escritura en su carpeta y app.log): ${#restart[@]}"
+  fi
+}
+
+# ---------- Aislamiento entre clientes ----------
+
+# Reglas de puertos entre clientes: las genera el agente; esta unidad las carga al arrancar.
+install_netguard() {
+  local nft
+  nft="$(command -v nft)" || die "Falta nftables: sin él un cliente podría conectarse a las aplicaciones de otro"
+  install -d -m 0755 "${DP_ETC}/nft"
+  [[ -f "${DP_ETC}/nft/netguard.nft" ]] ||
+    printf 'table inet dogpanel\n' >"${DP_ETC}/nft/netguard.nft"
+  local t
+  t="$(mktemp)"
+  render "${TPL_DIR}/dogpanel-netguard.service" "$t" "NFT=${nft}" "ETC=${DP_ETC}"
+  install_if_changed "$t" "${DP_UNIT_DIR}/dogpanel-netguard.service" 0644 || true
+  run systemctl daemon-reload
+  run_quiet systemctl enable dogpanel-netguard.service
+  run systemctl restart dogpanel-netguard.service || die "No se pudieron cargar las reglas de red (journalctl -u dogpanel-netguard)"
+  ok "Aislamiento de red entre clientes activo (nftables)"
+}
+
+# systemd anterior a 247 (AlmaLinux 8) ignora ProtectProc: sin esto, el código de un cliente
+# vería los procesos (y sus argumentos) de los demás. /proc se monta con hidepid=2.
+configure_proc_privacy() {
+  local version
+  version="$(systemctl --version 2>/dev/null | awk 'NR==1 {print $2}' | cut -d. -f1)"
+  [[ "$version" =~ ^[0-9]+$ ]] && (( version < 247 )) || return 0
+  getent group dogpanel-proc >/dev/null || run groupadd --system dogpanel-proc
+  # polkit necesita seguir viendo procesos ajenos.
+  if getent passwd polkitd >/dev/null; then run usermod -a -G dogpanel-proc polkitd; fi
+  local gid
+  gid="$(getent group dogpanel-proc | cut -d: -f3)"
+  if ! grep -Eq '^[^#]*[[:space:]]/proc[[:space:]]+proc[[:space:]]' /etc/fstab; then
+    printf 'proc /proc proc defaults,hidepid=2,gid=%s 0 0 # dogpanel\n' "$gid" >>/etc/fstab
+  fi
+  run mount -o "remount,hidepid=2,gid=${gid}" /proc || warn "No se pudo restringir /proc; se aplicará al reiniciar"
+  run_quiet systemctl try-restart polkit.service
+  ok "Procesos ocultos entre usuarios (/proc con hidepid=2)"
+}
+
+# SELinux: sockets de PHP y Apache por sitio y certificados propios.
+configure_selinux_hosting() {
+  [[ "${SELINUX_ENABLED:-0}" == 1 ]] || return 0
+  have semanage || pkg_install policycoreutils-python-utils
+  install -d -m 0755 "${DP_ETC}/php" "${DP_ETC}/apache"
+  install -d -m 0700 "${DP_ETC}/ssl"
+  # Según la versión de la política, la regla se declara sobre /run o sobre /var/run.
+  local p
+  for p in 'dogpanel-php-[^/]+' 'dogpanel-web-[^/]+' 'dogpanel-dbadmin'; do
+    run_quiet semanage fcontext -a -t httpd_var_run_t "/var/run/${p}(/.*)?" ||
+      run_quiet semanage fcontext -a -t httpd_var_run_t "/run/${p}(/.*)?" || true
+  done
+  run_quiet semanage fcontext -a -t cert_t "${DP_ETC}/ssl(/.*)?" || true
+  # Los PHP adicionales (Remi) traen su binario como bin_t: sin esto Nginx no puede usar su socket.
+  # La regla se declara antes de instalarlos para que el paquete ya salga etiquetado.
+  run_quiet semanage fcontext -a -t httpd_exec_t '/opt/remi/php[0-9]+/root/usr/sbin/php-fpm' || true
+  if compgen -G '/opt/remi/php*/root/usr/sbin/php-fpm' >/dev/null; then run_quiet restorecon /opt/remi/php*/root/usr/sbin/php-fpm; fi
+  run_quiet restorecon -R "${DP_ETC}/ssl"
+  run semodule -i "${TPL_DIR}/dogpanel-nnp.cil" || warn "No se pudo cargar la regla SELinux para PHP y Apache aislados"
+}
+
+# AlmaLinux 8: sshd no lee sshd_config.d, donde el panel define las cuentas SFTP.
+ensure_sshd_include() {
+  local conf=/etc/ssh/sshd_config
+  [[ -f "$conf" ]] || return 0
+  if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$conf"; then return 0; fi
+  # Si ya hay archivos ahí que hoy sshd ignora, incluirlos cambiaría su comportamiento: decide una persona.
+  if compgen -G '/etc/ssh/sshd_config.d/*.conf' >/dev/null; then
+    warn "sshd_config no incluye sshd_config.d y esa carpeta ya tiene archivos: añada el Include a mano para usar SFTP"
+    return 0
+  fi
+  local backup
+  backup="${conf}.dogpanel-$(date +%s)"
+  install -d -m 0755 /etc/ssh/sshd_config.d
+  cp -a "$conf" "$backup"
+  sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$conf"
+  if run sshd -t; then
+    run_quiet systemctl try-reload-or-restart sshd.service
+    ok "sshd lee ahora sshd_config.d (copia: ${backup})"
+  else
+    cp -a "$backup" "$conf"
+    warn "sshd rechazó el cambio; se restauró la configuración. SFTP quedará deshabilitado."
+  fi
+}
+
+configure_isolation() {
+  ensure_sshd_include
+  install_netguard
+  configure_proc_privacy
+  configure_selinux_hosting
+}
+
 # ---------- Firewall ----------
 
 configure_firewall() {
@@ -306,6 +648,8 @@ configure_firewall() {
 # ---------- SELinux (Fedora) ----------
 
 configure_selinux() {
+  # AlmaLinux: reglas propias (lib/almalinux.sh). Lo que sigue es el camino de Fedora.
+  if is_alma; then alma_configure_selinux; return; fi
   [[ "${SELINUX_ENFORCING:-0}" == 1 ]] || return 0
   have semanage || pkg_install policycoreutils-python-utils
   run setsebool -P httpd_can_network_connect 1
@@ -323,6 +667,7 @@ configure_selinux() {
 
 install_support_files() {
   install -m 0755 -o root -g root "${TPL_DIR}/cron-wrapper.sh" "${DP_LIBEXEC}/cron-wrapper"
+  install_app_launcher
   local t
   t="$(mktemp)"
   render "${TPL_DIR}/logrotate.conf" "$t" "LOGDIR=${DP_LOGDIR}" "SITES=${DP_SITES}"
@@ -333,6 +678,7 @@ install_support_files() {
     install -m 0755 "${TPL_DIR}/certbot-deploy-hook.sh" /etc/letsencrypt/renewal-hooks/deploy/dogpanel-reload-nginx
   fi
   install -m 0755 -o root -g root "${TPL_DIR}/dogpanel-cli.sh" "$DP_CLI"
+  if is_alma; then alma_link_cli; fi
   ok "Utilidades: ${DP_CLI}, wrapper de cron, logrotate, hook de certbot"
 }
 
@@ -345,6 +691,8 @@ configure_fail2ban() {
 failregex = ^<HOST> - \S+ \[[^\]]+\] "POST /api/auth/login HTTP/[0-9.]+" (401|429)
 ignoreregex =
 EOF
+  local extra=""
+  if is_alma; then extra="$(alma_fail2ban_jail_options file)"; fi
   cat >/etc/fail2ban/jail.d/dogpanel.conf <<EOF
 # DOGPANEL — generado por el instalador.
 [dogpanel-auth]
@@ -356,9 +704,11 @@ maxretry = 10
 findtime = 10m
 bantime  = 1h
 EOF
+  if [[ -n "$extra" ]]; then printf '%s\n' "$extra" >>/etc/fail2ban/jail.d/dogpanel.conf; fi
   # En Fedora la jail de SSH no está activa por defecto: solo se crea si no existe configuración propia.
   if [[ "$OS_FAMILY" == "rhel" ]] && ! grep -Rqs '^\[sshd\]' /etc/fail2ban/jail.local /etc/fail2ban/jail.d/; then
     printf '[sshd]\nenabled = true\n' >/etc/fail2ban/jail.d/dogpanel-sshd.conf
+    if is_alma; then alma_fail2ban_jail_options journal >>/etc/fail2ban/jail.d/dogpanel-sshd.conf; fi
   fi
   touch /var/log/nginx/dogpanel-access.log
   run systemctl enable --now fail2ban.service || warn "fail2ban no pudo iniciarse"

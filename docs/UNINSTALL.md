@@ -17,6 +17,8 @@ El desinstalador detecta la instalación, muestra exactamente qué eliminará y 
 - `/usr/local/sbin/dogpanel`, `/etc/logrotate.d/dogpanel`, jail/filtro de Fail2ban del panel.
 - Las reglas de firewall del puerto del panel que añadió el instalador (solo esas).
 
+La web pública (`dogpanel-public.conf`) se retira y el sitio de bienvenida de Nginx se restaura si el instalador lo había desactivado. Los puertos 80/443 del firewall no se cierran, porque los sitios siguen activos.
+
 ## Se conserva
 
 - **Sitios web**: `/var/www/dogpanel`, sus vhosts (`/etc/nginx/dogpanel/sites`, `conf.d/dogpanel-sites.conf`), pools PHP-FPM, servicios `dogpanel-app-*`, tareas cron (`/etc/cron.d/dogpanel-jobs`, `/etc/dogpanel/cron`, `/usr/lib/dogpanel/cron-wrapper`) y cuentas SFTP. Los sitios siguen funcionando.

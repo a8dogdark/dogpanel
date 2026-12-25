@@ -1,0 +1,14 @@
+# DOGPANEL — reglas de red entre clientes (cada puerto de aplicación es solo de su dueño).
+[Unit]
+Description=DOGPANEL aislamiento de puertos entre clientes
+After=nftables.service firewalld.service
+PartOf=nftables.service firewalld.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={{NFT}} -f {{ETC}}/nft/netguard.nft
+ExecReload={{NFT}} -f {{ETC}}/nft/netguard.nft
+
+[Install]
+WantedBy=multi-user.target

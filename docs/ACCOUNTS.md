@@ -27,25 +27,27 @@ Un visitante sin sesión puede ver los planes, registrarse y pagar, sin interven
 | **Gratis** | Usuario y correo (dominio opcional) | La cuenta y su sitio se crean al instante |
 | **De pago** | Usuario y correo (dominio opcional) | La cuenta queda **pendiente de pago**; al pagar se activa y se crea el sitio |
 
-- **Contraseña:** se genera una temporal (16 caracteres) que se muestra **una sola vez** en pantalla y debe cambiarse al primer acceso. No se envía por correo porque DOGPANEL no incluye servidor de correo.
+- **Contraseña:** se genera una temporal (16 caracteres) que se muestra **una sola vez** en pantalla y debe cambiarse al primer acceso. No se envía por correo.
 - **Dominio de prueba:** si el visitante no tiene dominio se le asigna `usuario.dogpanel.test` (el sufijo se cambia en *Registro público*). Ese dominio no existe en internet: sirve para probar el alta, y para verlo en un navegador hay que apuntarlo a la IP del servidor en el archivo *hosts*.
 - **Pagos:** están en **modo de pruebas**. El botón *«Pagar (simulado)»* activa la cuenta sin cobrar nada. Para cobrar de verdad hay que conectar una pasarela (Stripe, Mercado Pago, Flow, Webpay…): su confirmación (*webhook*) debe llamar a `activateAccount()` en `apps/api/src/lib/signup.ts`. Mientras tanto, el administrador puede activar a mano una cuenta pendiente (*Cuentas → ✓*).
 - **Protecciones:** máximo 5 registros por hora y por IP, nombres reservados (`admin`, `root`, `soporte`…), un solo registro por correo, y un cliente con el pago pendiente puede entrar pero no operar.
-- **Limitación conocida:** el correo **no se verifica** (no hay servidor de correo). Antes de abrir el registro a internet conviene añadir verificación por correo o un captcha.
+- **Limitación conocida:** el correo **no se verifica**. Antes de abrir el registro a internet conviene añadir verificación por correo o un captcha.
 
 ## Reglas que aplica la API
 
 - **Aislamiento:** un cliente solo ve y toca los recursos de su cuenta. Un recurso ajeno responde siempre `404`, sin revelar que existe.
-- **Denegación por defecto:** el rol `client` solo recibe los permisos que figuran en `packages/shared/src/rbac.ts`. Cualquier ruta de administración (usuarios, servicios, firewall, software, DNS global, logs del sistema, auditoría…) responde `403`.
+- **Denegación por defecto:** el rol `client` solo recibe los permisos que figuran en `packages/shared/src/rbac.ts`. Cualquier ruta de administración (usuarios, servicios, firewall, software, zonas DNS ajenas, logs del sistema, auditoría…) responde `403`.
 - **Límites del plan:** al alcanzarlos, la API responde `403 LIMIT_REACHED` con un mensaje claro.
 - **Cuota de disco:** se mide por sitio (`sites.usage` del agente) y se guarda en caché 5 minutos; las subidas del cliente suman a esa caché, de modo que no puede eludir la cuota subiendo archivos rápido. Es una cuota *blanda*: bloquea escrituras nuevas al superarla, pero no usa cuotas del sistema de archivos.
 - **Nombres con prefijo** (como cPanel): las bases de datos, sus usuarios y las cuentas SFTP del cliente se llaman `<prefijo>_<nombre>`, por lo que nunca colisionan con otra cuenta ni con usuarios del sistema.
-- **El cliente solo crea sitios estáticos o PHP.** Las aplicaciones Node/Python y los proxies inversos son del personal (ejecutan procesos o apuntan a redes internas).
-- **Suspensión:** el cliente ve su estado y el motivo, pero no puede operar ni reactivar sus sitios.
+- **Aplicaciones Node.js/Python:** el cliente las crea hasta el límite `maxApps` de su plan (0 = ninguna; es el valor de los planes anteriores), con la memoria `appMemoryMb`. El servidor asigna el puerto (10000-19999). Puede instalar dependencias, arrancar, detener y editar `.env`.
+- **Proxies inversos:** solo el personal.
+- **Dominios:** un cliente no puede registrar un subdominio o dominio superior de otra cuenta.
+- **Respaldos:** el cliente restaura los archivos de sus propios respaldos; y sus bases de datos cuando tienen un usuario con todos los permisos.
+- **Suspensión:** desactiva sitios, aplicaciones, cuentas SFTP y tareas cron. El cliente ve su estado y el motivo.
 
 ## Pendiente (no incluido en esta versión)
 
-- **Ancho de banda:** los planes no lo limitan todavía (requiere contabilizar los logs de Nginx).
-- **Correo electrónico:** DOGPANEL no incluye servidor de correo.
-- **Revendedores** (nivel intermedio de WHM) y restauración de backups por el propio cliente.
-- **Aislamiento fuerte entre clientes hostiles:** las operaciones de archivos del agente corren como root con comprobaciones de ruta (ver `docs/AGENT.md`). Para hosting a terceros no confiables, valide primero en un servidor de laboratorio.
+- **Revendedores** (nivel intermedio de WHM).
+- **Verificación por correo** del registro público (la contraseña temporal se muestra en pantalla).
+- **Límites conocidos del aislamiento:** ver `docs/SECURITY.md`. Uso y límites de los planes: [HOSTING.md](HOSTING.md).

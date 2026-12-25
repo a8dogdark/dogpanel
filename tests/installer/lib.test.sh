@@ -12,6 +12,8 @@ export DP_LOG_FILE=/dev/null NO_COLOR=1
 TPL_DIR="$ROOT/installer/templates"
 # shellcheck source=/dev/null
 . "$ROOT/installer/lib/configure.sh"
+# shellcheck source=/dev/null
+. "$ROOT/installer/lib/almalinux.sh"
 
 PASS=0; FAIL=0
 t() { local name="$1"; shift; if "$@"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FALLO: $name"; fi; }
@@ -115,11 +117,47 @@ t "Raspbian 12" chk raspbian 12 expected
 t "Fedora 41" chk fedora 41 expected
 t "Fedora 38 no" chk fedora 38 unsupported
 t "Arch no" chk arch "" unsupported
+t "AlmaLinux 8.10" chk almalinux 8.10 expected
+t "AlmaLinux 9.6" chk almalinux 9.6 expected
+t "AlmaLinux 10.0" chk almalinux 10.0 expected
+t "AlmaLinux 7 no" chk almalinux 7.9 unsupported
+t "AlmaLinux 11 no" chk almalinux 11.0 unsupported
+
+# Separación por distribución: los paquetes y ajustes de AlmaLinux no afectan a Debian ni Fedora
+FW_BACKEND=none; FW_ACTIVE=0
+OS_ID=debian; OS_FAMILY=debian
+t "Debian: base sin cambios" eq "$(pkgs_base)" "ca-certificates curl openssl tar xz-utils iproute2 cron logrotate procps nftables"
+t "Debian: postgres sin cambios" eq "$(pkgs_postgres)" "postgresql postgresql-client"
+t "Debian: fail2ban sin cambios" eq "$(pkgs_fail2ban)" fail2ban
+nt "Debian no es AlmaLinux" is_alma
+OS_ID=fedora; OS_FAMILY=rhel
+t "Fedora: base sin cambios" eq "$(pkgs_base)" "ca-certificates curl openssl tar xz iproute cronie logrotate procps-ng policycoreutils-python-utils nftables"
+t "Fedora: fail2ban sin cambios" eq "$(pkgs_fail2ban)" fail2ban
+OS_ID=almalinux; OS_FAMILY=rhel
+t "AlmaLinux: sin paquetes de APT" bash -c '! grep -qE "xz-utils|iproute2|postgresql-client| cron " <<<" $1 "' _ "$(pkgs_base | tr '\n' ' ') $(pkgs_postgres)"
+t "AlmaLinux sin firewalld: fail2ban-server" eq "$(pkgs_fail2ban)" fail2ban-server
+FW_BACKEND=firewalld; FW_ACTIVE=1
+t "AlmaLinux con firewalld: fail2ban" eq "$(pkgs_fail2ban)" fail2ban
+
+# Gestor de paquetes elegido por familia
+have() { [[ "$1" == dnf || "$1" == apt-get ]]; }
+OS_FAMILY=rhel; detect_pkg_manager; t "rhel → dnf" eq "$PKG_MANAGER" dnf
+OS_FAMILY=debian; detect_pkg_manager; t "debian → apt" eq "$PKG_MANAGER" apt
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# pg_hba de un clúster recién creado en AlmaLinux
+hbad="$(mktemp -d)"
+printf 'local all all peer\nhost all all 127.0.0.1/32 ident\nhost all all ::1/128 ident\n' >"$hbad/pg_hba.conf"
+alma_pg_hba_scram "$hbad" >/dev/null
+t "pg_hba: TCP con scram" eq "$(grep -c scram-sha-256 "$hbad/pg_hba.conf")" 2
+t "pg_hba: socket sigue en peer" grep -q '^local all all peer$' "$hbad/pg_hba.conf"
+rm -rf "$hbad"
 
 # Plantillas: ninguna variable sin sustituir y valores aplicados
 tmp="$(mktemp -d)"
 NODE_BIN=/usr/bin/node; apply_profile STANDARD
 render "$TPL_DIR/dogpanel-api.service" "$tmp/api" "ETC=/etc/dogpanel" "PREFIX=/opt/dogpanel" "NODE_BIN=$NODE_BIN" "USER=dogpanel" "STATE=/var/lib/dogpanel" "LOGDIR=/var/log/dogpanel" "API_HEAP_MB=$API_HEAP_MB" "API_MEM_MB=$API_MEM_MB" "AGENT_HEAP_MB=$AGENT_HEAP_MB" "AGENT_MEM_MB=$AGENT_MEM_MB"
+nt "unidad agente: sin User= (systemd 255 quitaría CAP_SETUID)" grep -q '^User=' "$TPL_DIR/dogpanel-agent.service"
 t "unidad API: usuario" grep -q '^User=dogpanel$' "$tmp/api"
 t "unidad API: ProtectSystem" grep -q '^ProtectSystem=strict$' "$tmp/api"
 t "unidad API: sin capacidades" grep -q '^CapabilityBoundingSet=$' "$tmp/api"
@@ -153,6 +191,80 @@ t "certificado con SAN de IP" bash -c "openssl x509 -in '$DP_ETC/tls/panel.crt' 
 t "certificado no es CA" bash -c "openssl x509 -in '$DP_ETC/tls/panel.crt' -noout -ext basicConstraints | grep -q 'CA:FALSE'"
 unset -f chown
 rm -rf "$tmp"
+
+# Web pública
+tmp="$(mktemp -d)"
+PANEL_PORT=8443; API_PORT=3100; NET_IPV6_STACK=1; DP_PREFIX=/opt/dogpanel; DP_ETC=/etc/dogpanel
+render_public_server "$tmp/http" 443 0; render_public_server "$tmp/https" 443 1
+t "web pública: 80 predeterminado" grep -q '^    listen 80 default_server;$' "$tmp/http"
+t "web pública: IPv6" grep -q 'listen \[::\]:80 default_server;' "$tmp/http"
+t "web pública: HTTP solo consulta" grep -q 'limit_except GET' "$tmp/http"
+t "web pública: HTTPS con TLS" grep -q 'listen 443 ssl http2 default_server;' "$tmp/https"
+nt "web pública: HTTPS admite registro" grep -q 'limit_except' "$tmp/https"
+t "web pública: no publica el resto de la API" grep -q 'location ^~ /api/ {' "$tmp/http"
+# sitio de bienvenida de Debian: solo se desactiva si es el original del paquete
+DP_NGINX_ROOT="$tmp/nginx"; mkdir -p "$DP_NGINX_ROOT"/sites-{available,enabled}
+echo original >"$DP_NGINX_ROOT/sites-available/default"; ln -s "$DP_NGINX_ROOT/sites-available/default" "$DP_NGINX_ROOT/sites-enabled/default"
+STOCK="$(md5sum "$DP_NGINX_ROOT/sites-available/default" | awk '{print $1}')"
+dpkg-query() { echo " /etc/nginx/sites-available/default $STOCK"; }
+PUBLIC_DEFAULT_DISABLED=0; disable_stock_default_site >/dev/null
+nt "sitio original: desactivado" test -e "$DP_NGINX_ROOT/sites-enabled/default"
+restore_stock_default_site; t "sitio original: restaurable" test -L "$DP_NGINX_ROOT/sites-enabled/default"
+echo "cambios del administrador" >>"$DP_NGINX_ROOT/sites-available/default"
+disable_stock_default_site >/dev/null
+t "sitio modificado: se respeta" test -L "$DP_NGINX_ROOT/sites-enabled/default"
+unset -f dpkg-query; unset DP_NGINX_ROOT
+
+# Reparación de sitios creados por versiones anteriores
+DP_SITES="$tmp/sites"; DP_UNIT_DIR="$tmp/units"; mkdir -p "$DP_SITES/mi-app"/{logs,app,tmp} "$DP_UNIT_DIR"
+echo secreto >"$tmp/victima"; ln -s "$tmp/victima" "$DP_SITES/mi-app/logs/app.log"
+d="$DP_SITES/mi-app"
+printf 'Environment=NODE_ENV=production\nReadWritePaths=%s/app/..\nStandardOutput=append:%s/app/../logs/app.log\n' "$d" "$d" >"$DP_UNIT_DIR/dogpanel-app-mi-app.service"
+DP_NGINX_SITES_DIR="$tmp/vhosts"; DP_LOG_FILE=/dev/null; mkdir -p "$DP_NGINX_SITES_DIR"
+printf 'server {\n    client_max_body_size 64m;\n}\n' >"$DP_NGINX_SITES_DIR/mi-app.conf"
+printf 'EnvironmentFile=-%s/app/.env\nExecStart=/usr/bin/env npm start\n' "$d" >>"$DP_UNIT_DIR/dogpanel-app-mi-app.service"
+mkdir -p "$tmp/etc-cron/cron"
+printf '#!/bin/sh\n# DOGPANEL cron 7 (mi-app)\ntrue\n' >"$tmp/etc-cron/cron/7.sh"; chmod 0755 "$tmp/etc-cron/cron/7.sh"
+(
+  nginx() { :; }
+  getent() { [[ "$2" == dp_mi_app ]]; }
+  chown() { :; }; run() { :; }; run_quiet() { :; }; ok() { :; }; is_alma() { false; }
+  DP_LIBEXEC="$tmp/libexec"; DP_ETC="$tmp/etc-cron"
+  repair_sites
+  repair_sites
+)
+u="$DP_UNIT_DIR/dogpanel-app-mi-app.service"
+nt "reparación: sin rutas .." grep -q '/\.\.' "$u"
+t "reparación: ReadWritePaths del sitio" grep -qx "ReadWritePaths=$d" "$u"
+t "reparación: app.log en logs/" grep -qx "StandardOutput=append:$d/logs/app.log" "$u"
+t "reparación: HOME escribible" grep -qx "Environment=HOME=$d/tmp" "$u"
+t "reparación: app.log es un archivo" bash -c '[[ -f "$1" && ! -L "$1" ]]' _ "$d/logs/app.log"
+t "reparación: el destino del enlace no se toca" eq "$(<"$tmp/victima")" secreto
+t "reparación: vhost sin enlaces ajenos" grep -qx "    disable_symlinks if_not_owner from=$d;" "$DP_NGINX_SITES_DIR/mi-app.conf"
+t "reparación: logs/ 2750" eq "$(stat -c %a "$d/logs")" 2750
+nt "reparación: systemd ya no lee .env" grep -q '^EnvironmentFile=' "$u"
+t "reparación: .env lo carga el lanzador (una sola vez)" grep -qx "ExecStart=$tmp/libexec/app-run $d/app/.env /usr/bin/env npm start" "$u"
+t "reparación: lanzador instalado" test -x "$tmp/libexec/app-run"
+t "reparación: script de cron no legible por otros" eq "$(stat -c %a "$tmp/etc-cron/cron/7.sh")" 750
+
+# Cuentas SFTP antiguas: adoptan el uid de su sitio
+calls="$(
+  getent() { echo 'dogpanel-sftp:x:990:ana_web,ya_bien,ajeno'; }
+  id() { case "$1 $2" in "-gn ajeno") echo ajeno ;; "-gn "*) echo dp_ana ;; "-u dp_ana") echo 1001 ;; "-u ana_web") echo 1002 ;; "-u "*) echo 1001 ;; esac; }
+  run() { echo "$*"; }; ok() { :; }
+  repair_sftp_accounts
+)"
+t "SFTP: solo se cambia la cuenta desalineada" eq "$calls" "usermod --non-unique --uid 1001 ana_web"
+t "SFTP: sin grupo (ninguna cuenta) no falla ni dispara ERR" bash -c 'set -Eeuo pipefail; . "$1/installer/lib/common.sh"; . "$1/installer/lib/configure.sh"; trap "echo ERR; exit 1" ERR; getent() { return 2; }; [[ -z "$(repair_sftp_accounts)" ]]' _ "$ROOT"
+rm -rf "$tmp"
+
+# apt_busy: el vigilante permanente de Ubuntu no cuenta como instalación en curso
+pr="$(mktemp -d)"; mkdir -p "$pr/1" "$pr/2"
+printf 'python3\0unattended-upgrade-shutdown\0--wait-for-signal\0' >"$pr/1/cmdline"
+printf 'apt-get\0install\0' >"$pr/2/cmdline"
+nt "apt: solo el vigilante = libre" bash -c '. "$1/installer/lib/common.sh"; . "$1/installer/lib/packages.sh"; pgrep() { echo 1; }; DP_PROC="$2" apt_busy' _ "$ROOT" "$pr"
+t "apt: con apt-get en curso = ocupado" bash -c '. "$1/installer/lib/common.sh"; . "$1/installer/lib/packages.sh"; pgrep() { echo 1; echo 2; }; DP_PROC="$2" apt_busy' _ "$ROOT" "$pr"
+rm -rf "$pr"
 
 echo "Instalador: ${PASS} pruebas correctas, ${FAIL} fallidas"
 (( FAIL == 0 ))

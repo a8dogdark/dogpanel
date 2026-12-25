@@ -19,7 +19,7 @@ interface PublicPlanRow extends PlanLimitRow {
 }
 
 const PUBLIC_PLAN_SQL = `SELECT p.id, p.name, p.description, p.price_cents, p.currency, p.billing_period,
-  p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups
+  p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups, p.max_apps, p.app_memory_mb
   FROM plans p WHERE p.public`;
 
 const publicPlanDTO = (p: PublicPlanRow): PublicPlanDTO => ({

@@ -24,6 +24,8 @@ Opciones: `--yes` (sin preguntas), `--force` (reinstalar la misma versión o deg
 7. Si cualquier paso falla o la salud no es correcta → **rollback automático**: restaura el enlace a la versión anterior, `/etc/dogpanel`, unidades, Nginx y la base de datos (`pg_restore --clean`), y reinicia.
 8. Conserva las 3 versiones más recientes en `releases/`.
 
+Además, `update.sh` repara los sitios creados con versiones anteriores (escritura de aplicaciones y `app.log`, propiedad de `logs/`, enlaces simbólicos) y reinicia las aplicaciones afectadas. Ver [INSTALLATION.md](INSTALLATION.md#web-publica) para publicar la web pública.
+
 ## Qué se conserva siempre
 
 - Usuarios, sitios, bases de datos, backups, certificados (el TLS del panel nunca se regenera en una actualización).
@@ -38,7 +40,15 @@ sudo systemctl stop dogpanel-api dogpanel-agent
 sudo ln -sfn /opt/dogpanel/releases/1.0.0 /opt/dogpanel/current
 B=/var/backups/dogpanel/panel-upgrade-AAAAMMDD-HHMMSS-1.0.0
 sudo tar -xzf $B/etc-dogpanel.tar.gz -C /
-cd / && sudo -u dogpanel pg_restore -h /var/run/postgresql --clean --if-exists -d dogpanel $B/dogpanel.dump
+cd / && sudo -u dogpanel pg_restore -h /var/run/postgresql --clean --if-exists -d dogpanel < $B/dogpanel.dump
 sudo sed -i 's/^DP_VERSION=.*/DP_VERSION="1.0.0"/' /etc/dogpanel/install.conf
 sudo systemctl daemon-reload && sudo systemctl start dogpanel-agent dogpanel-api
 ```
+
+## Al actualizar desde una versión sin aislamiento de `.env`
+
+`update.sh` además: reescribe las unidades de las aplicaciones (lanzador `app-run`, `PATH` del Node.js del panel), unifica el uid de las cuentas SFTP con el de su sitio (cierre antes las sesiones abiertas), restringe los scripts de cron, escapa los `GRANT` de MariaDB e instala `unzip` (y `python3-venv` en Debian).
+
+## Desde una versión sin aislamiento por cuenta
+
+`update.sh` instala `nftables` y, al arrancar, la API vuelve a aplicar una vez todos los sitios: cada sitio PHP pasa de un *pool* compartido a su propio servicio y las tareas cron a unidades aisladas. Conserva archivos, bases de datos y configuración (probado en Ubuntu 24.04). Haga antes una copia de seguridad.

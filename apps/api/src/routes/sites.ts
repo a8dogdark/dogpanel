@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { applySiteById, planFeatures, requireFeature, syncAllCron, syncDns, syncMail } from '../lib/hosting.js';
 import { z } from 'zod';
 import {
   appCommandSchema,
@@ -16,10 +17,14 @@ import {
   type DomainDTO,
   type SiteDTO,
   type SiteType,
+  NODE_VERSIONS,
+  phpSettingsSchema,
+  dnsEntrySchema,
 } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask } from '../lib/services.js';
-import { enforceLimit, ensureDiskAvailable } from '../lib/accounts.js';
+import { enforceLimit, ensureDiskAvailable, ensureDomainNotForeign, withAccountLock } from '../lib/accounts.js';
+import { getSignupSettings } from '../lib/signup.js';
 import { actor, buildSpec, getSite, router, scopeOf, siteFor, SITE_COLS, siteDTO, uuidParam, type SiteRow } from './helpers.js';
 
 const siteCreate = z
@@ -32,13 +37,14 @@ const siteCreate = z
     appCommand: appCommandSchema.nullable().optional(),
     proxyTarget: proxyTargetSchema.nullable().optional(),
     forceHttps: z.boolean().optional(),
+    webServer: z.enum(['nginx', 'apache']).optional(),
+    nodeVersion: z.enum(NODE_VERSIONS).nullable().optional(),
     /** Solo personal: asigna el sitio a una cuenta de hosting. */
     accountId: z.string().uuid().nullable().optional(),
   })
   .superRefine((v, ctx) => {
     const rt = SITE_TYPE_INFO[v.type].runtime;
     if (rt === 'process') {
-      if (!v.appPort) ctx.addIssue({ code: 'custom', path: ['appPort'], message: 'Requerido para aplicaciones Node/Python' });
       if (!v.appCommand) ctx.addIssue({ code: 'custom', path: ['appCommand'], message: 'Requerido para aplicaciones Node/Python' });
     }
     if (rt === 'proxy' && !v.proxyTarget) ctx.addIssue({ code: 'custom', path: ['proxyTarget'], message: 'Requerido para proxy inverso' });
@@ -51,6 +57,9 @@ const siteUpdate = z.object({
   appCommand: appCommandSchema.nullable().optional(),
   proxyTarget: proxyTargetSchema.nullable().optional(),
   forceHttps: z.boolean().optional(),
+  webServer: z.enum(['nginx', 'apache']).optional(),
+  nodeVersion: z.enum(NODE_VERSIONS).nullable().optional(),
+  phpSettings: phpSettingsSchema.optional(),
 });
 
 export async function siteRoutes(app: FastifyInstance) {
@@ -60,23 +69,29 @@ export async function siteRoutes(app: FastifyInstance) {
 
   /** Aplica la configuración del sitio en el servidor y actualiza su estado. */
   async function applySite(req: FastifyRequest, id: string) {
-    const site = await getSite(db, id);
-    try {
-      await app.agent.call('sites.apply', { spec: buildSpec(site) }, { timeoutMs: 120_000, actor: actor(req) });
-      await db.query("UPDATE sites SET status = CASE WHEN enabled THEN 'active' ELSE 'disabled' END, last_error = NULL, updated_at = now() WHERE id = $1", [id]);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      await db.query("UPDATE sites SET status = 'error', last_error = $2, updated_at = now() WHERE id = $1", [id, msg.slice(0, 2000)]);
-      throw e;
-    }
+    await applySiteById(app, id, actor(req));
     return siteDTO(await getSite(db, id), sitesRoot);
   }
 
-  async function syncCron(req: FastifyRequest) {
-    const jobs = await db.query<{ id: string; slug: string; schedule: string; command: string; enabled: boolean }>(
-      'SELECT c.id, s.slug, c.schedule, c.command, c.enabled FROM cron_jobs c JOIN sites s ON s.id = c.site_id ORDER BY c.created_at',
-    );
-    await app.agent.call('cron.sync', { jobs: jobs.rows }, { actor: actor(req) });
+  const syncCron = (req: FastifyRequest) => syncAllCron(app, actor(req));
+
+  /** Versión de PHP permitida por el plan; si no se indica y el plan restringe, la más reciente. */
+  async function phpFor(accountId: string | null, requested: string | null): Promise<string | null> {
+    if (!accountId) return requested;
+    const { phpVersions } = await planFeatures(db, accountId);
+    if (!phpVersions.length) return requested;
+    if (requested && !phpVersions.includes(requested)) throw new HttpError(403, 'NOT_IN_PLAN', `Su plan no incluye PHP ${requested}`);
+    if (requested) return requested;
+    const installed = (await app.agent.call<{ php: string[] }>('versions.status', {})).php;
+    const best = installed.filter((v) => phpVersions.includes(v)).at(-1);
+    if (!best) throw new HttpError(409, 'PHP_NOT_INSTALLED', 'El servidor no tiene ninguna de las versiones de PHP de su plan');
+    return best;
+  }
+
+  async function freeApachePort(): Promise<number> {
+    const used = new Set((await db.query<{ apache_port: number }>('SELECT apache_port FROM sites WHERE apache_port IS NOT NULL')).rows.map((x) => x.apache_port));
+    for (let p = 20_000; p < 30_000; p++) if (!used.has(p)) return p;
+    throw conflict('No quedan puertos libres para Apache');
   }
 
   r.get('/sites', 'sites:read', async (req) => {
@@ -92,30 +107,51 @@ export async function siteRoutes(app: FastifyInstance) {
   async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null) {
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso');
+    // Sin sesión = registro público. El personal sí puede delegar subdominios entre cuentas.
+    if (accountId && (!req.user || req.user.role === 'client')) {
+      await ensureDomainNotForeign(db, b.domain, accountId, (await getSignupSettings(db)).freeDomainSuffix);
+    }
+    const rtCheck = SITE_TYPE_INFO[b.type].runtime;
+    if (rtCheck === 'php') await requireFeature(db, accountId, 'php');
+    if (b.type === 'node' || b.type === 'python') await requireFeature(db, accountId, b.type);
+    const phpVersion = rtCheck === 'php' ? await phpFor(accountId, b.phpVersion ?? null) : null;
+    let apachePort: number | null = null;
+    if (b.webServer === 'apache') {
+      if (rtCheck === 'process' || rtCheck === 'proxy') throw new HttpError(422, 'VALIDATION', 'Apache solo se ofrece para sitios estáticos y PHP');
+      await requireFeature(db, accountId, 'apache');
+      if (!(await app.agent.call<{ apache: boolean }>('versions.status', {})).apache) throw new HttpError(409, 'APACHE_NOT_INSTALLED', 'Apache no está instalado en el servidor');
+      apachePort = await freeApachePort();
+    }
     let slug = slugFromDomain(b.domain);
-    for (let i = 2; (await db.query('SELECT 1 FROM sites WHERE slug = $1', [slug])).rows.length; i++) {
+    const usedSlug = async (s: string) =>
+      (await db.query('SELECT 1 FROM sites WHERE slug = $1 UNION SELECT 1 FROM retired_slugs WHERE slug = $1 AND account_id IS DISTINCT FROM $2::uuid', [s, accountId])).rows.length > 0;
+    for (let i = 2; await usedSlug(slug); i++) {
       slug = `${slugFromDomain(b.domain).slice(0, 28)}-${i}`;
     }
     const rt = SITE_TYPE_INFO[b.type].runtime;
     let id: string;
     try {
       const res = await db.query<{ id: string }>(
-        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id, web_server, apache_port, node_version)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
         [
           b.domain,
           slug,
           b.type,
           b.docRoot ?? SITE_TYPE_INFO[b.type].defaultDocRoot,
-          rt === 'php' ? (b.phpVersion ?? null) : null,
+          phpVersion,
           rt === 'process' ? (b.appPort ?? null) : null,
           rt === 'process' ? (b.appCommand ?? null) : null,
           rt === 'proxy' ? (b.proxyTarget ?? null) : null,
           b.forceHttps ?? true,
           accountId,
+          apachePort ? 'apache' : 'nginx',
+          apachePort,
+          b.type === 'node' ? (b.nodeVersion ?? null) : null,
         ],
       );
       id = res.rows[0]!.id;
+      await db.query('DELETE FROM retired_slugs WHERE slug = $1', [slug]);
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('Dominio o puerto de aplicación ya en uso');
       throw e;
@@ -130,23 +166,33 @@ export async function siteRoutes(app: FastifyInstance) {
     }
   }
 
+  /** Primer puerto libre para una aplicación (rango 10000-19999). */
+  async function freeAppPort(): Promise<number> {
+    const used = new Set((await db.query<{ app_port: number }>('SELECT app_port FROM sites WHERE app_port IS NOT NULL')).rows.map((x) => x.app_port));
+    for (let p = 10_000; p < 20_000; p++) if (!used.has(p)) return p;
+    throw conflict('No quedan puertos libres para aplicaciones');
+  }
+
   r.post('/sites', 'sites:write', async (req, reply) => {
     const b = parse(siteCreate, req.body);
     const scope = scopeOf(req);
-    let accountId: string | null = null;
+    const rt = SITE_TYPE_INFO[b.type].runtime;
     if (scope) {
-      // Un cliente solo crea sitios estáticos o PHP; las aplicaciones de proceso y los proxies son del personal.
-      if (!['nginx', 'php'].includes(SITE_TYPE_INFO[b.type].runtime)) {
-        throw new HttpError(403, 'NOT_ALLOWED', 'Su cuenta solo puede crear sitios estáticos o PHP');
-      }
-      await enforceLimit(db, scope, 'sites');
-      await ensureDiskAvailable(app, scope);
-      accountId = scope;
-    } else if (b.accountId) {
-      if (!(await db.query('SELECT 1 FROM accounts WHERE id = $1', [b.accountId])).rows.length) throw notFound('Cuenta');
-      accountId = b.accountId;
+      // Los proxies inversos permitirían a un cliente alcanzar servicios internos del servidor.
+      if (rt === 'proxy') throw new HttpError(403, 'NOT_ALLOWED', 'Los proxies inversos solo los crea el administrador');
+      const site = await withAccountLock(scope, async () => {
+        if (b.type === 'node' || b.type === 'python') await requireFeature(db, scope, b.type);
+        await enforceLimit(db, scope, 'sites');
+        if (rt === 'process') await enforceLimit(db, scope, 'apps');
+        await ensureDiskAvailable(app, scope);
+        // El puerto lo asigna el servidor: un cliente no puede elegir el de otro servicio.
+        return createSite(req, rt === 'process' ? { ...b, appPort: await freeAppPort() } : b, scope);
+      });
+      return reply.status(201).send(site);
     }
-    return reply.status(201).send(await createSite(req, b, accountId));
+    if (rt === 'process' && !b.appPort) throw new HttpError(422, 'VALIDATION', 'appPort: Requerido para aplicaciones Node/Python');
+    if (b.accountId && !(await db.query('SELECT 1 FROM accounts WHERE id = $1', [b.accountId])).rows.length) throw notFound('Cuenta');
+    return reply.status(201).send(await createSite(req, b, b.accountId ?? null));
   });
 
   r.patch('/sites/:id', 'sites:write', async (req) => {
@@ -154,6 +200,17 @@ export async function siteRoutes(app: FastifyInstance) {
     const b = parse(siteUpdate, req.body);
     const s = await siteFor(db, req, id);
     const rt = SITE_TYPE_INFO[s.type].runtime;
+    if (rt === 'php' && b.phpVersion !== undefined) b.phpVersion = await phpFor(s.account_id, b.phpVersion);
+    if (b.webServer === 'apache') {
+      if (rt === 'process' || rt === 'proxy') throw new HttpError(422, 'VALIDATION', 'Apache solo se ofrece para sitios estáticos y PHP');
+      await requireFeature(db, s.account_id, 'apache');
+      if (!(await app.agent.call<{ apache: boolean }>('versions.status', {})).apache) throw new HttpError(409, 'APACHE_NOT_INSTALLED', 'Apache no está instalado en el servidor');
+    }
+    const apachePort = b.webServer === 'apache' ? (s.apache_port ?? (await freeApachePort())) : null;
+    if (scopeOf(req)) {
+      b.appPort = undefined;
+      if (rt === 'proxy' && b.proxyTarget !== undefined) throw new HttpError(403, 'NOT_ALLOWED', 'El destino del proxy lo configura el administrador');
+    }
     try {
       await db.query(
         `UPDATE sites SET doc_root = COALESCE($2, doc_root),
@@ -161,7 +218,11 @@ export async function siteRoutes(app: FastifyInstance) {
            app_port = CASE WHEN $5::boolean THEN $6::int ELSE app_port END,
            app_command = CASE WHEN $5::boolean THEN $7 ELSE app_command END,
            proxy_target = CASE WHEN $8::boolean THEN $9 ELSE proxy_target END,
-           force_https = COALESCE($10, force_https), updated_at = now()
+           force_https = COALESCE($10, force_https),
+           web_server = COALESCE($11, web_server),
+           apache_port = CASE WHEN $11::text IS NULL THEN apache_port ELSE $12::int END,
+           node_version = CASE WHEN $13::boolean THEN $14 ELSE node_version END,
+           php_settings = COALESCE($15::jsonb, php_settings), updated_at = now()
          WHERE id = $1`,
         [
           id,
@@ -174,6 +235,11 @@ export async function siteRoutes(app: FastifyInstance) {
           rt === 'proxy' && b.proxyTarget !== undefined,
           b.proxyTarget ?? null,
           b.forceHttps ?? null,
+          b.webServer ?? null,
+          apachePort,
+          rt === 'process' && b.nodeVersion !== undefined,
+          b.nodeVersion ?? null,
+          rt === 'php' && b.phpSettings ? JSON.stringify(b.phpSettings) : null,
         ],
       );
     } catch (e) {
@@ -213,11 +279,23 @@ export async function siteRoutes(app: FastifyInstance) {
     const b = parse(z.object({ confirm: z.string(), deleteFiles: z.boolean().default(false) }), req.body ?? {});
     const s = await siteFor(db, req, id);
     if (b.confirm !== s.domain) throw badRequest('Debe escribir el dominio exacto para confirmar la eliminación');
+    if (!b.deleteFiles) {
+      await db.query(
+        'INSERT INTO retired_slugs (slug, account_id) VALUES ($1, $2) ON CONFLICT (slug) DO UPDATE SET account_id = EXCLUDED.account_id',
+        [s.slug, s.account_id],
+      );
+    }
     const sftp = await db.query<{ username: string }>('SELECT username FROM sftp_accounts WHERE site_id = $1', [id]);
     for (const a of sftp.rows) {
       await app.agent.call('sftp.delete', { username: a.username }, { actor: actor(req) }).catch(() => {});
     }
     await app.agent.call('sites.remove', { slug: s.slug, deleteFiles: b.deleteFiles }, { timeoutMs: 300_000, actor: actor(req) });
+    // Con el sitio se van las zonas y buzones de sus dominios: otra cuenta podría registrarlos.
+    const names = [s.domain, ...(s.aliases ?? [])];
+    await db.query('DELETE FROM dns_records WHERE zone = ANY($1)', [names]);
+    const boxes = await db.query("DELETE FROM mailboxes WHERE split_part(address, '@', 2) = ANY($1) RETURNING id", [names]);
+    if (boxes.rows.length) await syncMail(app, actor(req)).catch(() => {});
+    await publishDns(req).catch(() => {});
     await db.query('DELETE FROM sites WHERE id = $1', [id]);
     await syncCron(req).catch(() => {});
     await audit(db, req, 'sites.delete', s.domain, true, { deleteFiles: b.deleteFiles });
@@ -241,9 +319,25 @@ export async function siteRoutes(app: FastifyInstance) {
     const s = await siteFor(db, req, uuidParam(req));
     const action = parse(z.enum(['start', 'stop', 'restart', 'status']), (req.params as { action: string }).action);
     if (SITE_TYPE_INFO[s.type].runtime !== 'process') throw badRequest('Este sitio no ejecuta una aplicación de proceso');
+    if ((action === 'start' || action === 'restart') && (!s.enabled || s.suspended)) {
+      throw new HttpError(403, 'SITE_DISABLED', 'El sitio está desactivado; actívelo antes de arrancar la aplicación');
+    }
     const out = await app.agent.call('apps.control', { slug: s.slug, action }, { actor: actor(req) });
     if (action !== 'status') await audit(db, req, `apps.${action}`, s.domain);
     return out;
+  });
+
+  r.post('/sites/:id/dependencies', 'apps:control', async (req) => {
+    const s = await siteFor(db, req, uuidParam(req));
+    if (s.type !== 'node' && s.type !== 'python') throw badRequest('Este sitio no ejecuta una aplicación de proceso');
+    const runtime = s.type;
+    const scope = scopeOf(req);
+    if (scope) await ensureDiskAvailable(app, scope);
+    await audit(db, req, 'apps.dependencies', s.domain);
+    const taskId = await runTask(db, { type: 'apps.dependencies', title: `Instalar dependencias de ${s.domain}`, createdBy: actor(req) }, () =>
+      app.agent.call('apps.install', { slug: s.slug, runtime, memoryMb: s.app_memory_mb, nodeVersion: buildSpec(s).nodeVersion as never ?? null, account: buildSpec(s).account ?? null }, { timeoutMs: 1_000_000, actor: actor(req) }),
+    );
+    return { taskId };
   });
 
   r.post('/sites/:id/wordpress', 'sites:write', async (req) => {
@@ -280,16 +374,21 @@ export async function siteRoutes(app: FastifyInstance) {
     const b = parse(z.object({ siteId: z.string().uuid(), name: domainSchema, kind: z.enum(['alias', 'subdomain']) }), req.body);
     const s = await siteFor(db, req, b.siteId);
     const scope = scopeOf(req);
-    if (scope) await enforceLimit(db, scope, 'subdomains');
     if (b.kind === 'subdomain' && !b.name.endsWith(`.${s.domain}`)) throw badRequest(`Un subdominio debe terminar en .${s.domain}`);
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1', [b.name]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso por otro sitio');
-    try {
-      await db.query('INSERT INTO domains (site_id, name, kind) VALUES ($1,$2,$3)', [b.siteId, b.name, b.kind]);
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('El dominio ya existe');
-      throw e;
-    }
+    await withAccountLock(scope, async () => {
+      if (scope) {
+        await enforceLimit(db, scope, 'subdomains');
+        await ensureDomainNotForeign(db, b.name, scope, (await getSignupSettings(db)).freeDomainSuffix);
+      }
+      try {
+        await db.query('INSERT INTO domains (site_id, name, kind) VALUES ($1,$2,$3)', [b.siteId, b.name, b.kind]);
+      } catch (e) {
+        if (isUniqueViolation(e)) throw conflict('El dominio ya existe');
+        throw e;
+      }
+    });
     await audit(db, req, 'domains.create', b.name, true, { site: s.domain, kind: b.kind });
     try {
       await applySite(req, b.siteId);
@@ -316,23 +415,34 @@ export async function siteRoutes(app: FastifyInstance) {
 
   // ───────────── Registros DNS (gestión de zona y exportación BIND) ─────────────
 
-  const dnsRecord = z
-    .object({
-      zone: domainSchema,
-      name: z.string().trim().max(253).regex(/^(@|\*|(\*\.)?[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*)$/i, 'Nombre inválido'),
-      type: z.enum(DNS_RECORD_TYPES),
-      value: z.string().trim().min(1).max(1024).refine((v) => !/[\r\n]/.test(v), 'Una sola línea'),
-      ttl: z.coerce.number().int().min(60).max(604800).default(3600),
-      priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
-    })
-    .superRefine((v, ctx) => {
-      if (v.type === 'A' && !/^(\d{1,3}\.){3}\d{1,3}$/.test(v.value)) ctx.addIssue({ code: 'custom', path: ['value'], message: 'IPv4 inválida' });
-      if (v.type === 'AAAA' && !/^[0-9a-f:]+$/i.test(v.value)) ctx.addIssue({ code: 'custom', path: ['value'], message: 'IPv6 inválida' });
-      if (v.type === 'MX' && v.priority == null) ctx.addIssue({ code: 'custom', path: ['priority'], message: 'MX requiere prioridad' });
-      if (v.type !== 'TXT' && /["\s]/.test(v.value) && v.type !== 'CAA' && v.type !== 'SRV') {
-        ctx.addIssue({ code: 'custom', path: ['value'], message: 'Valor inválido' });
-      }
-    });
+  const dnsRecord = z.object({
+    zone: domainSchema,
+    name: z.string().trim(),
+    type: z.enum(DNS_RECORD_TYPES),
+    value: z.string().trim(),
+    ttl: z.coerce.number().int().default(3600),
+    priority: z.coerce.number().int().nullable().optional(),
+  });
+
+  /** Un cliente solo administra zonas de dominios que aloja su cuenta. */
+  async function ensureZone(req: FastifyRequest, zone: string): Promise<void> {
+    const scope = scopeOf(req);
+    if (!scope) return;
+    const own = await db.query(
+      `SELECT 1 FROM sites WHERE domain = $1 AND account_id = $2
+       UNION ALL SELECT 1 FROM domains d JOIN sites s ON s.id = d.site_id WHERE d.name = $1 AND s.account_id = $2`,
+      [zone, scope],
+    );
+    if (!own.rows.length) throw notFound('Zona');
+  }
+
+  /** Publica las zonas en BIND si está instalado; sin él los registros solo se guardan y exportan. */
+  async function publishDns(req: FastifyRequest): Promise<{ published: boolean; errors: string[] }> {
+    const status = await app.agent.call<{ components?: Record<string, string> }>('versions.status', {});
+    if (status.components?.DNS !== '1') return { published: false, errors: [] };
+    const out = await syncDns(app, actor(req));
+    return { published: true, errors: out.errors };
+  }
 
   const dnsDTO = (d: Record<string, unknown>): DnsRecordDTO => ({
     id: String(d.id),
@@ -346,14 +456,28 @@ export async function siteRoutes(app: FastifyInstance) {
 
   r.get('/dns', 'dns:read', async (req) => {
     const zone = (req.query as { zone?: string }).zone;
+    const scope = scopeOf(req);
+    if (zone) await ensureZone(req, parse(domainSchema, zone));
     const res = zone
       ? await db.query('SELECT * FROM dns_records WHERE zone = $1 ORDER BY name, type', [parse(domainSchema, zone)])
-      : await db.query('SELECT * FROM dns_records ORDER BY zone, name, type');
+      : await db.query(
+          `SELECT * FROM dns_records WHERE $1::uuid IS NULL OR zone IN (
+              SELECT domain FROM sites WHERE account_id = $1
+              UNION SELECT d.name FROM domains d JOIN sites s ON s.id = d.site_id WHERE s.account_id = $1)
+            ORDER BY zone, name, type`,
+          [scope],
+        );
     return res.rows.map(dnsDTO);
   });
 
   r.post('/dns', 'dns:write', async (req, reply) => {
     const b = parse(dnsRecord, req.body);
+    parse(dnsEntrySchema, { name: b.name, type: b.type, value: b.value, ttl: b.ttl, priority: b.priority ?? null });
+    await ensureZone(req, b.zone);
+    const scope = scopeOf(req);
+    if (scope) await requireFeature(db, scope, 'dns');
+    const count = (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM dns_records WHERE zone = $1', [b.zone])).rows[0]!.n;
+    if (count >= 500) throw conflict('La zona alcanzó el máximo de 500 registros');
     const res = await db.query('INSERT INTO dns_records (zone, name, type, value, ttl, priority) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [
       b.zone,
       b.name,
@@ -363,18 +487,23 @@ export async function siteRoutes(app: FastifyInstance) {
       b.priority ?? null,
     ]);
     await audit(db, req, 'dns.create', `${b.name}.${b.zone}`, true, { type: b.type });
-    return reply.status(201).send(dnsDTO(res.rows[0]!));
+    const published = await publishDns(req);
+    return reply.status(201).send({ ...dnsDTO(res.rows[0]!), ...published });
   });
 
   r.del('/dns/:id', 'dns:write', async (req) => {
-    const res = await db.query<{ zone: string; name: string }>('DELETE FROM dns_records WHERE id = $1 RETURNING zone, name', [uuidParam(req)]);
-    if (!res.rows[0]) throw notFound('Registro');
-    await audit(db, req, 'dns.delete', `${res.rows[0].name}.${res.rows[0].zone}`);
-    return { ok: true };
+    const id = uuidParam(req);
+    const cur = (await db.query<{ zone: string; name: string }>('SELECT zone, name FROM dns_records WHERE id = $1', [id])).rows[0];
+    if (!cur) throw notFound('Registro');
+    await ensureZone(req, cur.zone);
+    await db.query('DELETE FROM dns_records WHERE id = $1', [id]);
+    await audit(db, req, 'dns.delete', `${cur.name}.${cur.zone}`);
+    return { ok: true, ...(await publishDns(req)) };
   });
 
   r.get('/dns/export/:zone', 'dns:read', async (req, reply) => {
     const zone = parse(domainSchema, (req.params as { zone: string }).zone);
+    await ensureZone(req, zone);
     const res = await db.query('SELECT * FROM dns_records WHERE zone = $1 ORDER BY name, type', [zone]);
     const serial = new Date().toISOString().slice(0, 10).replace(/-/g, '') + '01';
     const lines = [
@@ -392,6 +521,15 @@ export async function siteRoutes(app: FastifyInstance) {
     return lines.join('\n');
   });
 
+  // ───────────── Registros del sitio ─────────────
+
+  r.get('/sites/:id/logs/:kind', 'sites:read', async (req) => {
+    const s = await siteFor(db, req, uuidParam(req));
+    const kind = parse(z.enum(['access', 'error', 'app', 'php-error', 'apache-error']), (req.params as { kind: string }).kind);
+    const q = parse(z.object({ lines: z.coerce.number().int().min(1).max(1000).default(200) }), req.query);
+    return app.agent.call<{ lines: string[]; missing?: boolean }>('logs.read', { source: `site:${s.slug}:${kind}`, lines: q.lines });
+  });
+
   // ───────────── SSL ─────────────
 
   r.get('/ssl', 'ssl:read', async (req) => {
@@ -403,6 +541,7 @@ export async function siteRoutes(app: FastifyInstance) {
       sslEnabled: s.ssl_enabled,
       certPath: s.ssl_cert_path,
       expiresAt: iso(s.ssl_expires_at),
+      custom: s.ssl_custom,
       daysLeft: s.ssl_expires_at ? Math.floor((new Date(s.ssl_expires_at).getTime() - Date.now()) / 86_400_000) : null,
     }));
   });
@@ -411,6 +550,7 @@ export async function siteRoutes(app: FastifyInstance) {
     const id = uuidParam(req);
     const b = parse(z.object({ email: z.string().email().nullable().optional() }), req.body ?? {});
     const s = await siteFor(db, req, id);
+    await requireFeature(db, s.account_id, 'ssl');
     await audit(db, req, 'ssl.issue', s.domain);
     const taskId = await runTask(db, { type: 'ssl.issue', title: `Certificado Let's Encrypt para ${s.domain}`, createdBy: actor(req) }, async () => {
       const out = await app.agent.call<{ certPath: string; keyPath: string; dryRun: boolean; status: { expiresAt: string | null } | null }>(
@@ -419,7 +559,7 @@ export async function siteRoutes(app: FastifyInstance) {
         { timeoutMs: 320_000, actor: actor(req) },
       );
       if (out.dryRun) return { dryRun: true, note: 'Modo sandbox: certbot no ejecutado; el sitio no se modifica.' };
-      await db.query('UPDATE sites SET ssl_enabled = true, ssl_cert_path = $2, ssl_key_path = $3, ssl_expires_at = $4 WHERE id = $1', [
+      await db.query('UPDATE sites SET ssl_enabled = true, ssl_cert_path = $2, ssl_key_path = $3, ssl_expires_at = $4, ssl_custom = false WHERE id = $1', [
         id,
         out.certPath,
         out.keyPath,
@@ -429,6 +569,27 @@ export async function siteRoutes(app: FastifyInstance) {
       return out;
     });
     return { taskId };
+  });
+
+  /** Certificado propio del cliente. La clave no se guarda en la base de datos del panel. */
+  r.post('/ssl/:id/custom', 'ssl:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ certificate: z.string().min(100).max(200_000), privateKey: z.string().min(100).max(20_000) }).strict(), req.body);
+    const s = await siteFor(db, req, id);
+    await requireFeature(db, s.account_id, 'ssl');
+    const out = await app.agent.call<{ certPath: string; keyPath: string; status: { expiresAt: string | null } }>(
+      'ssl.custom',
+      { slug: s.slug, domain: s.domain, certificate: b.certificate, privateKey: b.privateKey },
+      { actor: actor(req) },
+    );
+    await db.query('UPDATE sites SET ssl_enabled = true, ssl_custom = true, ssl_cert_path = $2, ssl_key_path = $3, ssl_expires_at = $4 WHERE id = $1', [
+      id,
+      out.certPath,
+      out.keyPath,
+      out.status.expiresAt,
+    ]);
+    await audit(db, req, 'ssl.custom', s.domain);
+    return applySite(req, id);
   });
 
   r.post('/ssl/:id/disable', 'ssl:write', async (req) => {
@@ -442,7 +603,7 @@ export async function siteRoutes(app: FastifyInstance) {
   r.post('/ssl/:id/refresh', 'ssl:read', async (req) => {
     const id = uuidParam(req);
     const s = await siteFor(db, req, id);
-    const st = await app.agent.call<{ exists: boolean; expiresAt?: string | null }>('ssl.status', { domain: s.domain });
+    const st = await app.agent.call<{ exists: boolean; expiresAt?: string | null }>('ssl.status', s.ssl_custom ? { domain: s.domain, slug: s.slug } : { domain: s.domain });
     if (st.exists) await db.query('UPDATE sites SET ssl_expires_at = $2 WHERE id = $1', [id, st.expiresAt ?? null]);
     return st;
   });

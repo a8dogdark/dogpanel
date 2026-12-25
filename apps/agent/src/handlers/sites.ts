@@ -1,17 +1,27 @@
-import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, promises as fs } from 'node:fs';
+import os from 'node:os';
+import { asSite } from '../sitefs-run.js';
 import path from 'node:path';
 import {
   appUnitName,
   renderAppUnit,
   renderNginxVhost,
-  renderPhpFpmPool,
+  phpSocket,
+  renderApacheConfig,
+  renderApacheUnit,
+  webUnitName,
   SITE_TYPE_INFO,
+  type AccountLimits,
   type SiteSpec,
 } from '@dogpanel/shared';
 import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
+import { runtimePath } from './versions.js';
+import { runTransient } from '../transient.js';
 import { atomicWrite, exists, readIfExists } from '../fsutil.js';
 import { unitStatus } from './services.js';
-import { detectPhpVersions } from '../platform.js';
+import { applyPhpUnit, applySlice, removePhpUnit, syncNetguard } from './runtime.js';
+import { hasBinary } from '../exec.js';
 
 const PLACEHOLDER = (domain: string) => `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -30,15 +40,46 @@ async function userExists(ctx: Ctx, user: string): Promise<boolean> {
 export async function ensureSiteUser(ctx: Ctx, slug: string): Promise<string> {
   const user = ctx.siteUser(slug);
   if (ctx.config.mode === 'production' && !(await userExists(ctx, user))) {
+    // El grupo puede haber quedado de un sitio anterior con el mismo nombre.
+    const leftover = (await ctx.exec.run('getent', ['group', user], { allowFailure: true })).code === 0;
     await ctx.exec.run(
       'useradd',
-      ['--system', '--user-group', '--home-dir', ctx.siteDir(slug), '--no-create-home', '--shell', '/usr/sbin/nologin', user],
+      ['--system', ...(leftover ? ['--gid', user] : ['--user-group']), '--home-dir', ctx.siteDir(slug), '--no-create-home', '--shell', '/usr/sbin/nologin', user],
       { mutating: true },
     );
     // El servidor web necesita leer los archivos del sitio a través del grupo.
     await ctx.exec.run('usermod', ['-a', '-G', user, ctx.platform.webUser], { mutating: true, allowFailure: true });
   }
   return user;
+}
+
+/**
+ * logs/ pertenece a root: systemd y Nginx escriben ahí como root, y si el usuario del
+ * sitio pudiera crear o sustituir entradas podría redirigir esas escrituras con un
+ * enlace simbólico. Los archivos que la aplicación o PHP escriben por sí mismos se
+ * crean de antemano y son del usuario del sitio.
+ */
+export async function secureSiteLogs(ctx: Ctx, slug: string, ownFiles: string[] = []): Promise<void> {
+  const user = ctx.siteUser(slug);
+  const logs = path.join(ctx.siteDir(slug), 'logs');
+  await ensureDir(logs, 0o2750);
+  // Primero se retira la propiedad al sitio, para que no pueda cambiar nada mientras se revisa.
+  await chown(ctx, logs, `root:${user}`);
+  await fs.chmod(logs, 0o2750);
+  for (const e of await fs.readdir(logs, { withFileTypes: true })) {
+    if (!e.isFile()) await fs.rm(path.join(logs, e.name), { recursive: true, force: true });
+  }
+  for (const name of ownFiles) {
+    const file = path.join(logs, name);
+    if (!(await exists(file))) await atomicWrite(file, '', 0o640);
+    await chown(ctx, file, `${user}:${user}`);
+    await fs.chmod(file, 0o640);
+  }
+}
+
+/** AlmaLinux (SELinux): las carpetas nuevas heredan el contexto del padre; se aplican las reglas del instalador. */
+async function applySelinuxLabels(ctx: Ctx, dir: string): Promise<void> {
+  if (hasBinary('restorecon')) await ctx.exec.run('restorecon', ['-R', dir], { mutating: true, allowFailure: true });
 }
 
 async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<string> {
@@ -49,7 +90,6 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
   for (const [sub, mode] of [
     ['public', 0o2770],
     ['app', 0o2770],
-    ['logs', 0o2750],
     ['tmp', 0o2770],
     ['backups', 0o2750],
   ] as const) {
@@ -61,19 +101,28 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
     }
   }
   await ensureDir(path.join(dir, 'acme/.well-known/acme-challenge'), 0o755);
+  if (spec.webServer === 'apache') await ensureDir(path.join(dir, 'logs'), 0o2750);
+  const runtime = SITE_TYPE_INFO[spec.type].runtime;
+  await secureSiteLogs(ctx, spec.slug, [
+    ...(runtime === 'process' ? ['app.log'] : runtime === 'php' ? ['php-error.log'] : []),
+    ...(spec.webServer === 'apache' ? ['apache-error.log'] : []),
+  ]);
 
   const docRoot = path.join(dir, spec.docRoot);
   if (!docRoot.startsWith(dir + path.sep)) throw new AgentError('BAD_DOCROOT', 'Document root inválido');
-  if (!(await exists(docRoot))) {
-    await ensureDir(docRoot, 0o2770);
-    await chown(ctx, docRoot, `${user}:${user}`);
+  const [top] = spec.docRoot.split('/') as [string];
+  if (['logs', 'acme', 'backups'].includes(top)) throw new AgentError('BAD_DOCROOT', `La carpeta ${top}/ no puede publicarse`);
+  // El primer nivel está en la raíz del sitio (de root): solo root puede crearlo.
+  const topDir = path.join(dir, top);
+  if (!(await exists(topDir))) {
+    await ensureDir(topDir, 0o2770);
+    await fs.chmod(topDir, 0o2770);
+    await chown(ctx, topDir, `${user}:${user}`);
   }
-  const entries = await fs.readdir(docRoot).catch(() => []);
-  if (entries.length === 0 && SITE_TYPE_INFO[spec.type].runtime !== 'process' && spec.type !== 'proxy') {
-    const idx = path.join(docRoot, 'index.html');
-    await atomicWrite(idx, PLACEHOLDER(spec.domain), 0o640);
-    await chown(ctx, idx, `${user}:${user}`);
-  }
+  // A partir de ahí el cliente controla el árbol: se trabaja con su usuario, nunca como root.
+  const wantsIndex = SITE_TYPE_INFO[spec.type].runtime !== 'process' && spec.type !== 'proxy';
+  await asSite(ctx, spec.slug, { op: 'ensureDocRoot', path: spec.docRoot, placeholder: wantsIndex ? PLACEHOLDER(spec.domain) : null });
+  if (ctx.platform.osId === 'almalinux') await applySelinuxLabels(ctx, dir);
   return dir;
 }
 
@@ -130,65 +179,25 @@ async function writeVhostSafely(ctx: Ctx, slug: string, content: string | null):
   }
 }
 
-/** Versión de PHP a usar: la indicada o, si no se indicó, la más reciente instalada. */
-async function resolvePhpVersion(ctx: Ctx, requested: string | null): Promise<string | null> {
-  if (requested || ctx.platform.family === 'rhel') return requested;
-  const installed = await detectPhpVersions(ctx.platform);
-  return installed.at(-1) ?? (ctx.config.mode === 'sandbox' ? '8.3' : null);
-}
-
-async function applyPhpPool(ctx: Ctx, spec: SiteSpec, user: string, dir: string): Promise<string> {
-  const version = await resolvePhpVersion(ctx, spec.phpVersion);
-  if (!version && ctx.platform.family !== 'rhel') {
-    throw new AgentError('PHP_NOT_INSTALLED', 'No hay ninguna versión de PHP-FPM instalada. Instálela desde Software.');
-  }
-  spec = { ...spec, phpVersion: version };
-  const poolDir = ctx.sys(ctx.platform.phpFpm.poolDir(spec.phpVersion));
-  if (ctx.config.mode === 'production' && !(await exists(poolDir))) {
-    throw new AgentError('PHP_NOT_INSTALLED', `PHP-FPM ${spec.phpVersion ?? ''} no está instalado (falta ${poolDir})`);
-  }
-  await ensureDir(poolDir);
-  const socket = ctx.platform.phpFpm.socket(spec.slug);
-  const pool = renderPhpFpmPool({
-    slug: spec.slug,
-    user,
-    listenSocket: socket,
-    listenOwner: ctx.platform.webUser,
-    siteDir: dir,
-    maxChildren: ctx.config.phpMaxChildren,
-  });
-  await atomicWrite(path.join(poolDir, `dogpanel-${spec.slug}.conf`), pool, 0o644);
-  const svc = ctx.platform.phpFpm.service(spec.phpVersion);
-  await ctx.exec.run('systemctl', ['reload-or-restart', `${svc}.service`], { mutating: true, timeoutMs: 60_000 });
-  return socket;
-}
-
-async function removePhpPools(ctx: Ctx, slug: string): Promise<void> {
-  const dirs = ctx.platform.family === 'rhel' ? ['/etc/php-fpm.d'] : (await fs.readdir('/etc/php').catch(() => [])).map((v) => `/etc/php/${v}/fpm/pool.d`);
-  for (const d of dirs) {
-    const f = path.join(ctx.sys(d), `dogpanel-${slug}.conf`);
-    if (await exists(f)) {
-      await fs.rm(f, { force: true });
-      const v = /\/etc\/php\/(\d\.\d)\//.exec(d)?.[1] ?? null;
-      await ctx.exec.run('systemctl', ['reload-or-restart', `${ctx.platform.phpFpm.service(v)}.service`], { mutating: true, allowFailure: true });
-    }
-  }
-}
-
 async function applyAppUnit(ctx: Ctx, spec: SiteSpec, user: string, dir: string) {
   if (!spec.appCommand || !spec.appPort) throw new AgentError('APP_CONFIG', 'Las aplicaciones Node/Python requieren comando y puerto');
   const unit = renderAppUnit({
+    path: await runtimePath(spec.nodeVersion),
     slug: spec.slug,
     domain: spec.domain,
     user,
     workDir: path.join(dir, 'app'),
     command: spec.appCommand,
     port: spec.appPort,
-    memoryMaxMb: ctx.config.appMemoryMb,
+    memoryMaxMb: spec.appMemoryMb ?? ctx.config.appMemoryMb,
+    slice: spec.account?.slice ?? null,
+    readOnly: spec.readOnly ?? false,
   });
   const file = path.join(ctx.sys(PATHS.systemdDir), appUnitName(spec.slug));
   await atomicWrite(file, unit, 0o644);
   await ctx.exec.run('systemctl', ['daemon-reload'], { mutating: true });
+  // Las reglas de red deben estar puestas antes de que la aplicación escuche.
+  await syncNetguard(ctx);
   if (spec.enabled) {
     await ctx.exec.run('systemctl', ['enable', appUnitName(spec.slug)], { mutating: true, allowFailure: true });
     // Puede fallar si aún no se subió el código: no es un error fatal.
@@ -208,26 +217,92 @@ async function removeAppUnit(ctx: Ctx, slug: string) {
   }
 }
 
+/**
+ * Cuota del sistema de archivos (solo si el administrador las activó en la partición).
+ * Sin ellas, el límite de disco lo aplica el panel dejando el sitio en solo lectura.
+ */
+async function applyQuota(ctx: Ctx, user: string, limitMb: number | null): Promise<boolean> {
+  if (!hasBinary('setquota')) return false;
+  const kb = String((limitMb ?? 0) * 1024);
+  const r = await ctx.exec.run('setquota', ['-u', user, kb, kb, '0', '0', '-a'], { mutating: true, allowFailure: true });
+  return r.code === 0 && !r.dryRun;
+}
+
+/** Apache propio del sitio: se ejecuta como su usuario y solo escucha en 127.0.0.1. */
+async function applyApache(ctx: Ctx, spec: SiteSpec, user: string, dir: string, socket: string | null): Promise<void> {
+  if (!spec.apachePort) throw new AgentError('APACHE_CONFIG', 'Falta el puerto interno de Apache');
+  const layout = apacheLayout(ctx);
+  if (ctx.config.mode === 'production' && !(await exists(layout.binary))) {
+    throw new AgentError('APACHE_NOT_INSTALLED', 'Apache no está instalado en el servidor');
+  }
+  const configFile = path.join(PATHS.apacheDir, `${spec.slug}.conf`);
+  await ensureDir(ctx.sys(PATHS.apacheDir), 0o755);
+  await atomicWrite(
+    ctx.sys(configFile),
+    renderApacheConfig({ slug: spec.slug, domain: spec.domain, port: spec.apachePort, root: `${dir}/${spec.docRoot}`, siteDir: dir, modulesDir: layout.modules, phpSocket: socket, mimeTypes: '/etc/mime.types' }),
+    0o644,
+  );
+  const unit = webUnitName(spec.slug);
+  await ensureDir(ctx.sys(PATHS.systemdDir));
+  await atomicWrite(
+    path.join(ctx.sys(PATHS.systemdDir), unit),
+    renderApacheUnit({ slug: spec.slug, user, port: spec.apachePort, siteDir: dir, binary: layout.binary, configFile, account: spec.account ?? null, readOnly: spec.readOnly ?? false }),
+    0o644,
+  );
+  await ctx.exec.run('systemctl', ['daemon-reload'], { mutating: true });
+  await syncNetguard(ctx);
+  await ctx.exec.run('systemctl', ['enable', unit], { mutating: true, allowFailure: true });
+  const r = await ctx.exec.run('systemctl', ['restart', unit], { mutating: true, allowFailure: true, timeoutMs: 60_000 });
+  if (r.code !== 0) throw new AgentError('APACHE_START', `No se pudo arrancar Apache del sitio: ${r.stderr.trim()}`);
+}
+
+function apacheLayout(ctx: Ctx): { binary: string; modules: string } {
+  return ctx.platform.family === 'rhel'
+    ? { binary: '/usr/sbin/httpd', modules: '/usr/lib64/httpd/modules' }
+    : { binary: '/usr/sbin/apache2', modules: '/usr/lib/apache2/modules' };
+}
+
+async function removeApache(ctx: Ctx, slug: string): Promise<void> {
+  const unit = webUnitName(slug);
+  const file = path.join(ctx.sys(PATHS.systemdDir), unit);
+  if (await exists(file)) {
+    await ctx.exec.run('systemctl', ['disable', '--now', unit], { mutating: true, allowFailure: true });
+    await fs.rm(file, { force: true });
+    await ctx.exec.run('systemctl', ['daemon-reload'], { mutating: true, allowFailure: true });
+  }
+  await fs.rm(path.join(ctx.sys(PATHS.apacheDir), `${slug}.conf`), { force: true });
+}
+
 export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
   const spec = p.spec;
   const user = await ensureSiteUser(ctx, spec.slug);
   const dir = await ensureSiteDirs(ctx, spec, user);
   const runtime = SITE_TYPE_INFO[spec.type].runtime;
   const result: Record<string, unknown> = { siteDir: dir, user };
+  await applySlice(ctx, spec.account);
+  result.diskQuota = await applyQuota(ctx, user, spec.diskQuotaMb ?? null);
 
-  let phpSocket: string | null = null;
-  if (runtime === 'php') {
-    phpSocket = await applyPhpPool(ctx, spec, user, dir);
+  let socket: string | null = null;
+  if (runtime === 'php' && spec.enabled) {
+    await applyPhpUnit(ctx, spec, user, dir);
+    socket = phpSocket(spec.slug);
   } else {
-    await removePhpPools(ctx, spec.slug);
+    await removePhpUnit(ctx, spec.slug);
+    if (runtime === 'php') socket = phpSocket(spec.slug);
   }
   if (runtime === 'process') {
     result.app = await applyAppUnit(ctx, spec, user, dir);
   } else {
     await removeAppUnit(ctx, spec.slug);
   }
+  if (spec.webServer === 'apache' && runtime !== 'process' && spec.type !== 'proxy' && spec.enabled) {
+    await applyApache(ctx, spec, user, dir, socket);
+  } else {
+    await removeApache(ctx, spec.slug);
+  }
+  await syncNetguard(ctx);
 
-  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: phpSocket });
+  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: socket });
   if (spec.enabled) {
     await writeVhostSafely(ctx, spec.slug, vhost);
   } else {
@@ -243,11 +318,14 @@ export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
 
 export async function remove(ctx: Ctx, p: { slug: string; deleteFiles: boolean }) {
   await removeAppUnit(ctx, p.slug);
-  await removePhpPools(ctx, p.slug);
+  await removeApache(ctx, p.slug);
+  await removePhpUnit(ctx, p.slug);
+  await syncNetguard(ctx);
   const d = ctx.sys(PATHS.nginxSitesDir);
   await fs.rm(path.join(d, `${p.slug}.conf`), { force: true });
   await fs.rm(path.join(d, `${p.slug}.conf.disabled`), { force: true });
   await nginxReload(ctx);
+  await fs.rm(path.join(ctx.sys(PATHS.customSslDir), p.slug), { recursive: true, force: true });
   let filesDeleted = false;
   if (p.deleteFiles) {
     const dir = ctx.siteDir(p.slug);
@@ -256,6 +334,8 @@ export async function remove(ctx: Ctx, p: { slug: string; deleteFiles: boolean }
     filesDeleted = true;
     if (ctx.config.mode === 'production' && (await userExists(ctx, ctx.siteUser(p.slug)))) {
       await ctx.exec.run('userdel', [ctx.siteUser(p.slug)], { mutating: true, allowFailure: true });
+      // userdel conserva el grupo mientras el usuario web siga siendo miembro.
+      await ctx.exec.run('groupdel', [ctx.siteUser(p.slug)], { mutating: true, allowFailure: true });
     }
   }
   return { removed: true, filesDeleted };
@@ -303,6 +383,40 @@ export async function usage(ctx: Ctx, p: { slug: string }) {
   return { bytes, truncated: false };
 }
 
+/**
+ * Bytes servidos por el sitio en el mes en curso, leídos de su access.log. Se guarda hasta
+ * dónde se leyó, así la rotación de registros no hace perder la cuenta.
+ */
+export async function traffic(ctx: Ctx, p: { slug: string }) {
+  const log = path.join(ctx.siteDir(p.slug), 'logs', 'access.log');
+  const stateFile = path.join(ctx.config.stateDir, 'traffic', `${p.slug}.json`);
+  const month = new Date().toISOString().slice(0, 7);
+  const prev = JSON.parse((await readIfExists(stateFile)) ?? '{}') as { month?: string; bytes?: number; ino?: number; offset?: number };
+  let bytes = prev.month === month ? (prev.bytes ?? 0) : 0;
+  const count = async (file: string, from: number) => {
+    let rest = '';
+    for await (const chunk of createReadStream(file, { start: from, encoding: 'utf8' })) {
+      const lines = (rest + (chunk as string)).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) bytes += Number(/" \d{3} (\d+) "/.exec(line)?.[1] ?? 0);
+    }
+  };
+  const st = await fs.stat(log).catch(() => null);
+  if (st?.isFile()) {
+    let from = prev.ino === st.ino && (prev.offset ?? 0) <= st.size ? (prev.offset ?? 0) : 0;
+    if (prev.ino !== undefined && prev.ino !== st.ino) {
+      // Rotado: se termina de contar el archivo anterior si sigue sin comprimir.
+      const old = await fs.stat(`${log}.1`).catch(() => null);
+      if (old?.ino === prev.ino) await count(`${log}.1`, Math.min(prev.offset ?? 0, old.size));
+      from = 0;
+    }
+    await count(log, from);
+    await ensureDir(path.dirname(stateFile), 0o700);
+    await atomicWrite(stateFile, JSON.stringify({ month, bytes, ino: st.ino, offset: st.size }), 0o600);
+  }
+  return { month, bytes };
+}
+
 export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 'stop' | 'restart' | 'status' }) {
   const unit = appUnitName(p.slug);
   const unitFile = path.join(ctx.sys(PATHS.systemdDir), unit);
@@ -322,23 +436,70 @@ export async function wordpressInstall(ctx: Ctx, p: { slug: string }) {
   const pub = path.join(dir, 'public');
   const entries = (await fs.readdir(pub).catch(() => [])).filter((e) => e !== 'index.html');
   if (entries.length > 0) throw new AgentError('NOT_EMPTY', 'El directorio public/ no está vacío');
-  const tmp = path.join(dir, 'tmp');
-  const tarball = path.join(tmp, 'wordpress-latest.tar.gz');
-  const url = 'https://wordpress.org/latest.tar.gz';
-  const d1 = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '300', '-o', tarball, url], { mutating: true, timeoutMs: 320_000 });
-  if (d1.dryRun) return { dryRun: true };
-  const sum = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '30', `${url}.sha1`], { timeoutMs: 40_000 });
-  const expected = sum.stdout.trim().split(/\s+/)[0] ?? '';
-  const { createHash } = await import('node:crypto');
-  const actual = createHash('sha1').update(await fs.readFile(tarball)).digest('hex');
-  if (!/^[a-f0-9]{40}$/.test(expected) || expected !== actual) {
-    await fs.rm(tarball, { force: true });
-    throw new AgentError('CHECKSUM', 'La suma de verificación de WordPress no coincide; descarga descartada');
+  // La descarga va a una carpeta temporal de root: en tmp/ del sitio el cliente podría
+  // preparar un enlace y hacer que root sobrescribiera cualquier archivo.
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'dp-wp-'));
+  try {
+    const tarball = path.join(work, 'wordpress.tar.gz');
+    const url = 'https://wordpress.org/latest.tar.gz';
+    const d1 = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '300', '-o', tarball, url], { mutating: true, timeoutMs: 320_000 });
+    if (d1.dryRun) return { dryRun: true };
+    const sum = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '30', `${url}.sha1`], { timeoutMs: 40_000 });
+    const expected = sum.stdout.trim().split(/\s+/)[0] ?? '';
+    const actual = createHash('sha1').update(await fs.readFile(tarball)).digest('hex');
+    if (!/^[a-f0-9]{40}$/.test(expected) || expected !== actual) {
+      throw new AgentError('CHECKSUM', 'La suma de verificación de WordPress no coincide; descarga descartada');
+    }
+    await fs.chmod(work, 0o755);
+    await fs.chmod(tarball, 0o644);
+    if (await exists(path.join(pub, 'index.html'))) await asSite(ctx, p.slug, { op: 'remove', path: 'public/index.html' });
+    await ctx.exec.run(
+      'runuser',
+      ['-u', ctx.siteUser(p.slug), '--', 'tar', '-xzf', tarball, '-C', pub, '--strip-components=1', '--no-same-owner'],
+      { mutating: true, timeoutMs: 120_000 },
+    );
+    return { installed: true, sha1: actual };
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
   }
-  await fs.rm(path.join(pub, 'index.html'), { force: true });
-  await ctx.exec.run('tar', ['-xzf', tarball, '-C', pub, '--strip-components=1', '--no-same-owner'], { mutating: true, timeoutMs: 120_000 });
-  await fs.rm(tarball, { force: true });
+}
+
+/**
+ * Instala las dependencias de la aplicación (npm o pip) con el usuario del sitio, en una
+ * unidad transitoria con los mismos límites y aislamiento que la propia aplicación.
+ */
+export async function appInstall(
+  ctx: Ctx,
+  p: { slug: string; runtime: 'node' | 'python'; memoryMb: number | null; nodeVersion: string | null; account: AccountLimits | null },
+) {
+  const dir = ctx.siteDir(p.slug);
+  const app = path.join(dir, 'app');
+  const manifest = p.runtime === 'node' ? 'package.json' : 'requirements.txt';
+  if (!(await exists(path.join(app, manifest)))) throw new AgentError('NO_MANIFEST', `No existe app/${manifest}`);
   const user = ctx.siteUser(p.slug);
-  await chown(ctx, pub, `${user}:${user}`, true);
-  return { installed: true, sha1: actual };
+  const command =
+    p.runtime === 'node'
+      ? 'npm install --no-audit --no-fund'
+      : '{ [ -x venv/bin/pip ] || python3 -m venv venv; } && venv/bin/pip install -r requirements.txt';
+  await applySlice(ctx, p.account);
+  // systemd-run rechaza las propiedades que su versión no conoce (AlmaLinux 8: 239). En esos
+  // equipos cubren /proc con hidepid=2 y los puertos las reglas nftables.
+  const systemd = Number(/systemd (\d+)/.exec((await ctx.exec.run('systemctl', ['--version'], { allowFailure: true })).stdout)?.[1] ?? Infinity);
+  const props = [
+    ...(p.account ? [`Slice=${p.account.slice}`] : []),
+    ...(systemd >= 247 ? ['ProtectProc=invisible'] : []),
+    ...(systemd >= 249 ? ['SocketBindDeny=tcp:10000-29999'] : []),
+    `User=${user}`, `Group=${user}`, `WorkingDirectory=${app}`,
+    'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', 'NoNewPrivileges=true',
+    `ReadWritePaths=${dir}`, `MemoryMax=${p.memoryMb ?? ctx.config.appMemoryMb}M`, 'TasksMax=256', 'RuntimeMaxSec=900',
+  ];
+  const r = await runTransient(
+    ctx,
+    [...props.flatMap((x) => ['-p', x]), `--setenv=HOME=${dir}/tmp`, `--setenv=PATH=${await runtimePath(p.nodeVersion)}`],
+    ['/bin/sh', '-c', command],
+    960_000,
+  );
+  const output = (r.stdout + r.stderr).trim().split('\n').slice(-40);
+  if (r.code !== 0) throw new AgentError('INSTALL_FAILED', `La instalación de dependencias falló:\n${output.slice(-12).join('\n')}`);
+  return { installed: true, dryRun: r.dryRun, output };
 }

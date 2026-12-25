@@ -1,0 +1,220 @@
+INFORME - DOGPANEL: FINALIZACIÓN PARA HOSTING REAL
+Fecha: 2026-12-25
+
+0. RESPUESTA CORTA
+------------------
+- Un administrador puede crear un cliente con su plan, y el cliente puede crear sitios, subir
+  archivos, usar PHP, Node.js o Python, crear bases de datos, poner HTTPS, usar correo, DNS,
+  copias y cron, aislado de los demás. Probado en máquinas virtuales.
+- NO se ha probado en un servidor público: Let's Encrypt, entrega de correo y DNS en internet.
+  Tampoco en hardware Raspberry Pi.
+- NO es equivalente a cPanel (sección 11).
+- No se publicó nada en GitHub. La rama main sigue con la versión antigua: súbala antes de
+  instalar desde allí.
+
+
+1. FUNCIONALIDADES TERMINADAS
+-----------------------------
+[PROBADO] = en máquina virtual.  [AUTOMÁTICO] = solo pruebas del proyecto.
+[SIN PROBAR] = implementado, sin ejecutar en condiciones reales.
+
+Administración central
+  Clientes: crear, suspender, reactivar, eliminar, cambiar de plan ............ [PROBADO]
+  Planes: cantidades, disco, CPU, RAM, tráfico, funciones, versiones PHP,
+          apps, buzones ...................................................... [PROBADO] parte
+          (cantidades, CPU/RAM, disco, tráfico, plan sin Apache; las demás
+          combinaciones de funciones desactivadas: [AUTOMÁTICO])
+  Instalar componentes, Node.js y PHP adicionales desde el panel .............. [PROBADO]
+
+Portal del cliente
+  Sitios (PHP, Node.js, Python) con Nginx o Apache por sitio .................. [PROBADO]
+  WordPress, Laravel, React: existían antes; no repetidos en esta tanda ....... [SIN PROBAR]
+  Versión y ajustes de PHP por sitio .......................................... [PROBADO]
+  Versión de Node.js por aplicación ........................................... [PROBADO]
+  Archivos y SFTP (incluido sobrescribir lo creado por el panel) .............. [PROBADO]
+  Bases PostgreSQL y MariaDB, usuarios, importar, exportar .................... [PROBADO]
+  phpMyAdmin y Adminer ........................................................ [PROBADO]
+          que cargan su formulario de acceso; no se navegó por dentro
+  Certificado propio y clave protegida ........................................ [PROBADO]
+  Let's Encrypt y su renovación ............................................... [SIN PROBAR]
+  Copias y restauración, cron, registros ...................................... [PROBADO]
+  Dominios, subdominios, registros DNS (BIND autoritativo) .................... [PROBADO] local
+  Correo: buzones, IMAP, envío autenticado, DKIM, separación .................. [PROBADO] local
+  Cuota de correo y filtrado antispam ......................................... [SIN PROBAR]
+  Botones nuevos de la web .................................................... [AUTOMÁTICO]
+          (6 pruebas de navegador; las pruebas en VM usaron la API)
+
+
+2. VULNERABILIDADES Y ERRORES CORREGIDOS
+----------------------------------------
+Se conservan las correcciones anteriores (.env de otro cliente, operaciones de archivos como
+root, WordPress, restauraciones, GRANT de MariaDB, cron legible, dominios ajenos, límites con
+peticiones simultáneas, SFTP).
+
+Nuevas:
+ - Otro cliente podía conectarse al puerto de una aplicación, ocuparlo o suplantarla. Ahora
+   nftables solo admite a Nginx y al dueño, y descarta las respuestas de un suplantador.
+ - Los argumentos de procesos ajenos (cron, PHP) eran visibles. Ahora cada unidad oculta los
+   procesos ajenos (hidepid=2 en AlmaLinux 8).
+ - PHP, cron y Apache no tenían límites: ahora van en el grupo de CPU/RAM de su cuenta.
+ - Un volcado SQL con "\!" o "\copy ... FROM PROGRAM" podía ejecutar órdenes dentro del
+   entorno de importación. Se bloquearon los intérpretes; además usa un usuario limitado a su
+   base, desechable y sin red exterior.
+ - En AlmaLinux, MariaDB quedaba escuchando en todas las interfaces (puerto 3306). Ahora solo
+   en 127.0.0.1. En un servidor que ya lo tuviera instalado, ejecute una vez:
+   sudo dogpanel component add mariadb
+
+Errores de funcionamiento hallados en las VM y corregidos: correo sin IMAP (formato de
+Dovecot 2.3 y 2.4), sin firma DKIM (permisos del socket y SELinux), Postfix sin arrancar en
+AlmaLinux 10, Apache/PHP/restauraciones bloqueados por SELinux, unidades que systemd 239 no
+aceptaba en AlmaLinux 8, SFTP en AlmaLinux 8, PHP adicional con error 502 en AlmaLinux,
+instalación de componentes esperando 5 minutos por packagekitd, contador de pasos [27/26].
+
+
+3. SERVICIOS IMPLEMENTADOS
+--------------------------
+Base: API, agente, Nginx, PHP-FPM (uno por sitio), PostgreSQL, SFTP, nftables.
+Opcionales, solo si se piden: apache, mariadb, dbadmin (puerto 8444), dns (BIND), mail
+(Postfix, Dovecot, Rspamd).
+
+
+4. LÍMITES: CÓMO SE APLICAN
+---------------------------
+CPU, RAM, procesos ... grupos de systemd por cuenta (probado: la app que agota la memoria se
+                       termina, la del otro cliente sigue).
+Cantidades ........... la API, con candado por cuenta.
+Disco ................ al superarlo, sitios en solo lectura, SFTP cerrado y panel sin escritura
+                       (probado). Se revisa cada 5 minutos: entre revisiones puede excederse.
+                       Cuota estricta solo si el sistema de archivos tiene "quota" activada
+                       (esa variante no se probó).
+Tráfico mensual ...... al superarlo, error 509 (probado). Solo cuenta lo servido por Nginx.
+SFTP, gestor de archivos y correo no cuentan para la CPU/RAM de la cuenta.
+
+
+5. PRUEBAS REALIZADAS Y RESULTADOS
+----------------------------------
+Automáticas: tipos, lint y compilación sin errores; 218/218 pruebas; 6/6 de navegador;
+134/134 del instalador; sintaxis de los 16 scripts y ShellCheck correctos.
+(El último retoque del instalador, el contador de pasos, solo pasó estas pruebas de scripts.)
+
+Máquinas virtuales x86_64, dos clientes con varios sitios:
+  AlmaLinux 9.9   instalación limpia con todo; batería 125/125; cuotas 8/9; versiones 12/12
+  Debian 13 (2 GB) instalación limpia con todo; batería 125/125; cuotas 8/9; versiones 12/12;
+                  tras reiniciar 43/44
+  AlmaLinux 8.10  batería 125/125; tras reiniciar 45/45
+  AlmaLinux 10.3  batería 125/125; tras reiniciar 45/45
+  Ubuntu 24.04    actualización desde la versión anterior 11/11; batería 125/125;
+                  tras reiniciar 44/44
+
+Sobre los fallos que aparecen:
+  - Cuotas 8/9: la prueba esperaba la web por HTTP, pero el sitio redirige a HTTPS (301). Por
+    HTTPS respondía 200. Era un error de la prueba.
+  - Debian 43/44: la prueba de versiones había reemplazado la aplicación de ejemplo por otra
+    que solo muestra "v24"; la comprobación buscaba el texto anterior.
+  - AlmaLinux 8 y 10 y Ubuntu se probaron antes de los últimos cambios (MariaDB solo local,
+    etiqueta SELinux de PHP adicional, contador de pasos); no se repitieron con ellos.
+  - En AlmaLinux 9 no se repitió el reinicio en la instalación limpia final (con código
+    anterior pasó 45/45).
+
+La batería cubre: sitios, puertos de apps, lectura cruzada de archivos y .env, enlaces
+simbólicos en Nginx y Apache, API con identificadores ajenos, DNS, PHP, límites, bases,
+importaciones hostiles, certificados, correo, SFTP, cron, copias, suspensión, planes, borrado
+y recreación.
+
+
+6. COMPATIBILIDAD POR DISTRIBUCIÓN
+----------------------------------
+Debian 13, Ubuntu 24.04, AlmaLinux 8.10 / 9.9 / 10.3 ... probadas (SELinux estricto en Alma)
+Raspberry Pi OS, ARM ................................... NO probadas en hardware
+Debian 11/12, Ubuntu 22.04 y 26.04, Fedora ............. NO probadas
+El bloque de instalación APT del README está idéntico.
+
+
+7. CONSUMO Y HARDWARE LIMITADO
+------------------------------
+Debian 13 con 2 GB, TODOS los componentes y sitios de dos clientes, tras reiniciar:
+773 MB usados, 1,2 GB disponibles, sin intercambio configurado.
+  MariaDB 152 MB, Rspamd 130, BIND 66, agente 57, una app Node 56, PostgreSQL 44, API 42,
+  un PHP 25, phpMyAdmin/Adminer 21, Dovecot 13, Nginx 7.
+AlmaLinux 9 con 4 GB recién instalado con todo: 786 MB usados.
+Disco: unos 2,7 GB usados en total con sistema y todo (el panel, 488 MB).
+Son cifras en reposo, sin tráfico: no hubo prueba de carga.
+
+Raspberry Pi de 2 GB: recomendable base y pocos sitios PHP o estáticos; no active a la vez
+correo, MariaDB y varias aplicaciones; añada swap y ponga memoria en los planes.
+NAS de 16 GB: admite todo; asigne igualmente CPU y RAM por plan.
+El instalador detecta memoria, ajusta su perfil (LITE/STANDARD) y se niega a añadir un
+componente sin RAM suficiente (--force para asumirlo). No calcula el consumo de la suma de
+todos los componentes juntos.
+
+
+8. ARCHIVOS MODIFICADOS EN ESTE TRABAJO
+---------------------------------------
+Nuevos:
+  apps/agent/src/handlers/{runtime,versions,dbtransfer,dnsmail}.ts
+  apps/api/src/lib/hosting.ts, apps/api/src/routes/mail.ts
+  apps/web/src/pages/Mail.tsx
+  packages/shared/src/{runtime,dnsmail}.ts
+  database/migrations/005_hosting.sql
+  installer/component.sh, installer/lib/components.sh
+  installer/templates/{adminer-index.php, dbadmin-fpm.conf, dbadmin.service,
+      nginx-dbadmin.conf, dovecot-2.3.conf, dovecot-2.4.conf, dogpanel-netguard.service,
+      dogpanel-mail.cil, dogpanel-nnp.cil}
+  tests/integration/hosting.test.ts, docs/HOSTING.md
+Modificados:
+  apps/agent/src: context, exec, platform, registry,
+      handlers/{backups,cron-logs,databases,security-software,sites,ssl-sftp}.ts
+  apps/api/src: main, scheduler, lib/accounts,
+      routes/{accounts,data,helpers,index,ops,sites,system}.ts
+  apps/web/src: App, components/{Icon,Layout}, pages/{ClientHome,Databases,Domains,Plans,
+      Server,Sites}.tsx
+  packages/shared/src: agent-protocol, api-types, index, rbac, sites
+  installer: install.sh, update.sh, uninstall.sh, lib/{configure,packages}.sh,
+      scripts/check-scripts.sh, templates/dogpanel-cli.sh
+  tests: e2e/panel.spec, installer/lib.test, integration/{accounts,agent,tenants}, unit/{nginx,rbac}
+  README.md, docs/{ACCOUNTS,AGENT,API,COMPATIBILITY,INSTALLATION,SECURITY,UPDATE}.md
+
+Copia de seguridad del proyecto antes de los cambios (fuera del proyecto, puede borrarla):
+  /home/dogdark/.cache/dogpanel-backup-20261225.tar.gz
+Las máquinas virtuales de prueba se eliminaron. La VM "almalinux" no se tocó.
+
+
+9. INSTALAR Y USAR
+------------------
+Instalar (copie esta carpeta al servidor; desde GitHub solo después de subirla):
+  sudo bash installer/install.sh
+  sudo bash installer/install.sh --components apache,mariadb,dbadmin,dns,mail
+Actualizar un servidor ya instalado (haga antes una copia):
+  sudo bash installer/update.sh
+Añadir después:  sudo dogpanel component add <nombre>
+
+Uso: entre en https://IP:8443 como administrador -> Planes -> Cuentas -> el cliente entra en
+la misma dirección con su usuario. Detalle en docs/HOSTING.md.
+
+
+10. LO QUE REQUIERE ALGO EXTERNO
+--------------------------------
+Let's Encrypt .. dominio apuntando a una IP pública, puerto 80 accesible.
+DNS ............ registrar los servidores de nombres en el registrador e IP fija. No hay
+                 DNS secundario.
+Correo ......... puerto 25 saliente abierto, registro inverso (PTR), MX/SPF/DKIM/DMARC
+                 publicados y un certificado válido para el servidor de correo.
+Raspberry Pi ... probar en el equipo real.
+
+
+11. PROBLEMAS SIN RESOLVER Y RIESGOS
+------------------------------------
+No resueltos en este trabajo:
+  - Sin webmail.
+  - Sin revendedores, estadísticas detalladas de visitas, instalador de más aplicaciones ni
+    las muchas utilidades restantes de cPanel.
+  - Python: solo la versión del sistema.
+  - El certificado de correo y de phpMyAdmin es el del panel.
+  - El disco sin "quota" puede excederse hasta la siguiente revisión.
+  - En AlmaLinux 8 y 9, SELinux no separa un sitio de otro (lo hacen los permisos Unix).
+  - Registro público sin verificación de correo y pago solo simulado.
+  - Desinstalación no probada en máquina virtual.
+  - No hubo auditoría de seguridad externa ni prueba de penetración.
+Antes de venderlo a desconocidos: probarlo en un servidor público real (certificados y
+correo), activar "quota", desactivar o proteger el registro público y encargar una revisión
+de seguridad externa.

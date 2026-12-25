@@ -10,18 +10,30 @@ NODE_LTS_LINE="22"
 pkg_installed() {
   case "$PKG_MANAGER" in
     apt) dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' ;;
-    dnf) rpm -q "$1" >/dev/null 2>&1 ;;
+    # --whatprovides: en AlmaLinux 9 "curl" lo aporta curl-minimal y pedir "curl" provoca un conflicto.
+    dnf) rpm -q "$1" >/dev/null 2>&1 || rpm -q --whatprovides "$1" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
 
 # En un sistema recién instalado (Ubuntu Server, Raspberry Pi OS) unattended-upgrades o apt-daily mantienen
 # bloqueado apt durante los primeros minutos: se espera a que terminen en lugar de fallar.
+apt_busy() {
+  local pid
+  # packagekitd no cuenta: queda en espera varios minutos tras cada instalación sin retener nada
+  # (y apt-get ya espera el candado con DPkg::Lock::Timeout).
+  for pid in $(pgrep -x 'apt|apt-get|dpkg|unattended-upgr|apt.systemd.dai' 2>/dev/null); do
+    # Ubuntu deja siempre en marcha "unattended-upgrade-shutdown --wait-for-signal": no es una instalación.
+    grep -qa -- '--wait-for-signal' "${DP_PROC:-/proc}/${pid}/cmdline" 2>/dev/null || return 0
+  done
+  return 1
+}
+
 wait_apt_idle() {
   local i
   [[ "$PKG_MANAGER" == apt ]] || return 0
   for i in $(seq 1 90); do
-    pgrep -x 'apt|apt-get|dpkg|unattended-upgr|apt.systemd.dai|packagekitd' >/dev/null 2>&1 || return 0
+    apt_busy || return 0
     (( i != 1 )) || info "Esperando a que termine otra instalación de paquetes del sistema (apt/dpkg)…"
     sleep 5
   done
@@ -57,8 +69,17 @@ pkg_install() {
 # Nombre de paquetes por familia.
 pkgs_base() {
   case "$OS_FAMILY" in
-    debian) echo "ca-certificates curl openssl tar xz-utils iproute2 cron logrotate procps" ;;
-    rhel) echo "ca-certificates curl openssl tar xz iproute cronie logrotate procps-ng policycoreutils-python-utils" ;;
+    debian) echo "ca-certificates curl openssl tar xz-utils iproute2 cron logrotate procps nftables" ;;
+    rhel) echo "ca-certificates curl openssl tar xz iproute cronie logrotate procps-ng policycoreutils-python-utils nftables" ;;
+  esac
+  # Herramientas que una instalación mínima de AlmaLinux puede no traer.
+  if is_alma; then echo "hostname diffutils findutils util-linux"; fi
+}
+# Lo que necesitan los clientes: extraer archivos y crear entornos virtuales de Python.
+pkgs_hosting() {
+  case "$OS_FAMILY" in
+    debian) echo "unzip python3 python3-venv" ;;
+    rhel) echo "unzip python3" ;;
   esac
 }
 pkgs_nginx() { echo "nginx"; }
@@ -69,13 +90,14 @@ pkgs_postgres() {
   esac
 }
 pkgs_certbot() { echo "certbot"; }
-pkgs_fail2ban() { echo "fail2ban"; }
+pkgs_fail2ban() { if is_alma; then alma_pkgs_fail2ban; else echo "fail2ban"; fi; }
 
 # Lista de dependencias que realmente faltan (para el resumen previo).
 plan_packages() {
   PLAN_PACKAGES=()
   local list p
-  list="$(pkgs_base) $(pkgs_nginx) $(pkgs_postgres)"
+  list="$(pkgs_base) $(pkgs_hosting) $(pkgs_nginx) $(pkgs_postgres)"
+  if is_alma && [[ "${OPT_CERTBOT:-0}" == 1 || "${OPT_FAIL2BAN:-0}" == 1 ]]; then list+=" epel-release"; fi
   [[ "${OPT_CERTBOT:-0}" == 1 ]] && list+=" $(pkgs_certbot)"
   [[ "${OPT_FAIL2BAN:-0}" == 1 ]] && list+=" $(pkgs_fail2ban)"
   for p in $list; do pkg_installed "$p" || PLAN_PACKAGES+=("$p"); done

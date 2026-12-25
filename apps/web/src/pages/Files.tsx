@@ -48,6 +48,8 @@ export function FilesPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
   const [chmodding, setChmodding] = useState<FileEntry | null>(null);
+  const [transfer, setTransfer] = useState<FileEntry | null>(null);
+  const [dest, setDest] = useState('');
   const [deleting, setDeleting] = useState<FileEntry | null>(null);
   const [newName, setNewName] = useState('');
   const [mode, setMode] = useState('');
@@ -201,6 +203,17 @@ export function FilesPage() {
                           )}
                           {write && (
                             <>
+                              <Button size="sm" variant="ghost" icon="copy" title="Copiar o mover" aria-label="Copiar o mover" onClick={() => (setDest(p), setTransfer(f))} />
+                              {/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(f.name) && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  icon="archive"
+                                  title="Extraer aquí (no sobrescribe)"
+                                  aria-label="Extraer"
+                                  onClick={() => void run('extract', () => api.post('/files/extract', { siteId, path: p }), 'Archivo extraído').then(() => list.reload())}
+                                />
+                              )}
                               <Button size="sm" variant="ghost" icon="edit" title="Renombrar" aria-label="Renombrar" onClick={() => (setNewName(f.name), setRenaming(f))} />
                               <Button size="sm" variant="ghost" icon="lock" title="Permisos" aria-label="Permisos" onClick={() => (setMode(f.mode.slice(-3)), setChmodding(f))} />
                               <Button size="sm" variant="ghost" icon="trash" title="Eliminar" aria-label="Eliminar" onClick={() => setDeleting(f)} />
@@ -239,6 +252,32 @@ export function FilesPage() {
               <Button type="submit" variant="primary" loading={busy === 'name'}>
                 Aceptar
               </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {transfer && (
+        <Modal title={`Copiar o mover ${transfer.name}`} onClose={() => setTransfer(null)}>
+          <form onSubmit={(e) => e.preventDefault()}>
+            <Field label="Destino (ruta completa dentro del sitio)">{(id) => <Input id={id} value={dest} onChange={(e) => setDest(e.target.value)} required autoFocus className="mono" />}</Field>
+            <div className="form-actions">
+              {(['copy', 'move'] as const).map((action) => (
+                <Button
+                  key={action}
+                  variant={action === 'copy' ? 'primary' : 'default'}
+                  loading={busy === action}
+                  onClick={() =>
+                    void run(action, () => api.post(`/files/${action}`, { siteId, path: join(path, transfer.name), dest }), action === 'copy' ? 'Copiado' : 'Movido').then((ok) => {
+                      if (ok) {
+                        setTransfer(null);
+                        void list.reload();
+                      }
+                    })
+                  }
+                >
+                  {action === 'copy' ? 'Copiar' : 'Mover'}
+                </Button>
+              ))}
             </div>
           </form>
         </Modal>

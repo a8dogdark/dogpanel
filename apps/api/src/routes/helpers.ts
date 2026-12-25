@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptions } from 'fastify';
-import { siteSpecSchema, siteSystemUser, type Permission, type SiteDTO, type SiteSpec, type SiteType } from '@dogpanel/shared';
+import { siteSpecSchema, siteSystemUser, type Permission, type SiteDTO, type SiteSpec, type SiteType, type PhpSettings } from '@dogpanel/shared';
 import type { Db } from '../db.js';
 import { notFound } from '../lib/errors.js';
 import { iso } from '../lib/services.js';
@@ -10,6 +10,8 @@ type Access = Permission | 'public' | 'authenticated';
 /**
  * Definición de rutas que OBLIGA a declarar el nivel de acceso de cada una.
  */
+import { accountLimits } from '../lib/hosting.js';
+
 export function router(app: FastifyInstance) {
   const add =
     (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE') =>
@@ -32,6 +34,13 @@ export function router(app: FastifyInstance) {
 export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.proxy_target,
   s.enabled, s.force_https, s.ssl_enabled, s.ssl_cert_path, s.ssl_key_path, s.ssl_expires_at, s.status, s.last_error,
   s.created_at, s.updated_at, s.account_id, s.suspended,
+  (SELECT p.app_memory_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS app_memory_mb,
+  (SELECT p.cpu_percent FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS cpu_percent,
+  (SELECT p.ram_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS ram_mb,
+  (SELECT p.disk_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS disk_mb,
+  COALESCE((SELECT a.over_quota FROM accounts a WHERE a.id = s.account_id), false) AS over_quota,
+  COALESCE((SELECT a.over_traffic FROM accounts a WHERE a.id = s.account_id), false) AS over_traffic,
+  s.php_settings, s.node_version, s.web_server, s.apache_port, s.ssl_custom,
   COALESCE((SELECT array_agg(d.name ORDER BY d.name) FROM domains d WHERE d.site_id = s.id), '{}') AS aliases`;
 
 export interface SiteRow {
@@ -56,6 +65,17 @@ export interface SiteRow {
   updated_at: Date;
   account_id: string | null;
   suspended: boolean;
+  app_memory_mb: number | null;
+  cpu_percent: number | null;
+  ram_mb: number | null;
+  disk_mb: number | null;
+  over_quota: boolean;
+  over_traffic: boolean;
+  php_settings: PhpSettings;
+  node_version: string | null;
+  web_server: 'nginx' | 'apache';
+  apache_port: number | null;
+  ssl_custom: boolean;
   aliases: string[];
 }
 
@@ -79,6 +99,12 @@ export function siteDTO(r: SiteRow, sitesRoot = '/var/www/dogpanel'): SiteDTO {
     systemUser: siteSystemUser(r.slug),
     rootPath: `${sitesRoot}/${r.slug}`,
     aliases: r.aliases ?? [],
+    phpSettings: r.php_settings ?? {},
+    nodeVersion: r.node_version,
+    webServer: r.web_server,
+    sslCustom: r.ssl_custom,
+    overQuota: r.over_quota,
+    overTraffic: r.over_traffic,
     createdAt: iso(r.created_at)!,
     updatedAt: iso(r.updated_at)!,
   };
@@ -121,6 +147,16 @@ export function buildSpec(s: SiteRow): SiteSpec {
     docRoot: s.doc_root,
     phpVersion: s.php_version,
     appPort: s.app_port,
+    appMemoryMb: s.app_memory_mb,
+    account: s.account_id ? accountLimits(s.account_id, s.cpu_percent, s.ram_mb) : null,
+    readOnly: s.over_quota,
+    overTraffic: s.over_traffic,
+    diskQuotaMb: s.disk_mb,
+    phpSettings: s.php_settings ?? {},
+    nodeVersion: s.node_version,
+    webServer: s.web_server,
+    apachePort: s.apache_port,
+    clientMaxBodyMb: Math.max(64, s.php_settings?.uploadMaxMb ?? 0),
     appCommand: s.app_command,
     proxyTarget: s.proxy_target,
     enabled: s.enabled,

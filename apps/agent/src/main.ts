@@ -4,8 +4,12 @@ import { loadConfig } from './config.js';
 import { Executor } from './exec.js';
 import { detectPlatform } from './platform.js';
 import { createAgentServer, listenOnSocket } from './server.js';
+import { HELPER_FLAG, runSiteFsHelper } from './sitefs-run.js';
 
 async function main() {
+  // Proceso auxiliar sin privilegios para las operaciones de archivos de un sitio.
+  if (process.argv[2] === HELPER_FLAG) return runSiteFsHelper(process.argv[3]!);
+
   const config = loadConfig();
   if (config.mode === 'production' && typeof process.getuid === 'function' && process.getuid() !== 0) {
     console.error('El agente en modo producción debe ejecutarse como root (lo gestiona systemd).');

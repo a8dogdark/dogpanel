@@ -252,6 +252,9 @@ installer_prepare
 . "${SCRIPT_DIR}/lib/detect.sh"
 . "${SCRIPT_DIR}/lib/packages.sh"
 . "${SCRIPT_DIR}/lib/configure.sh"
+# Particularidades de AlmaLinux. Condicional: un paquete de versión anterior descargado no lo incluye.
+declare -F is_alma >/dev/null || is_alma() { return 1; }
+if [[ -f "${SCRIPT_DIR}/lib/almalinux.sh" ]]; then . "${SCRIPT_DIR}/lib/almalinux.sh"; fi
 
 # =============================================================================
 # OPCIONES
@@ -267,6 +270,7 @@ OPT_ADMIN_USER=""
 OPT_ADMIN_EMAIL=""
 OPT_ADMIN_PW_FILE=""
 OPT_CERTBOT=""
+OPT_COMPONENTS=""
 OPT_FAIL2BAN=""
 OPT_ALLOW_UNSUPPORTED=0
 OPT_BUILD=0
@@ -274,6 +278,8 @@ OPT_INTERACTIVE=0
 DP_AUTO=0
 NEED_BUILD=0
 OPT_NO_FIREWALL=0
+OPT_PUBLIC_SITE=""
+PUBLIC_ACTIVE=0
 OPT_PUBLIC_IP_LOOKUP=""
 REGEN_CERT=0
 MAX_UPLOAD_MB=50
@@ -296,9 +302,12 @@ Uso: sudo $0 [opciones]
   --access-ip IP               IP de acceso al panel.
   --allow lan|ssh|any|CIDR[,CIDR...]
   --no-firewall                No modificar el firewall.
+  --public-site                Publicar la web pública en 80/443 (por defecto).
+  --no-public-site             No publicarla.
   --admin-user NOMBRE          Usuario administrador.
   --admin-email EMAIL
   --admin-password-file RUTA   Archivo con la contraseña.
+  --components LISTA           Opcionales, separados por comas: apache,mariadb,dbadmin,dns,mail
   --with-certbot
   --without-certbot
   --with-fail2ban
@@ -366,6 +375,22 @@ while (( $# )); do
 
     --no-firewall)
       OPT_NO_FIREWALL=1
+      ;;
+
+    --public-site)
+      OPT_PUBLIC_SITE=1
+      ;;
+
+    --no-public-site)
+      OPT_PUBLIC_SITE=0
+      ;;
+
+    --components)
+      require_argument "$1" "${2-}"
+      OPT_COMPONENTS="$2"
+      [[ "$OPT_COMPONENTS" =~ ^(apache|mariadb|dbadmin|dns|mail)(,(apache|mariadb|dbadmin|dns|mail))*$ ]] ||
+        die "Componentes válidos: apache, mariadb, dbadmin, dns, mail"
+      shift
       ;;
 
     --admin-user)
@@ -509,7 +534,7 @@ EOF
 trap on_error ERR
 
 STEP_N=0
-STEP_TOTAL=26
+STEP_TOTAL=27
 
 step() {
   STEP_N=$((STEP_N + 1))
@@ -825,6 +850,18 @@ choose_optional() {
     fi
   fi
 
+  if [[ -z "$OPT_PUBLIC_SITE" ]]; then
+    OPT_PUBLIC_SITE="$(conf_get DP_PUBLIC_SITE 2>/dev/null || true)"
+  fi
+  if [[ -z "$OPT_PUBLIC_SITE" ]]; then
+    if confirm "¿Publicar la web pública en los puertos 80/443 (visible para cualquiera)?" s; then
+      OPT_PUBLIC_SITE=1
+    else
+      OPT_PUBLIC_SITE=0
+    fi
+  fi
+  PUBLIC_SITE="$OPT_PUBLIC_SITE"
+
   if [[ -z "$OPT_FAIL2BAN" ]]; then
     if confirm "¿Instalar Fail2ban?" "$def_f2b"; then
       OPT_FAIL2BAN=1
@@ -924,6 +961,9 @@ print_plan() {
 
   printf '  %-26s %s\n' "Orígenes permitidos:" "$ALLOWED_SOURCES"
 
+  printf '  %-26s %s\n' "Web pública (80/443):" \
+    "$( [[ "$PUBLIC_SITE" == 1 ]] && echo "sí, abierta a cualquiera" || echo no )"
+
   printf '  %-26s %s\n' "Puertos:" \
     "${PANEL_PORT}/tcp · 127.0.0.1:${API_PORT} · 80/443"
 
@@ -973,7 +1013,8 @@ create_build_swap() {
 
   rm -f -- "$f"
 
-  if { fallocate -l 2G "$f" 2>/dev/null || dd if=/dev/zero of="$f" bs=1M count=2048 status=none 2>/dev/null; } &&
+  # En AlmaLinux (XFS) un archivo creado con fallocate puede no servir como swap: se usa dd.
+  if { { ! is_alma && fallocate -l 2G "$f" 2>/dev/null; } || dd if=/dev/zero of="$f" bs=1M count=2048 status=none 2>/dev/null; } &&
     chmod 0600 "$f" && mkswap "$f" >/dev/null 2>&1 && swapon "$f" >/dev/null 2>&1; then
     DP_BUILD_SWAP="$f"
     info "Poca memoria (${HW_RAM_MB} MB): se usa 2 GB de swap temporal solo para compilar."
@@ -1062,6 +1103,7 @@ print_result() {
     IP pública:          ${NET_PUBLIC_IPS[*]:-${NET_DETECTED_PUBLIC:-no detectada}}
     Puerto HTTPS:        ${PANEL_PORT}
     Orígenes permitidos: ${ALLOWED_SOURCES}
+    Web pública:         $( [[ "${PUBLIC_ACTIVE:-0}" == 1 ]] && echo "http://${ACCESS_IP_URL}" || echo "no publicada" )
     Administrador:       ${ADMIN_USER:-(existente)}
 
   Certificado
@@ -1299,14 +1341,18 @@ main() {
 
   step "Instalar dependencias"
 
+  if is_alma; then alma_prepare_repos; fi
+
   local pkgs
 
-  pkgs="$(pkgs_base) $(pkgs_nginx) $(pkgs_postgres)"
+  pkgs="$(pkgs_base) $(pkgs_hosting) $(pkgs_nginx) $(pkgs_postgres)"
 
   [[ "$OPT_CERTBOT" == 1 ]] && pkgs+=" $(pkgs_certbot)"
   [[ "$OPT_FAIL2BAN" == 1 ]] && pkgs+=" $(pkgs_fail2ban)"
 
   pkg_install $pkgs
+
+  if is_alma; then alma_enable_services; fi
 
   plan_node
 
@@ -1377,18 +1423,29 @@ main() {
 
   write_units
 
+  step "Aislar a los clientes entre sí"
+
+  configure_isolation
+
   step "Generar certificado TLS"
 
   ensure_tls_cert
 
   step "Configurar Nginx"
 
+  # AlmaLinux: con SELinux, el puerto y los certificados deben etiquetarse antes de arrancar Nginx.
+  if is_alma; then configure_selinux; fi
+
   configure_nginx
+
+  configure_public_site
 
   step "Configurar firewall"
 
   configure_firewall
+  open_web_ports
   configure_selinux
+  if is_alma && [[ "$PUBLIC_ACTIVE" != 1 ]]; then alma_firewall_hint; fi
 
   step "Configurar permisos"
 
@@ -1396,6 +1453,8 @@ main() {
 
   chmod 0640 "$DP_ENV" "${DP_ETC}/agent.key"
   chmod 0600 "${DP_ETC}/tls/panel.key"
+
+  repair_sites
 
   ok "Permisos aplicados."
 
@@ -1446,6 +1505,8 @@ main() {
   conf_set DP_API_PORT "$API_PORT"
   conf_set DP_ACCESS_IP "$ACCESS_IP"
   conf_set DP_ALLOWED "$ALLOWED_SOURCES"
+  conf_set DP_PUBLIC_SITE "$PUBLIC_SITE"
+  conf_set DP_PUBLIC_DEFAULT_DISABLED "${PUBLIC_DEFAULT_DISABLED:-0}"
   conf_set DP_FW_APPLIED "${FW_APPLIED:-}"
   conf_set DP_OS "${OS_ID} ${OS_VERSION}"
   conf_set DP_ARCH "$ARCH"
@@ -1483,6 +1544,16 @@ main() {
 
     error "Prueba de salud fallida."
     error "API=${HEALTH_API} HTTPS=${HEALTH_HTTPS} UI=${HEALTH_UI}"
+  fi
+
+  if [[ -n "$OPT_COMPONENTS" ]]; then
+    STEP_TOTAL=$((STEP_TOTAL + 1))
+    step "Componentes opcionales"
+    local c
+    for c in ${OPT_COMPONENTS//,/ }; do
+      # Un componente que no quepa o falle no invalida el panel ya instalado.
+      bash "${DP_PREFIX}/current/installer/component.sh" add "$c" || warn "Componente ${c} no instalado (puede repetirlo: dogpanel component add ${c})"
+    done
   fi
 
   step "Resultado"

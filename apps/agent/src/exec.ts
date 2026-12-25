@@ -20,7 +20,7 @@ export const BINARY_ALLOWLIST = [
   'ufw', 'firewall-cmd', 'nft', 'iptables', 'fail2ban-client',
   'mariadb', 'mysql', 'mysqldump', 'mariadb-dump', 'psql', 'pg_dump', 'runuser',
   'php', 'php-fpm', 'node', 'python3', 'sshd', 'apt-get', 'dpkg-query', 'dnf', 'rpm',
-  'curl', 'postgresql-setup',
+  'curl', 'postgresql-setup', 'restorecon', 'systemd-run', 'setquota', 'add-apt-repository', 'named-checkzone',
 ] as const;
 export type Binary = (typeof BINARY_ALLOWLIST)[number];
 
@@ -69,6 +69,8 @@ export interface ExecOptions {
   /** No lanzar excepción si el código de salida != 0. */
   allowFailure?: boolean;
   maxBuffer?: number;
+  /** Solo runToStream: tamaño máximo de la salida. */
+  maxBytes?: number;
 }
 
 export interface ExecResult {
@@ -168,6 +170,14 @@ export class Executor {
       let stderr = '';
       child.stderr.on('data', (d: Buffer) => {
         if (stderr.length < 64 * 1024) stderr += d.toString();
+      });
+      let written = 0;
+      child.stdout.on('data', (d: Buffer) => {
+        written += d.length;
+        if (opts.maxBytes && written > opts.maxBytes) {
+          stderr = 'la salida supera el tamaño máximo permitido';
+          child.kill('SIGKILL');
+        }
       });
       child.stdout.pipe(out);
       if (opts.stdin !== undefined) child.stdin.end(opts.stdin);

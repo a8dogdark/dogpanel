@@ -32,6 +32,7 @@ Uso: dogpanel <comando>
   doctor                 Diagnóstico rápido (servicios, nginx, salud)
   reset-password <user>  Restablece la contraseña de un usuario del panel (pide la nueva)
   create-admin           Crea un administrador adicional (interactivo)
+  component list|add X   Componentes opcionales (apache, mariadb, dbadmin, dns, mail)
   migrate                Aplica migraciones de base de datos pendientes
   update <bundle_dir>    Actualiza desde un paquete de versión descomprimido
   uninstall              Desinstala DOGPANEL (pide confirmación)
@@ -72,6 +73,7 @@ case "${1:-}" in
     printf '%s\n%s\n%s\n' "$u" "$pw" "$e" | cli create-admin
     ;;
   migrate) cli migrate ;;
+  component) exec bash "$DP_PREFIX/current/installer/component.sh" "${@:2}" ;;
   update) need_root "$@"; [[ -n "${2:-}" ]] || { echo "Indique el directorio del paquete descomprimido" >&2; exit 1; }; exec bash "$2/installer/update.sh" ;;
   uninstall) need_root "$@"; exec bash "$DP_PREFIX/current/installer/uninstall.sh" ;;
   ""|-h|--help|help) usage ;;

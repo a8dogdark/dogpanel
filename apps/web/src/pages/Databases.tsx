@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import type { DatabaseDTO, DbUserDTO, ServiceStatus, SiteDTO } from '@dogpanel/shared';
+import type { DatabaseDTO, DbUserDTO, ServiceStatus, SiteDTO, VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { fmtDate, useQuery } from '../lib/hooks';
+import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import {
   Alert,
   Badge,
@@ -21,6 +21,7 @@ import {
   Select,
   Tabs,
   useAction,
+  useToast,
 } from '../components/ui';
 
 type Engine = 'mariadb' | 'postgresql';
@@ -196,6 +197,59 @@ function GrantModal({ db, users, onClose, onDone }: { db: DatabaseDTO; users: Db
   );
 }
 
+/** Importar y exportar usan la carpeta de un sitio de la misma cuenta que la base. */
+function TransferModal({ db, onClose }: { db: DatabaseDTO; onClose: () => void }) {
+  const sites = useQuery<SiteDTO[]>('/sites');
+  const [siteId, setSiteId] = useState('');
+  const [path, setPath] = useState('');
+  const toast = useToast();
+  const { run, busy } = useAction();
+  const site = siteId || sites.data?.[0]?.id || '';
+
+  const start = (kind: 'export' | 'import') =>
+    run(
+      kind,
+      async () => {
+        const { taskId } = await api.post<{ taskId: string }>(`/databases/${db.id}/${kind}`, kind === 'export' ? { siteId: site } : { siteId: site, path: path.trim() });
+        toast.info(kind === 'export' ? 'Exportando…' : 'Importando…');
+        const t = await waitForTask(taskId);
+        if (t.status === 'failed') throw new Error(t.error ?? 'La operación falló');
+      },
+      kind === 'export' ? 'Volcado guardado en la carpeta backups/ del sitio' : 'Importación terminada',
+    );
+
+  return (
+    <Modal title={`Importar y exportar ${db.name}`} onClose={onClose}>
+      <Field label="Sitio cuya carpeta se usa">
+        {(id) => (
+          <Select id={id} value={site} onChange={(e) => setSiteId(e.target.value)}>
+            {sites.data?.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.domain}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <div className="field">
+        <Button icon="download" disabled={!site} loading={busy === 'export'} onClick={() => void start('export')}>
+          Exportar a backups/
+        </Button>
+      </div>
+      <Field label="Archivo a importar (.sql o .sql.gz), relativo a la carpeta del sitio" hint="Súbalo antes con Archivos o SFTP, por ejemplo app/volcado.sql.gz.">
+        {(id) => <Input id={id} value={path} onChange={(e) => setPath(e.target.value)} className="mono" />}
+      </Field>
+      <Alert level="warning">Importar ejecuta el SQL del archivo sobre esta base y puede sobrescribir datos. Exporte antes si tiene dudas.</Alert>
+      <div className="form-actions">
+        <Button onClick={onClose}>Cerrar</Button>
+        <Button variant="primary" disabled={!site || !path.trim()} loading={busy === 'import'} onClick={() => void start('import')}>
+          Importar
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
 export function DatabasesPage() {
   const { can } = useAuth();
   const [tab, setTab] = useState<'dbs' | 'users' | 'status'>('dbs');
@@ -205,6 +259,9 @@ export function DatabasesPage() {
   const [creatingDb, setCreatingDb] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
   const [grantFor, setGrantFor] = useState<DatabaseDTO | null>(null);
+  const [transfer, setTransfer] = useState<DatabaseDTO | null>(null);
+  const versions = useQuery<VersionsDTO>('/versions');
+  const dbAdmin = versions.data?.components.DBADMIN;
   const [dropDb, setDropDb] = useState<DatabaseDTO | null>(null);
   const [dropUser, setDropUser] = useState<DbUserDTO | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
@@ -217,7 +274,18 @@ export function DatabasesPage() {
         title="Bases de datos"
         subtitle="MariaDB/MySQL y PostgreSQL: bases, usuarios y permisos."
         actions={
-          write && (
+          <>
+            {dbAdmin && (
+              <>
+                <a className="btn" href={`https://${window.location.hostname}:${dbAdmin}/phpmyadmin/`} target="_blank" rel="noreferrer noopener">
+                  phpMyAdmin
+                </a>
+                <a className="btn" href={`https://${window.location.hostname}:${dbAdmin}/adminer/?pgsql=localhost`} target="_blank" rel="noreferrer noopener">
+                  Adminer (PostgreSQL)
+                </a>
+              </>
+            )}
+            {write && (
             <>
               <Button icon="user" onClick={() => setCreatingUser(true)}>
                 Nuevo usuario
@@ -226,7 +294,8 @@ export function DatabasesPage() {
                 Nueva base de datos
               </Button>
             </>
-          )
+            )}
+          </>
         }
       />
       <Tabs
@@ -292,6 +361,9 @@ export function DatabasesPage() {
                             <Button size="sm" icon="key" onClick={() => setGrantFor(d)} loading={busy === 'rev'}>
                               Permisos
                             </Button>
+                            <Button size="sm" icon="download" onClick={() => setTransfer(d)}>
+                              Importar / exportar
+                            </Button>
                             <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => setDropDb(d)} />
                           </>
                         )}
@@ -304,6 +376,7 @@ export function DatabasesPage() {
           )}
         </Card>
       )}
+      {transfer && <TransferModal db={transfer} onClose={() => setTransfer(null)} />}
       {tab === 'users' && (
         <Card flush>
           {users.error && <ErrorBox error={users.error} onRetry={users.reload} />}

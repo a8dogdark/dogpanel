@@ -20,6 +20,7 @@ export const PERMISSIONS = [
   'files:read', 'files:write',
   'domains:read', 'domains:write',
   'dns:read', 'dns:write',
+  'mail:read', 'mail:write',
   'ssl:read', 'ssl:write', 'ssl:renew',
   'sftp:read', 'sftp:write',
   'backups:read', 'backups:write', 'backups:restore',
@@ -46,14 +47,17 @@ const ADMIN_READ_ONLY: Permission[] = ['users:read', 'accounts:read', 'plans:rea
 const OPERATOR: Permission[] = [
   ...READ_ONLY.filter((p) => !ADMIN_READ_ONLY.includes(p)),
   'sites:write', 'apps:control', 'webserver:write', 'databases:write', 'files:write',
-  'domains:write', 'dns:write', 'ssl:write', 'ssl:renew', 'sftp:write', 'backups:write', 'cron:write', 'services:control',
+  'domains:write', 'dns:write', 'mail:write', 'ssl:write', 'ssl:renew', 'sftp:write', 'backups:write', 'cron:write', 'services:control',
 ];
 
 /** Lo que puede hacer el titular de una cuenta (siempre acotado a su cuenta en la API). */
 const CLIENT: Permission[] = [
   'my:use', 'tasks:read',
   'sites:read', 'sites:write',
+  'apps:control',
   'domains:read', 'domains:write',
+  'dns:read', 'dns:write',
+  'mail:read', 'mail:write',
   'ssl:read', 'ssl:write',
   'files:read', 'files:write',
   'databases:read', 'databases:write',

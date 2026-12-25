@@ -27,6 +27,14 @@ Primero: `sudo dogpanel doctor` y `/var/log/dogpanel/install.log`.
 | "Cuenta bloqueada" | Espere 15 min o `sudo dogpanel reset-password usuario` |
 | Bloqueado por Fail2ban | `sudo fail2ban-client set dogpanel-auth unbanip TU_IP` |
 
+## Web pública y aplicaciones
+
+| Síntoma | Qué revisar |
+|---|---|
+| `http://IP` muestra la bienvenida de Nginx o nada | `ls /etc/nginx/conf.d/dogpanel-public.conf`; si falta, `sudo ./installer/install.sh --public-site` y lea el aviso. `nginx -T \| grep default_server` muestra quién ocupa el puerto |
+| La web pública no muestra planes | Active el registro público y marque planes como públicos (**Planes**) |
+| La app Node/Python da `EROFS` / `Read-only file system`, o `app.log` vacío | Unidad de una versión anterior (rutas con `..`): ejecute `update.sh`, o guarde el sitio de nuevo en el panel |
+
 ## Sitios
 
 | Síntoma | Solución |

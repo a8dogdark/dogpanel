@@ -114,7 +114,7 @@ describe('cliente: denegación por defecto de las rutas de administración', () 
     ['GET', '/services'], ['POST', '/services/nginx/restart'], ['GET', '/security/firewall'], ['GET', '/security/ports'],
     ['GET', '/software'], ['POST', '/software/install', { component: 'php' }], ['GET', '/audit'],
     ['GET', '/logs/sources'], ['GET', '/webserver'], ['POST', '/webserver/reload'],
-    ['GET', '/dns'], ['POST', '/dns', {}], ['POST', '/ssl/renew'],
+    ['POST', '/ssl/renew'],
   ];
   it.each(adminRoutes)('%s %s → 403', async (method, url, body) => {
     const r = await call(alice, method, url, body);

@@ -1,0 +1,6 @@
+; DOGPANEL — Postfix puede hablar con el socket de Rspamd que está dentro de su cola
+; (sin esto el correo saldría sin firma DKIM y sin filtro antispam).
+(allow postfix_smtpd_t postfix_spool_t (sock_file (getattr write)))
+(allow postfix_cleanup_t postfix_spool_t (sock_file (getattr write)))
+(allow postfix_smtpd_t unconfined_service_t (unix_stream_socket (connectto)))
+(allow postfix_cleanup_t unconfined_service_t (unix_stream_socket (connectto)))

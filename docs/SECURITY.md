@@ -63,6 +63,21 @@ Cada ruta declara obligatoriamente su permiso (`router()`); el `preHandler` glob
 - API: Helmet (CSP `default-src 'none'`), `Cache-Control: no-store`.
 - `X-Forwarded-For` lo sobrescribe Nginx con la IP real (no se concatena), y la API solo confía en `127.0.0.1`.
 
+## Aislamiento entre sitios y web pública
+
+- `logs/` de cada sitio es de `root` (grupo del sitio, 2750): systemd y Nginx escriben ahí como root y el sitio no puede sustituir los archivos por enlaces. `app.log` y `php-error.log` son del usuario del sitio.
+- Nginx usa `disable_symlinks if_not_owner`: un enlace hacia archivos de otro propietario no se sirve.
+- La web pública (80/443) solo reenvía `/api/public/`; por HTTP solo admite consultas.
+- El `.env` de cada aplicación lo carga `/usr/lib/dogpanel/app-run` **ya con el usuario del sitio**; systemd (root) no lo lee. No se evalúa como código. Instalaciones anteriores: `update.sh` reescribe sus unidades.
+- El gestor de archivos, las extracciones, las restauraciones de archivos y la descarga de WordPress se ejecutan con el usuario del sitio, no como root.
+- Cada cuenta SFTP comparte el uid de su sitio. Los scripts de cron son `root:<sitio>` 0750.
+- En MariaDB, los `_` de los nombres de base se escapan en los `GRANT`.
+- Cada cuenta tiene un *slice* de systemd (CPU, memoria, procesos). PHP-FPM, Apache, cron y aplicaciones de cada sitio corren con su usuario dentro de él, sin ver procesos ajenos.
+- Puertos internos (10000-29999): nftables (`inet dogpanel`) solo deja conectar a Nginx y al dueño, y descarta las respuestas de un proceso que suplante un puerto ajeno.
+- Los volcados SQL de clientes se ejecutan con un usuario limitado a su base, con usuario de sistema desechable, sin red exterior y sin intérprete de órdenes.
+- Correo: Rspamd firma DKIM a través de un socket que solo usa Postfix; no hay `mynetworks`, así que el código de un cliente no puede enviar sin autenticarse.
+- **Límites conocidos:** sin `quota` en el sistema de archivos, el disco se controla cada 5 minutos (puede excederse entre revisiones); en AlmaLinux 8 y 9 el aislamiento de SELinux entre sitios depende de los permisos Unix (todos comparten dominio); el certificado de correo y de phpMyAdmin es el del panel; no hay auditoría de seguridad externa.
+
 ## Secretos
 
 | Secreto | Ubicación | Permisos |

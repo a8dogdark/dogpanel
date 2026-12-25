@@ -6,6 +6,7 @@ import { opsRoutes } from './ops.js';
 import { systemRoutes } from './system.js';
 import { accountRoutes } from './accounts.js';
 import { publicRoutes } from './public.js';
+import { mailRoutes } from './mail.js';
 
 /** Registra todos los módulos en el mismo contexto (comparten decoradores). */
 export async function registerRoutes(app: FastifyInstance) {
@@ -16,4 +17,5 @@ export async function registerRoutes(app: FastifyInstance) {
   await opsRoutes(app);
   await accountRoutes(app);
   await publicRoutes(app);
+  await mailRoutes(app);
 }

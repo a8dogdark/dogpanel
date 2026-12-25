@@ -5,6 +5,9 @@ import type { Executor } from './exec.js';
 import type { Platform } from './platform.js';
 import { slugSchema, siteSystemUser } from '@dogpanel/shared';
 
+/** PATH de las aplicaciones de clientes: primero el Node.js con el que se ejecuta el panel. */
+export const RUNTIME_PATH = `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
+
 export class AgentError extends Error {
   constructor(
     public readonly code: string,
@@ -45,6 +48,10 @@ export const PATHS = {
   cronScriptsDir: '/etc/dogpanel/cron',
   systemdDir: '/etc/systemd/system',
   letsencryptLive: '/etc/letsencrypt/live',
+  phpDir: '/etc/dogpanel/php',
+  netguardFile: '/etc/dogpanel/nft/netguard.nft',
+  customSslDir: '/etc/dogpanel/ssl',
+  apacheDir: '/etc/dogpanel/apache',
 };
 
 export async function ensureDir(p: string, mode = 0o755): Promise<void> {

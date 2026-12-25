@@ -1,0 +1,27 @@
+# DOGPANEL — PHP de phpMyAdmin y Adminer (usuario propio, sin salida a la red).
+[Unit]
+Description=DOGPANEL phpMyAdmin / Adminer
+After=network.target
+
+[Service]
+Type=simple
+User=dogpanel-db
+Group=dogpanel-db
+RuntimeDirectory=dogpanel-dbadmin
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart={{FPM}} --nodaemonize --fpm-config {{ETC}}/dbadmin-fpm.conf
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ReadWritePaths={{BASE}}/tmp
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -18,13 +18,13 @@ detect_os() {
     OS_CODENAME="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")"
   fi
   OS_IS_RPI=0
-  OS_RPI_MODEL="$(tr -d '\0' </proc/device-tree/model 2>/dev/null || true)"
+  OS_RPI_MODEL="$(tr -d '\0' 2>/dev/null </proc/device-tree/model || true)"
   if [[ "$OS_ID" == "raspbian" ]] || [[ -f /etc/rpi-issue ]] || [[ "$OS_RPI_MODEL" == *[Rr]aspberry\ [Pp]i* ]]; then
     OS_IS_RPI=1
   fi
   if [[ "$OS_ID" =~ ^(debian|ubuntu|raspbian)$ ]] || [[ " $OS_LIKE " == *" debian "* ]]; then
     OS_FAMILY="debian"
-  elif [[ "$OS_ID" =~ ^(fedora)$ ]] || [[ " $OS_LIKE " == *" fedora "* ]]; then
+  elif [[ "$OS_ID" =~ ^(fedora|almalinux)$ ]] || [[ " $OS_LIKE " == *" fedora "* ]]; then
     OS_FAMILY="rhel"
   else
     OS_FAMILY="unknown"
@@ -56,8 +56,10 @@ detect_os_support() {
       fi ;;
     fedora)
       if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 39 )); then OS_SUPPORT="expected"; else OS_SUPPORT_REASON="Fedora ${OS_VERSION} es demasiado antigua (mínimo 39)"; fi ;;
+    almalinux)
+      if [[ "$major" =~ ^(8|9|10)$ ]]; then OS_SUPPORT="expected"; else OS_SUPPORT_REASON="AlmaLinux ${OS_VERSION:-?} no está soportada (versiones: 8, 9 y 10)"; fi ;;
     *)
-      OS_SUPPORT_REASON="Distribución \"${OS_ID}\" no soportada (soportadas: Ubuntu, Debian, Raspberry Pi OS, Fedora)" ;;
+      OS_SUPPORT_REASON="Distribución \"${OS_ID}\" no soportada (soportadas: Ubuntu, Debian, Raspberry Pi OS, AlmaLinux, Fedora)" ;;
   esac
   # Ninguna combinación se marca como "verified" hasta probarla en un servidor real (ver docs/COMPATIBILITY.md).
 }
@@ -135,7 +137,8 @@ detect_systemd() {
 }
 
 detect_pkg_manager() {
-  if have apt-get; then PKG_MANAGER="apt"
+  if [[ "${OS_FAMILY:-}" == rhel ]] && have dnf; then PKG_MANAGER="dnf"
+  elif have apt-get; then PKG_MANAGER="apt"
   elif have dnf; then PKG_MANAGER="dnf"
   else PKG_MANAGER="unknown"; fi
 }
@@ -226,11 +229,13 @@ detect_network() {
   if ip -o -6 addr show scope global 2>/dev/null | grep -q inet6; then NET_IPV6=1; fi
   [[ -f /proc/net/if_inet6 ]] && NET_IPV6_STACK=1 || NET_IPV6_STACK=0
   NET_SSH_CLIENT_IP="$(awk '{print $1}' <<<"${SSH_CLIENT:-}")"
-  NET_HOSTNAME="$(hostname -f 2>/dev/null || hostname)"
+  NET_HOSTNAME="$(hostname -f 2>/dev/null || hostname 2>/dev/null || uname -n)"
 }
 
 detect_selinux() {
   SELINUX_ENFORCING=0
+  SELINUX_ENABLED=0
+  if have getenforce && [[ "$(getenforce 2>/dev/null)" =~ ^(Enforcing|Permissive)$ ]]; then SELINUX_ENABLED=1; fi
   if have getenforce && [[ "$(getenforce 2>/dev/null)" == "Enforcing" ]]; then SELINUX_ENFORCING=1; fi
 }
 

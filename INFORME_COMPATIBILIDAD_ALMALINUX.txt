@@ -1,0 +1,164 @@
+DOGPANEL — INFORME DE COMPATIBILIDAD CON ALMALINUX 8, 9 Y 10
+Fecha: 2026-12-25
+
+RESUMEN
+La compatibilidad con AlmaLinux 8, 9 y 10 está implementada y sus componentes se
+comprobaron en rootfs oficiales aislados. NO se ha hecho ninguna instalación completa
+en un servidor o máquina virtual real: no había ninguno disponible.
+
+ANTES DE USAR LOS COMANDOS DEL README
+La rama main de GitHub es, a fecha de hoy, igual al proyecto local ANTES de estos
+cambios. Hay que subirlos (push) para que la instalación por curl en AlmaLinux funcione.
+Lo mismo vale para el paquete de GitHub Releases, si existe: hay que regenerarlo.
+
+
+1. ARCHIVOS MODIFICADOS
+
+Nuevos:
+  installer/lib/almalinux.sh            Particularidades de AlmaLinux
+  tests/unit/almalinux-agent.test.ts    8 pruebas del agente (modo sandbox)
+  INFORME_COMPATIBILIDAD_ALMALINUX.txt  Este informe
+
+Modificados:
+  installer/install.sh
+  installer/update.sh
+  installer/uninstall.sh
+  installer/lib/common.sh
+  installer/lib/detect.sh
+  installer/lib/packages.sh
+  installer/lib/configure.sh
+  apps/agent/src/exec.ts
+  apps/agent/src/handlers/sites.ts
+  apps/agent/src/handlers/security-software.ts
+  tests/installer/lib.test.sh
+  README.md
+  docs/INSTALLATION.md
+  docs/COMPATIBILITY.md
+
+No se tocó "installer/install copy.sh" (una copia antigua del instalador) ni nada
+fuera de la carpeta dogpanel.
+
+
+2. CÓMO SE DETECTA CADA DISTRIBUCIÓN (installer/lib/detect.sh)
+
+Se lee /etc/os-release (ID, ID_LIKE, VERSION_ID).
+
+  Debian          ID=debian, versión >= 11 (o testing/sid)     familia debian, apt
+  Ubuntu          ID=ubuntu, versión >= 22.04                  familia debian, apt
+  Raspberry Pi OS ID=debian o raspbian; además /etc/rpi-issue
+                  o el modelo de la placa                      familia debian, apt
+  AlmaLinux       ID=almalinux, versión mayor 8, 9 o 10        familia rhel, dnf
+  Fedora          sin cambios (>= 39)                          familia rhel, dnf
+
+Otras versiones de AlmaLinux (7, 11) se rechazan. Rocky y RHEL siguen sin soporte.
+El agente detecta la distribución por su cuenta (apps/agent/src/platform.ts, sin cambios).
+
+
+3. CÓMO SE IMPLEMENTÓ LA INSTALACIÓN EN ALMALINUX
+
+El instalador es el mismo. La lógica propia está en lib/almalinux.sh.
+
+a) Repositorios: epel-release para certbot y Fail2ban. No se necesita CRB.
+b) AlmaLinux 8: módulos postgresql:16 (por defecto trae la 10, y se exige >= 13) y
+   nginx:1.24 (por defecto 1.14). Solo si el paquete no está instalado y no hay otro
+   flujo habilitado.
+c) Versiones de PostgreSQL resultantes: 16 (AL8), 13 (AL9), 16 (AL10).
+d) PostgreSQL: postgresql-setup inicializa con "ident", lo que impide que las
+   aplicaciones entren por TCP con contraseña. En un clúster recién creado por el
+   instalador se cambia a scram-sha-256 (con copia .bak). Uno existente no se toca.
+e) curl: AlmaLinux 9 trae curl-minimal; pedir "curl" provoca un conflicto. El
+   instalador comprueba quién aporta el paquete antes de pedirlo.
+f) Servicios: se activan crond y certbot-renew.timer.
+g) Fail2ban: sin firewalld activo se instala fail2ban-server (el metapaquete arrastra
+   firewalld, que podría bloquear el panel tras reiniciar). Jail con backend=auto.
+h) SELinux: permanece activo. Se activa httpd_can_network_connect, se etiqueta el
+   puerto del panel ANTES de arrancar Nginx y se declaran contextos para certificados,
+   frontend, carpetas de sitios y logs. El agente aplica restorecon a cada sitio nuevo.
+   logs/app.log usa var_log_t porque systemd no puede escribir en httpd_log_t.
+i) Firewall: firewalld, solo el puerto del panel (igual que en las demás
+   distribuciones). El instalador muestra cómo abrir 80/443.
+j) Apps Node/Python: se normaliza la ruta ".../app/.." de la unidad systemd.
+k) Comando "dogpanel": enlace en /usr/sbin, porque sudo no busca en /usr/local/sbin.
+l) Software desde el panel: php:8.2 y nodejs:22 (AL8 y AL9), mariadb:10.11 (AL8),
+   php-pecl-zip, activación de php-fpm y del temporizador de certbot.
+m) Swap temporal de compilación: se crea con dd (XFS).
+
+
+4. CÓMO SE PROTEGIÓ LA COMPATIBILIDAD ANTERIOR
+
+- Los ajustes van detrás de "is_alma" (ID=almalinux) o de osId === 'almalinux'.
+- En Debian, Ubuntu y Raspberry Pi no se ejecuta ninguna función de almalinux.sh.
+- El camino de Fedora para SELinux se mantiene.
+- Cambios en código compartido que no dependen de is_alma:
+    * La familia rhel prefiere dnf sobre apt-get.
+    * Con dnf, un paquete cuenta como instalado si otro lo aporta (afecta a Fedora).
+    * Si no existe el comando hostname, se usa uname -n.
+    * Se añade la variable SELINUX_ENABLED.
+- El bloque de instalación APT del README es idéntico byte a byte. Solo cambió el
+  título de su sección a "Instalación en un servidor Debian / Ubuntu / Raspberry Pi".
+
+
+5. PRUEBAS REALIZADAS Y RESULTADOS
+
+En el equipo de desarrollo (Ubuntu 26.04), sobre una copia del proyecto:
+  pnpm typecheck, lint y build ............................ correcto
+  pnpm test (Vitest) ...................................... 196 de 196
+  Sintaxis bash + ShellCheck 0.11 (13 scripts) ............ correcto
+  tests/installer/lib.test.sh ............................. 108 de 108
+  pnpm release incluye lib/almalinux.sh ................... correcto
+  install.sh --check antes y después ...................... misma salida
+    (solo difiere la ruta del script en un mensaje que ya existía)
+
+Detección de Debian, Ubuntu y Raspberry Pi OS: mediante las pruebas unitarias del
+instalador (valores simulados) y el --check en Ubuntu. No se probó en Debian ni en
+una Raspberry Pi.
+
+En rootfs oficiales AlmaLinux 8.10, 9.9 y 10.3, x86_64, aislados con bwrap
+(sin systemd, sin SELinux activo, sin firewalld y sin root real):
+  Detección, versión y gestor dnf ......................... correcto en las tres
+  Resolución (dnf --assumeno) del conjunto de paquetes .... correcto en las tres
+  Comandos del README hasta antes de install.sh ........... correcto en las tres
+  Descarga y verificación de Node 22 por el instalador .... correcto en las tres
+  Compilación con la función del instalador ............... correcto en las tres
+  nginx -t (panel + sitios static, php, wordpress, node) .. correcto en las tres
+    (puerto 80 cambiado a 8080 y usuarios creados a mano)
+  PostgreSQL: pg_hba, migraciones, administrador, login ... correcto en las tres
+  Conexión TCP con contraseña ............................. correcto en las tres
+  lib.test.sh con el bash de cada versión ................. 108 de 108 en las tres
+  Reglas SELinux contrastadas con sesearch ................ política de cada versión
+
+Las funciones de SELinux, Fail2ban y servicios se ejecutaron con los comandos del
+sistema simulados: se comprobó qué harían, no su efecto real.
+EPEL se consultó con --repofrompath porque epel-release no se puede desempaquetar sin
+root real.
+
+
+6. LIMITACIONES Y PRUEBAS PENDIENTES
+
+Pendiente en un AlmaLinux real (8, 9 y 10):
+  - Instalación completa y arranque de dogpanel-agent y dogpanel-api con systemd.
+  - SELinux en enforcing: revisar "ausearch -m avc -ts recent" tras usar el panel
+    (sitios PHP, Node y Python, WordPress, subida de archivos, backups, cron, SFTP).
+  - firewalld, Fail2ban (bloqueo real), certbot, PHP-FPM, MariaDB.
+  - El agente en producción (exige root): no se ejecutó.
+  - Actualización y desinstalación.
+  - aarch64. AlmaLinux 10 x86_64 exige CPU x86-64-v3 (requisito del sistema).
+
+Limitaciones:
+  - AlmaLinux 8: SFTP gestionado requiere añadir a mano un Include en sshd_config
+    (pasos en docs/INSTALLATION.md, sección 9).
+  - La desinstalación conserva los contextos SELinux porque los sitios siguen activos.
+  - AlmaLinux 9 usa su PostgreSQL 13 y su Nginx 1.20 por defecto.
+  - Nginx 1.26 (AL10) avisa de que "listen ... http2" está obsoleto. No es un error.
+
+
+7. FALLO ANTERIOR DETECTADO, SIN CORREGIR EN DEBIAN/UBUNTU/FEDORA
+
+La unidad systemd de las aplicaciones Node/Python usa rutas "<sitio>/app/.." en
+ReadWritePaths, StandardOutput y StandardError. systemd las rechaza por no estar
+normalizadas (comprobado con systemd-analyze verify en AlmaLinux 9 y 10 y en Ubuntu
+26.04, systemd 259). Efecto esperado: la aplicación no puede escribir en su carpeta y
+su salida no llega a logs/app.log.
+Se corrigió solo para AlmaLinux (apps/agent/src/handlers/sites.ts). Para corregirlo en
+las demás distribuciones basta con normalizar las rutas en renderAppUnit
+(packages/shared/src/sites.ts). Recomendado.

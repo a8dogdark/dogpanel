@@ -14,10 +14,12 @@ import {
   type ServiceStatus,
   type SystemMetrics,
 } from '@dogpanel/shared';
+import { NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS, type VersionsDTO } from '@dogpanel/shared';
+import { planFeatures } from '../lib/hosting.js';
 import { notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask, taskRow } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
-import { actor, router, uuidParam } from './helpers.js';
+import { actor, router, uuidParam, scopeOf } from './helpers.js';
 
 const auditDTO = (a: Record<string, unknown>): AuditEntryDTO => ({
   id: String(a.id),
@@ -199,6 +201,45 @@ export async function systemRoutes(app: FastifyInstance) {
   // ───────────── Software ─────────────
 
   r.get('/software', 'software:read', async () => app.agent.call('software.detect', {}, { timeoutMs: 30_000 }));
+
+  /** Versiones realmente instaladas y componentes activos; un cliente ve las que permite su plan. */
+  r.get('/versions', 'sites:read', async (req): Promise<VersionsDTO> => {
+    const v = await app.agent.call<VersionsDTO>('versions.status', {});
+    const out: VersionsDTO = {
+      node: { system: v.node.system, installed: v.node.installed },
+      php: v.php,
+      python: v.python,
+      apache: v.apache,
+      memoryMb: v.memoryMb,
+      arch: v.arch,
+      components: v.components ?? {},
+    };
+    const scope = scopeOf(req);
+    if (!scope) return out;
+    const f = await planFeatures(db, scope);
+    if (f.phpVersions.length) out.php = out.php.filter((x) => f.phpVersions.includes(x));
+    if (f.disabled.includes('apache')) out.apache = false;
+    // Los datos del equipo y la configuración del servidor no son asunto del cliente.
+    return { ...out, memoryMb: 0, arch: '', components: Object.fromEntries(Object.entries(out.components).filter(([k]) => ['DBADMIN', 'DNS', 'MAIL'].includes(k))) };
+  });
+
+  r.post('/versions/node', 'software:write', async (req) => {
+    const b = parse(z.object({ version: z.enum(NODE_VERSIONS) }), req.body);
+    await audit(db, req, 'software.node', b.version);
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar Node.js ${b.version}`, createdBy: actor(req) }, () =>
+      app.agent.call('versions.nodeInstall', b, { timeoutMs: 1_000_000, actor: actor(req) }),
+    );
+    return { taskId };
+  });
+
+  r.post('/versions/php', 'software:write', async (req) => {
+    const b = parse(z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]) }), req.body);
+    await audit(db, req, 'software.php', b.version, true, { extensions: b.extensions });
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar PHP ${b.version}`, createdBy: actor(req) }, () =>
+      app.agent.call('versions.phpInstall', b, { timeoutMs: 1_900_000, actor: actor(req) }),
+    );
+    return { taskId };
+  });
 
   r.post('/software/install', 'software:write', async (req) => {
     const b = parse(z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }), req.body);

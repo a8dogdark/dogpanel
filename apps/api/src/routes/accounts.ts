@@ -1,9 +1,10 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   checkPasswordPolicy,
   domainSchema,
   PANEL_USER_RE,
+  PLAN_FEATURES,
   type AccountDTO,
   type AccountUsage,
   type MyOverviewDTO,
@@ -11,6 +12,7 @@ import {
   type SignupSettings,
 } from '@dogpanel/shared';
 import { accountUsage, limitsDTO, PLAN_LIMIT_COLS, prefixFromUsername, refreshDisk, type PlanLimitRow } from '../lib/accounts.js';
+import { reapplyAccount, syncDns, syncMail } from '../lib/hosting.js';
 import { badRequest, conflict, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { hashPassword } from '../lib/password.js';
 import { audit, iso } from '../lib/services.js';
@@ -19,6 +21,11 @@ import { actor, router, uuidParam } from './helpers.js';
 
 const limit = z.number().int().min(0).max(1_000_000).nullable();
 const disk = z.number().int().min(1).max(100_000_000).nullable();
+const cpu = z.number().int().min(5).max(6400).nullable();
+const ram = z.number().int().min(64).max(1_048_576).nullable();
+const traffic = z.number().int().min(1).max(10_000_000).nullable();
+const features = z.array(z.enum(PLAN_FEATURES)).max(PLAN_FEATURES.length);
+const phpList = z.array(z.string().regex(/^8\.\d$/)).max(10);
 const planName = z.string().trim().min(2).max(60);
 const planDesc = z.string().trim().max(300).nullable();
 
@@ -40,6 +47,14 @@ const planCreate = z.object({
   maxSftp: limit.default(null),
   maxCron: limit.default(null),
   maxBackups: limit.default(null),
+  maxApps: limit.default(0),
+  appMemoryMb: z.coerce.number().int().min(64).max(65536).nullable().default(null),
+  cpuPercent: cpu.default(null),
+  ramMb: ram.default(null),
+  trafficGb: traffic.default(null),
+  disabledFeatures: features.default([]),
+  phpVersions: phpList.default([]),
+  maxMailboxes: limit.default(10),
 });
 
 const planUpdate = z.object({
@@ -56,6 +71,14 @@ const planUpdate = z.object({
   maxSftp: limit.optional(),
   maxCron: limit.optional(),
   maxBackups: limit.optional(),
+  maxApps: limit.optional(),
+  appMemoryMb: z.coerce.number().int().min(64).max(65536).nullable().optional(),
+  cpuPercent: cpu.optional(),
+  ramMb: ram.optional(),
+  trafficGb: traffic.optional(),
+  disabledFeatures: features.optional(),
+  phpVersions: phpList.optional(),
+  maxMailboxes: limit.optional(),
 });
 
 const SITE_TYPES_CLIENT = ['static', 'react', 'php', 'wordpress', 'laravel'] as const;
@@ -116,6 +139,12 @@ export async function accountRoutes(app: FastifyInstance) {
     createdAt: iso(p.created_at)!,
   });
 
+  /** Aplica en el servidor los límites vigentes. Un fallo queda en el estado del sitio. */
+  async function reapplyPlan(req: FastifyRequest, planId: string): Promise<void> {
+    const accounts = await db.query<{ id: string }>('SELECT id FROM accounts WHERE plan_id = $1', [planId]);
+    for (const a of accounts.rows) await reapplyAccount(app, a.id, actor(req));
+  }
+
   const PLAN_SQL = 'SELECT p.*, (SELECT count(*) FROM accounts a WHERE a.plan_id = p.id)::int AS accounts FROM plans p';
 
   r.get('/plans', 'plans:read', async (): Promise<PlanDTO[]> => {
@@ -128,9 +157,10 @@ export async function accountRoutes(app: FastifyInstance) {
     try {
       const res = await db.query<{ id: string }>(
         `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups,
-                            price_cents, currency, billing_period, public)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
-        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public],
+                            price_cents, currency, billing_period, public, max_apps, app_memory_mb,
+                            cpu_percent, ram_mb, traffic_gb, disabled_features, php_versions, max_mailboxes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
+        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes],
       );
       await audit(db, req, 'plans.create', b.name);
       const p = await db.query(`${PLAN_SQL} WHERE p.id = $1`, [res.rows[0]!.id]);
@@ -154,6 +184,14 @@ export async function accountRoutes(app: FastifyInstance) {
     if (b.maxSftp !== undefined) cols.push(['max_sftp', b.maxSftp]);
     if (b.maxCron !== undefined) cols.push(['max_cron', b.maxCron]);
     if (b.maxBackups !== undefined) cols.push(['max_backups', b.maxBackups]);
+    if (b.maxApps !== undefined) cols.push(['max_apps', b.maxApps]);
+    if (b.appMemoryMb !== undefined) cols.push(['app_memory_mb', b.appMemoryMb]);
+    if (b.cpuPercent !== undefined) cols.push(['cpu_percent', b.cpuPercent]);
+    if (b.ramMb !== undefined) cols.push(['ram_mb', b.ramMb]);
+    if (b.trafficGb !== undefined) cols.push(['traffic_gb', b.trafficGb]);
+    if (b.disabledFeatures !== undefined) cols.push(['disabled_features', b.disabledFeatures]);
+    if (b.phpVersions !== undefined) cols.push(['php_versions', b.phpVersions]);
+    if (b.maxMailboxes !== undefined) cols.push(['max_mailboxes', b.maxMailboxes]);
     if (b.priceCents !== undefined) cols.push(['price_cents', b.priceCents]);
     if (b.currency !== undefined) cols.push(['currency', b.currency]);
     if (b.billingPeriod !== undefined) cols.push(['billing_period', b.billingPeriod]);
@@ -168,6 +206,9 @@ export async function accountRoutes(app: FastifyInstance) {
       throw e;
     }
     await audit(db, req, 'plans.update', id, true, b);
+    // Los límites viven en el sistema (unidades systemd, cron, SFTP): hay que volver a aplicarlos.
+    const system = [b.appMemoryMb, b.cpuPercent, b.ramMb, b.diskMb, b.trafficGb, b.disabledFeatures, b.phpVersions];
+    if (system.some((v) => v !== undefined)) await reapplyPlan(req, id);
     return planDTO((await db.query(`${PLAN_SQL} WHERE p.id = $1`, [id])).rows[0]!);
   });
 
@@ -325,6 +366,7 @@ export async function accountRoutes(app: FastifyInstance) {
     });
     if (hash) await db.query('DELETE FROM sessions WHERE user_id = $1', [cur.user_id]);
     await audit(db, req, 'accounts.update', cur.username, true, { plan: b.planId, passwordReset: Boolean(hash) });
+    if (b.planId) await reapplyAccount(app, id, actor(req));
     return loadAccount(id);
   });
 
@@ -337,6 +379,17 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ...(await loadAccount(id)), siteError };
   });
 
+  /** La suspensión también corta lo que no pasa por el panel: SFTP y tareas cron. */
+  async function setAccountAccess(req: FastifyRequest, id: string, enabled: boolean, failed: string[]): Promise<void> {
+    const sftp = await db.query<{ username: string }>(
+      'SELECT f.username FROM sftp_accounts f JOIN sites s ON s.id = f.site_id WHERE s.account_id = $1 AND f.enabled',
+      [id],
+    );
+    const fail = (e: unknown) => failed.push(e instanceof Error ? e.message : String(e));
+    for (const a of sftp.rows) await app.agent.call('sftp.setEnabled', { username: a.username, enabled }, { actor: actor(req) }).catch(fail);
+    await app.syncCron(req).catch(fail);
+  }
+
   r.post('/accounts/:id/suspend', 'accounts:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(z.object({ reason: z.string().trim().max(200).nullable().optional() }), req.body ?? {});
@@ -348,6 +401,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const sites = await db.query<{ id: string }>('UPDATE sites SET suspended = true, enabled = false WHERE account_id = $1 AND enabled RETURNING id', [id]);
     const failed: string[] = [];
     for (const s of sites.rows) await app.applySite(req, s.id).catch((e: unknown) => failed.push(e instanceof Error ? e.message : String(e)));
+    await setAccountAccess(req, id, false, failed);
     await audit(db, req, 'accounts.suspend', acc.username, failed.length === 0, { reason: b.reason ?? null });
     return { ...(await loadAccount(id)), warnings: failed };
   });
@@ -360,6 +414,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const sites = await db.query<{ id: string }>('UPDATE sites SET suspended = false, enabled = true WHERE account_id = $1 AND suspended RETURNING id', [id]);
     const failed: string[] = [];
     for (const s of sites.rows) await app.applySite(req, s.id).catch((e: unknown) => failed.push(e instanceof Error ? e.message : String(e)));
+    await setAccountAccess(req, id, true, failed);
     await audit(db, req, 'accounts.unsuspend', acc.username, failed.length === 0);
     return { ...(await loadAccount(id)), warnings: failed };
   });
@@ -375,6 +430,7 @@ export async function accountRoutes(app: FastifyInstance) {
     for (const s of sites.rows) {
       const sftp = await db.query<{ username: string }>('SELECT username FROM sftp_accounts WHERE site_id = $1', [s.id]);
       for (const a of sftp.rows) await app.agent.call('sftp.delete', { username: a.username }, { actor: actor(req) }).catch(() => {});
+      await db.query('DELETE FROM dns_records WHERE zone IN (SELECT domain FROM sites WHERE id = $1 UNION SELECT name FROM domains WHERE site_id = $1)', [s.id]);
       await app.agent.call('sites.remove', { slug: s.slug, deleteFiles: true }, { timeoutMs: 300_000, actor: actor(req) });
       await db.query('DELETE FROM sites WHERE id = $1', [s.id]);
     }
@@ -396,6 +452,8 @@ export async function accountRoutes(app: FastifyInstance) {
       await db.query('DELETE FROM backups WHERE id = $1', [bk.id]);
     }
     await app.syncCron(req).catch(() => {});
+    if ((await db.query('DELETE FROM mailboxes WHERE account_id = $1 RETURNING id', [id])).rows.length) await syncMail(app, actor(req)).catch(() => {});
+    await syncDns(app, actor(req)).catch(() => {});
     // 4) La cuenta y su usuario.
     await db.query('DELETE FROM accounts WHERE id = $1', [id]);
     await db.query('DELETE FROM users WHERE id = $1', [acc.userId]);

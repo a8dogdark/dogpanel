@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { DB_IDENT_RE } from '@dogpanel/shared';
 import { AgentError, chown, ensureDir, type Ctx } from '../context.js';
 import { exists } from '../fsutil.js';
 import { dumpCommand, restoreCommand } from './databases.js';
+import { secureSiteLogs } from './sites.js';
+import { importSql } from './dbtransfer.js';
 
 /**
  * Backups: archivo tar.gz por backup con:
@@ -19,7 +22,8 @@ interface Manifest {
   createdAt: string;
   slug: string | null;
   includeFiles: boolean;
-  databases: Array<{ engine: 'mariadb' | 'postgresql'; name: string; file: string }>;
+  /** portable: volcado sin --create, restaurable con un usuario restringido. */
+  databases: Array<{ engine: 'mariadb' | 'postgresql'; name: string; file: string; portable?: boolean }>;
 }
 
 export async function sha256File(file: string): Promise<string> {
@@ -64,7 +68,7 @@ export async function create(
         await fs.rm(path.join(work, file), { force: true });
         continue;
       }
-      manifest.databases.push({ ...db, file });
+      manifest.databases.push({ ...db, file, portable: true });
     }
     await fs.writeFile(path.join(work, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
     const archive = archivePath(ctx, p.id);
@@ -93,7 +97,7 @@ export async function verify(ctx: Ctx, p: { id: string; sha256: string }) {
 
 export async function restore(
   ctx: Ctx,
-  p: { id: string; sha256: string; slug: string | null; restoreFiles: boolean; restoreDatabases: boolean },
+  p: { id: string; sha256: string; slug: string | null; restoreFiles: boolean; restoreDatabases: boolean; owners?: Record<string, string>; restricted?: boolean },
 ) {
   const v = await verify(ctx, { id: p.id, sha256: p.sha256 });
   if (!v.ok) throw new AgentError('BACKUP_INVALID', `Backup no válido: ${v.reason}`);
@@ -106,28 +110,66 @@ export async function restore(
     const manifest = JSON.parse(await fs.readFile(path.join(work, 'manifest.json'), 'utf8')) as Manifest;
     if (p.restoreFiles && manifest.includeFiles) {
       if (!manifest.slug || manifest.slug !== p.slug) throw new AgentError('SLUG_MISMATCH', 'El backup pertenece a otro sitio');
-      // GNU tar elimina "../" y "/" iniciales de los miembros.
-      // En sandbox se ejecuta de verdad: sitesRoot ya está reubicado en el sandbox.
-      await ctx.exec.run('tar', ['-xzf', path.join(work, 'files.tar.gz'), '-C', ctx.config.sitesRoot], { timeoutMs: 6 * 3600_000 });
-      const u = ctx.siteUser(manifest.slug);
-      for (const sub of ['public', 'app', 'logs', 'tmp']) {
-        const d = path.join(ctx.siteDir(manifest.slug), sub);
-        if (await exists(d)) await chown(ctx, d, `${u}:${u}`, true);
-      }
+      await restoreSiteFiles(ctx, manifest.slug, path.join(work, 'files.tar.gz'));
+      // logs/ sigue siendo de root; app.log y php-error.log vuelven al usuario del sitio.
+      const present = await fs.readdir(path.join(ctx.siteDir(manifest.slug), 'logs')).catch(() => [] as string[]);
+      await secureSiteLogs(ctx, manifest.slug, present.filter((n) => n === 'app.log' || n === 'php-error.log' || n === 'apache-error.log'));
       done.push('files');
     }
     if (p.restoreDatabases) {
       for (const db of manifest.databases) {
         if (!DB_IDENT_RE.test(db.name) || !/^db-(mariadb|postgresql)-[a-z0-9_]+\.sql$/.test(db.file)) continue;
-        const cmd = restoreCommand(db.engine);
-        const sql = await fs.readFile(path.join(work, db.file));
-        await ctx.exec.run(cmd.bin, cmd.args, { stdin: sql, mutating: true, timeoutMs: 6 * 3600_000 });
+        const file = path.join(work, db.file);
+        const owner = p.owners?.[db.name] ?? null;
+        if (db.engine === 'mariadb' || (db.portable && owner)) {
+          // Con un usuario limitado a esa base: el contenido del volcado lo controló el cliente.
+          if (!ctx.exec.isSandbox) await importSql(ctx, db.engine, db.name, file, owner);
+        } else if (p.restricted) {
+          throw new AgentError('RESTORE_DB', `La base ${db.name} no puede restaurarse sin un usuario con todos los permisos (o la copia es de una versión anterior): pida al administrador que la restaure`);
+        } else {
+          // PostgreSQL sin usuario propietario (bases del servidor) o copias antiguas (--create):
+          // solo llegan aquí copias creadas por el propio panel con pg_dump.
+          const cmd = restoreCommand(db.engine);
+          const args = db.portable ? [...cmd.args.slice(0, -1), db.name] : cmd.args;
+          await ctx.exec.run(cmd.bin, args, { stdin: await fs.readFile(file), mutating: true, timeoutMs: 6 * 3600_000 });
+        }
         done.push(`db:${db.engine}/${db.name}`);
       }
     }
     return { restored: done, dryRun: ctx.exec.isSandbox };
   } finally {
     await fs.rm(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Extrae los archivos del sitio. El contenido del backup lo controló el cliente, así que
+ * en producción se extrae con su usuario: ni un enlace simbólico permite escribir fuera.
+ * logs/ y acme/ son de root y no se restauran. GNU tar descarta "../" y "/" iniciales.
+ */
+async function restoreSiteFiles(ctx: Ctx, slug: string, tarball: string): Promise<void> {
+  const dir = ctx.siteDir(slug);
+  const args = ['-xzpf', '', '-C', dir, '--strip-components=1', ...['logs', 'acme', 'backups'].map((x) => `--exclude=${slug}/${x}`), slug];
+  const opts = { timeoutMs: 6 * 3600_000 };
+  if (ctx.config.mode !== 'production') {
+    // En sandbox se ejecuta de verdad: sitesRoot ya está reubicado en el sandbox.
+    args[1] = tarball;
+    await ctx.exec.run('tar', args, opts);
+    return;
+  }
+  const user = ctx.siteUser(slug);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dp-restore-'));
+  try {
+    const copy = path.join(tmp, 'files.tar.gz');
+    await fs.copyFile(tarball, copy);
+    await chown(ctx, tmp, `root:${user}`);
+    await chown(ctx, copy, `root:${user}`);
+    await fs.chmod(tmp, 0o750);
+    await fs.chmod(copy, 0o640);
+    args[1] = copy;
+    await ctx.exec.run('runuser', ['-u', user, '--', 'tar', ...args], { ...opts, mutating: true });
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
   }
 }
 

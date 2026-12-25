@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { hasBinary } from './exec.js';
@@ -16,12 +17,6 @@ export interface Platform {
   sshService: string;
   cronService: string;
   authLog: string;
-  phpFpm: {
-    /** Directorio de pools para una versión (Debian: por versión; Fedora: único). */
-    poolDir(version: string | null): string;
-    socket(slug: string): string;
-    service(version: string | null): string;
-  };
 }
 
 async function readOsRelease(): Promise<Record<string, string>> {
@@ -59,24 +54,42 @@ export async function detectPlatform(): Promise<Platform> {
     sshService: family === 'rhel' ? 'sshd' : 'ssh',
     cronService: family === 'rhel' ? 'crond' : 'cron',
     authLog: family === 'rhel' ? '/var/log/secure' : '/var/log/auth.log',
-    phpFpm: {
-      poolDir: (v) => (family === 'rhel' ? '/etc/php-fpm.d' : `/etc/php/${v ?? '8.3'}/fpm/pool.d`),
-      socket: (slug) => (family === 'rhel' ? `/run/php-fpm/dogpanel-${slug}.sock` : `/run/php/dogpanel-${slug}.sock`),
-      service: (v) => (family === 'rhel' ? 'php-fpm' : `php${v ?? '8.3'}-fpm`),
-    },
   };
 }
 
-/** Versiones de PHP-FPM instaladas (Debian: /etc/php/X.Y/fpm; Fedora: única). */
-export async function detectPhpVersions(p: Platform): Promise<string[]> {
+/** PHP-FPM instalados (8.0 o superior), de menor a mayor versión. */
+export async function phpBinaries(p: Platform): Promise<Array<{ version: string; binary: string }>> {
+  const out: Array<{ version: string; binary: string }> = [];
+  const add = async (version: string, binary: string) => {
+    if (Number(version) < 8 || out.some((x) => x.version === version)) return;
+    if (await fs.stat(binary).then(() => true).catch(() => false)) out.push({ version, binary });
+  };
   if (p.family === 'rhel') {
-    return hasBinary('php-fpm') ? ['system'] : [];
+    // Remi: versiones en paralelo bajo /opt/remi.
+    for (const d of await fs.readdir('/opt/remi').catch(() => [] as string[])) {
+      const m = /^php(\d)(\d)$/.exec(d);
+      if (m) await add(`${m[1]}.${m[2]}`, `/opt/remi/${d}/root/usr/sbin/php-fpm`);
+    }
+    if (hasBinary('php')) {
+      const r = await execVersion('/usr/bin/php');
+      if (r) await add(r, '/usr/sbin/php-fpm');
+    }
+  } else {
+    for (const v of await fs.readdir('/etc/php').catch(() => [] as string[])) {
+      if (/^\d\.\d$/.test(v)) await add(v, `/usr/sbin/php-fpm${v}`);
+    }
   }
-  const entries = await fs.readdir('/etc/php').catch(() => [] as string[]);
-  const out: string[] = [];
-  for (const v of entries) {
-    if (!/^\d\.\d$/.test(v)) continue;
-    if (await fs.stat(`/etc/php/${v}/fpm`).then(() => true).catch(() => false)) out.push(v);
-  }
-  return out.sort();
+  return out.sort((a, b) => a.version.localeCompare(b.version));
+}
+
+function execVersion(bin: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(bin, ['-n', '-r', 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'], { timeout: 10_000 }, (err, stdout) =>
+      resolve(!err && /^\d\.\d$/.test(stdout) ? stdout : null),
+    );
+  });
+}
+
+export async function detectPhpVersions(p: Platform): Promise<string[]> {
+  return (await phpBinaries(p)).map((x) => x.version);
 }

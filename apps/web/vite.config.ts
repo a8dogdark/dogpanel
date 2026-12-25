@@ -19,5 +19,7 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     chunkSizeWarningLimit: 800,
+    // Dos entradas: el panel (index.html) y la web pública de los puertos 80/443 (public.html).
+    rollupOptions: { input: { main: 'index.html', public: 'public.html' } },
   },
 });

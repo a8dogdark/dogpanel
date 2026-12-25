@@ -9,8 +9,8 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=root
-Group=root
+# Sin "User=root": con esa línea, systemd 255 (Ubuntu 24.04) retira CAP_SETUID al aplicar los filtros
+# de abajo y el agente no puede cambiar de usuario (runuser, apt, operaciones como el sitio).
 EnvironmentFile={{ETC}}/dogpanel.env
 Environment=NODE_ENV=production
 Environment=DOGPANEL_AGENT_MODE=production

@@ -21,6 +21,7 @@ DP_ENV="${DP_ETC}/dogpanel.env"
 DP_USER="dogpanel"
 DP_NGINX_PANEL="/etc/nginx/conf.d/dogpanel-panel.conf"
 DP_NGINX_SITES="/etc/nginx/conf.d/dogpanel-sites.conf"
+DP_NGINX_PUBLIC="/etc/nginx/conf.d/dogpanel-public.conf"
 DP_NGINX_SITES_DIR="/etc/nginx/dogpanel/sites"
 DP_UNIT_DIR="/etc/systemd/system"
 DP_CLI="/usr/local/sbin/dogpanel"
@@ -74,6 +75,9 @@ run() {
 run_quiet() { run "$@" || true; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# AlmaLinux tiene particularidades propias (ver lib/almalinux.sh); Debian y Fedora no pasan por ellas.
+is_alma() { [[ "${OS_ID:-}" == "almalinux" ]]; }
 
 # ---------- Interacción ----------
 

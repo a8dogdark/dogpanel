@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { dbIdentSchema, fileModeSchema, fileNameSchema, relPathSchema, servicePasswordSchema, type DatabaseDTO, type DbUserDTO, type FileEntry } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, notFound, parse } from '../lib/errors.js';
 import { randomServicePassword } from '../lib/password.js';
-import { audit, iso } from '../lib/services.js';
-import { accountPrefix, addDiskUsage, enforceLimit, ensureDiskAvailable } from '../lib/accounts.js';
+import { audit, iso, runTask } from '../lib/services.js';
+import { requireFeature } from '../lib/hosting.js';
+import { accountPrefix, addDiskUsage, enforceLimit, ensureDiskAvailable, withAccountLock } from '../lib/accounts.js';
 import { actor, ensureOwned, router, scopeOf, siteFor, uuidParam } from './helpers.js';
 
 const engineSchema = z.enum(['mariadb', 'postgresql']);
@@ -49,14 +50,17 @@ export async function dataRoutes(app: FastifyInstance) {
       // Como cPanel: el nombre real es <prefijo>_<nombre>, así nunca colisiona con otra cuenta.
       if (!/^[a-z0-9_]{1,23}$/.test(b.name)) throw badRequest('Nombre inválido: use minúsculas, números y _ (máx. 23 caracteres)');
       name = `${await accountPrefix(db, scope)}_${b.name}`;
-      await enforceLimit(db, scope, 'databases');
       accountId = scope;
     }
     parse(dbIdentSchema, name);
-    const exists = await db.query('SELECT 1 FROM databases WHERE engine = $1 AND name = $2', [b.engine, name]);
-    if (exists.rows.length) throw conflict('La base de datos ya existe');
-    await app.agent.call('db.create', { engine: b.engine, name }, { actor: actor(req) });
-    await db.query('INSERT INTO databases (engine, name, site_id, account_id) VALUES ($1,$2,$3,$4)', [b.engine, name, b.siteId ?? null, accountId]);
+    await withAccountLock(scope, async () => {
+      if (scope) await requireFeature(db, scope, 'databases');
+      if (scope) await enforceLimit(db, scope, 'databases');
+      const exists = await db.query('SELECT 1 FROM databases WHERE engine = $1 AND name = $2', [b.engine, name]);
+      if (exists.rows.length) throw conflict('La base de datos ya existe');
+      await app.agent.call('db.create', { engine: b.engine, name }, { actor: actor(req) });
+      await db.query('INSERT INTO databases (engine, name, site_id, account_id) VALUES ($1,$2,$3,$4)', [b.engine, name, b.siteId ?? null, accountId]);
+    });
     await audit(db, req, 'databases.create', `${b.engine}/${name}`);
     return reply.status(201).send({ ok: true });
   });
@@ -72,6 +76,48 @@ export async function dataRoutes(app: FastifyInstance) {
     await db.query('DELETE FROM databases WHERE id = $1', [id]);
     await audit(db, req, 'databases.drop', `${d.engine}/${d.name}`);
     return { ok: true };
+  });
+
+  /** Base del solicitante, el sitio donde dejar/leer el volcado y el usuario dueño (PostgreSQL). */
+  async function transferContext(req: FastifyRequest, id: string, siteId: string) {
+    const d = (await db.query<{ engine: 'mariadb' | 'postgresql'; name: string; account_id: string | null }>('SELECT engine, name, account_id FROM databases WHERE id = $1', [id])).rows[0];
+    if (!d) throw notFound('Base de datos');
+    ensureOwned(req, d.account_id, 'Base de datos');
+    const site = await siteFor(db, req, siteId);
+    // El volcado queda al alcance de quien administra ese sitio: deben ser de la misma cuenta.
+    if (site.account_id !== d.account_id) throw badRequest('El sitio y la base de datos deben ser de la misma cuenta');
+    const owner = (
+      await db.query<{ username: string }>(
+        "SELECT u.username FROM database_grants g JOIN database_users u ON u.id = g.user_id WHERE g.database_id = $1 AND g.privileges = 'all' ORDER BY u.username LIMIT 1",
+        [id],
+      )
+    ).rows[0]?.username;
+    return { d, site, owner: owner ?? null };
+  }
+
+  r.post('/databases/:id/export', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ siteId: z.string().uuid() }), req.body);
+    const { d, site } = await transferContext(req, id, b.siteId);
+    await quotaGuard(req);
+    await audit(db, req, 'databases.export', `${d.engine}/${d.name}`);
+    const taskId = await runTask(db, { type: 'db.export', title: `Exportar ${d.name}`, createdBy: actor(req) }, () =>
+      app.agent.call('db.export', { engine: d.engine, name: d.name, slug: site.slug }, { timeoutMs: 3_620_000, actor: actor(req) }),
+    );
+    return { taskId };
+  });
+
+  r.post('/databases/:id/import', 'databases:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ siteId: z.string().uuid(), path: relPathSchema }), req.body);
+    const { d, site, owner } = await transferContext(req, id, b.siteId);
+    if (d.engine === 'postgresql' && !owner) throw badRequest('Asigne primero a la base un usuario con todos los permisos');
+    await quotaGuard(req);
+    await audit(db, req, 'databases.import', `${d.engine}/${d.name}`, true, { path: b.path });
+    const taskId = await runTask(db, { type: 'db.import', title: `Importar en ${d.name}`, createdBy: actor(req) }, () =>
+      app.agent.call('db.import', { engine: d.engine, name: d.name, slug: site.slug, path: b.path, owner }, { timeoutMs: 5_600_000, actor: actor(req) }),
+    );
+    return { taskId };
   });
 
   r.get('/databases/users', 'databases:read', async (req): Promise<DbUserDTO[]> => {
@@ -264,6 +310,27 @@ export async function dataRoutes(app: FastifyInstance) {
     const slug = await slugFor(req, b.siteId);
     await app.agent.call('files.delete', { slug, path: b.path }, { actor: actor(req) });
     await audit(db, req, 'files.delete', `${slug}/${b.path}`);
+    return { ok: true };
+  });
+
+  for (const action of ['copy', 'move'] as const) {
+    r.post(`/files/${action}`, 'files:write', async (req) => {
+      const b = parse(fileQuery.extend({ dest: relPathSchema }), req.body);
+      if (!b.path || !b.dest) throw badRequest('Indique el origen y el destino');
+      const slug = await slugFor(req, b.siteId);
+      if (action === 'copy') await quotaGuard(req);
+      await app.agent.call(`files.${action}`, { slug, path: b.path, dest: b.dest }, { actor: actor(req), timeoutMs: 600_000 });
+      await audit(db, req, `files.${action}`, `${slug}/${b.path}`, true, { dest: b.dest });
+      return { ok: true };
+    });
+  }
+
+  r.post('/files/extract', 'files:write', async (req) => {
+    const b = parse(fileQuery, req.body);
+    const slug = await slugFor(req, b.siteId);
+    await quotaGuard(req);
+    await app.agent.call('files.extract', { slug, path: b.path }, { actor: actor(req), timeoutMs: 620_000 });
+    await audit(db, req, 'files.extract', `${slug}/${b.path}`);
     return { ok: true };
   });
 

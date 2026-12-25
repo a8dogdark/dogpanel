@@ -23,6 +23,7 @@ TPL_DIR="${SCRIPT_DIR}/templates"
 . "${SCRIPT_DIR}/lib/detect.sh"
 . "${SCRIPT_DIR}/lib/packages.sh"
 . "${SCRIPT_DIR}/lib/configure.sh"
+. "${SCRIPT_DIR}/lib/almalinux.sh"
 
 OPT_FORCE=0
 while (( $# )); do
@@ -55,6 +56,7 @@ ACCESS_IP_URL="$ACCESS_IP"
 ALLOWED_SOURCES="$(conf_get DP_ALLOWED)"
 MAX_UPLOAD_MB="$(sed -n 's/^DOGPANEL_MAX_UPLOAD_MB=//p' "$DP_ENV" 2>/dev/null || echo 50)"
 MAX_UPLOAD_MB="${MAX_UPLOAD_MB:-50}"
+PUBLIC_SITE="$(conf_get DP_PUBLIC_SITE 2>/dev/null || true)"
 apply_profile "$PROFILE"
 detect_os
 detect_pkg_manager
@@ -84,7 +86,7 @@ title "Respaldo previo"
 BK="${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${OLD_VERSION}"
 install -d -m 0700 "$BK"
 tar -czf "${BK}/etc-dogpanel.tar.gz" -C / etc/dogpanel 2>>"$DP_LOG_FILE"
-for f in "${DP_UNIT_DIR}/dogpanel-api.service" "${DP_UNIT_DIR}/dogpanel-agent.service" "$DP_NGINX_PANEL" "$DP_NGINX_SITES"; do
+for f in "${DP_UNIT_DIR}/dogpanel-api.service" "${DP_UNIT_DIR}/dogpanel-agent.service" "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_PUBLIC"; do
   [[ -f "$f" ]] && cp -a "$f" "$BK/"
 done
 (cd / && runuser -u "$DP_USER" -- pg_dump -h /var/run/postgresql -Fc -d "$DP_USER") >"${BK}/dogpanel.dump" 2>>"$DP_LOG_FILE" \
@@ -94,6 +96,9 @@ ok "Respaldo en ${BK} (configuración, unidades, Nginx y base de datos)"
 
 ROLLED_BACK=0
 rollback() {
+  # Un fallo dentro de una subshell llega aquí primero: se deja que aborte el script principal,
+  # que es quien debe revertir (si no, la actualización continuaría tras el rollback).
+  (( BASH_SUBSHELL == 0 )) || return 0
   trap - ERR
   [[ "$ROLLED_BACK" == 1 ]] && return
   ROLLED_BACK=1
@@ -104,8 +109,11 @@ rollback() {
   for f in dogpanel-api.service dogpanel-agent.service; do [[ -f "${BK}/${f}" ]] && cp -a "${BK}/${f}" "${DP_UNIT_DIR}/${f}"; done
   [[ -f "${BK}/$(basename "$DP_NGINX_PANEL")" ]] && cp -a "${BK}/$(basename "$DP_NGINX_PANEL")" "$DP_NGINX_PANEL"
   [[ -f "${BK}/$(basename "$DP_NGINX_SITES")" ]] && cp -a "${BK}/$(basename "$DP_NGINX_SITES")" "$DP_NGINX_SITES"
+  if [[ -f "${BK}/$(basename "$DP_NGINX_PUBLIC")" ]]; then cp -a "${BK}/$(basename "$DP_NGINX_PUBLIC")" "$DP_NGINX_PUBLIC"
+  else rm -f "$DP_NGINX_PUBLIC"; restore_stock_default_site; fi
   systemctl daemon-reload || true
-  if (cd / && runuser -u "$DP_USER" -- pg_restore -h /var/run/postgresql --clean --if-exists -d "$DP_USER" "${BK}/dogpanel.dump") >>"$DP_LOG_FILE" 2>&1; then
+  # La copia solo la puede leer root: se entrega por la entrada estándar.
+  if (cd / && runuser -u "$DP_USER" -- pg_restore -h /var/run/postgresql --clean --if-exists -d "$DP_USER") <"${BK}/dogpanel.dump" >>"$DP_LOG_FILE" 2>&1; then
     ok "Base de datos restaurada"
   else
     warn "pg_restore informó errores; revise ${DP_LOG_FILE}. Respaldo: ${BK}/dogpanel.dump"
@@ -120,11 +128,19 @@ trap rollback ERR
 
 # ---------- Actualización ----------
 title "Instalando ${DP_VERSION}"
+# shellcheck disable=SC2046
+pkg_install $(pkgs_hosting) nftables
 install_release
 write_env_file
 write_units
+configure_isolation
 configure_nginx
 configure_selinux
+if [[ "$PUBLIC_SITE" == 1 ]]; then
+  configure_public_site
+  conf_set DP_PUBLIC_DEFAULT_DISABLED "${PUBLIC_DEFAULT_DISABLED:-0}"
+fi
+repair_sites
 install_support_files
 run_migrations
 start_services
@@ -137,6 +153,7 @@ if ! health_check; then
   rollback
 fi
 trap - ERR
+[[ -n "$PUBLIC_SITE" ]] || info "Nuevo: web pública en los puertos 80/443. Para publicarla: sudo bash ${DP_PREFIX}/current/installer/install.sh --public-site"
 ok "Servicios activos y panel respondiendo en https://${ACCESS_IP_URL}:${PANEL_PORT}"
 
 # Conservar las 3 versiones más recientes.

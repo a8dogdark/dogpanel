@@ -1,19 +1,26 @@
 import { useState, type FormEvent } from 'react';
-import type { PlanDTO, SignupSettings } from '@dogpanel/shared';
+import { PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type SignupSettings, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
 import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select } from '../components/ui';
 import { money } from './Public';
 
+const LIMIT_MIN: Partial<Record<string, number>> = { diskMb: 1, appMemoryMb: 64, cpuPercent: 5, ramMb: 64, trafficGb: 1 };
 const LIMIT_FIELDS = [
   ['diskMb', 'Espacio en disco (MB)'],
   ['maxSites', 'Sitios web (dominios principales)'],
+  ['maxApps', 'Aplicaciones Node.js/Python (0 = ninguna)'],
+  ['appMemoryMb', 'Memoria por aplicación (MB; vacío = predeterminada)'],
   ['maxSubdomains', 'Subdominios y alias'],
   ['maxDatabases', 'Bases de datos'],
   ['maxSftp', 'Cuentas SFTP'],
   ['maxCron', 'Tareas cron'],
   ['maxBackups', 'Backups almacenados'],
+  ['cpuPercent', 'CPU de la cuenta (% de un núcleo; 200 = dos núcleos)'],
+  ['ramMb', 'Memoria total de la cuenta (MB)'],
+  ['trafficGb', 'Tráfico mensual (GB)'],
+  ['maxMailboxes', 'Buzones de correo'],
 ] as const;
 type LimitKey = (typeof LIMIT_FIELDS)[number][0];
 
@@ -27,8 +34,11 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>(plan?.billingPeriod ?? 'monthly');
   const [isPublic, setIsPublic] = useState(plan?.public ?? false);
   const [limits, setLimits] = useState<Record<LimitKey, string>>(() =>
-    Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null || plan?.[k] === undefined ? '' : String(plan[k])])) as Record<LimitKey, string>,
+    Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null ? '' : plan?.[k] === undefined ? (k === 'maxApps' ? '0' : '') : String(plan[k])])) as Record<LimitKey, string>,
   );
+  const [disabled, setDisabled] = useState<PlanFeature[]>(plan?.disabledFeatures ?? []);
+  const [phpVersions, setPhpVersions] = useState<string[]>(plan?.phpVersions ?? []);
+  const versions = useQuery<VersionsDTO>('/versions');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -41,6 +51,8 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
       if (!Number.isFinite(cents) || cents < 0) throw new Error('Precio inválido');
       const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, public: isPublic };
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
+      body.disabledFeatures = disabled;
+      body.phpVersions = phpVersions;
       if (plan) await api.patch(`/plans/${plan.id}`, body);
       else await api.post('/plans', body);
       onDone();
@@ -75,10 +87,33 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
         <div className="grid grid--2">
           {LIMIT_FIELDS.map(([k, label]) => (
             <Field key={k} label={label} hint="Vacío = ilimitado">
-              {(id) => <Input id={id} type="number" min={k === 'diskMb' ? 1 : 0} value={limits[k]} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} placeholder="Ilimitado" />}
+              {(id) => <Input id={id} type="number" min={LIMIT_MIN[k] ?? 0} value={limits[k]} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} placeholder="Ilimitado" />}
             </Field>
           ))}
         </div>
+        <fieldset className="field">
+          <legend className="small muted">Funciones incluidas</legend>
+          <div className="grid grid--3">
+            {PLAN_FEATURES.map((feat) => (
+              <Checkbox
+                key={feat}
+                label={PLAN_FEATURE_LABEL[feat]}
+                checked={!disabled.includes(feat)}
+                onChange={(on) => setDisabled(on ? disabled.filter((x) => x !== feat) : [...disabled, feat])}
+              />
+            ))}
+          </div>
+        </fieldset>
+        {versions.data && versions.data.php.length > 0 && (
+          <fieldset className="field">
+            <legend className="small muted">Versiones de PHP permitidas (ninguna marcada = todas)</legend>
+            <div className="row">
+              {versions.data.php.map((v) => (
+                <Checkbox key={v} label={`PHP ${v}`} checked={phpVersions.includes(v)} onChange={(on) => setPhpVersions(on ? [...phpVersions, v] : phpVersions.filter((x) => x !== v))} />
+              ))}
+            </div>
+          </fieldset>
+        )}
         {plan && plan.accounts > 0 && <Alert level="info">Los cambios se aplican de inmediato a las {plan.accounts} cuenta(s) que usan este plan.</Alert>}
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
@@ -200,7 +235,10 @@ export function PlansPage() {
                       <div>{p.public ? <Badge tone="ok" plain>público</Badge> : <Badge plain>oculto</Badge>}</div>
                     </td>
                     <td>{limitText(p.diskMb, ' MB')}</td>
-                    <td>{limitText(p.maxSites)}</td>
+                    <td>
+                      {limitText(p.maxSites)}
+                      <div className="small faint">{limitText(p.maxApps)} apps</div>
+                    </td>
                     <td>{limitText(p.maxSubdomains)}</td>
                     <td>{limitText(p.maxDatabases)}</td>
                     <td>{limitText(p.maxSftp)}</td>

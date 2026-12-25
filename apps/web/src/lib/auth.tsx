@@ -61,6 +61,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={{ me, loading, login, logout, refresh, can }}>{children}</Ctx.Provider>;
 }
 
+/** Sesión si la hay; la web pública se muestra sin AuthProvider. */
+export function useOptionalAuth(): AuthState | null {
+  return useContext(Ctx);
+}
+
 export function useAuth(): AuthState {
   const c = useContext(Ctx);
   if (!c) throw new Error('useAuth fuera de AuthProvider');

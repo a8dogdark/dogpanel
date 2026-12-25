@@ -14,6 +14,7 @@ import { SftpPage } from './pages/Sftp';
 import { BackupsPage } from './pages/Backups';
 import { CronPage } from './pages/Cron';
 import { LogsPage } from './pages/Logs';
+import { MailPage } from './pages/Mail';
 import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
 import { SecurityPage } from './pages/Security';
 import { UsersPage } from './pages/Users';
@@ -65,6 +66,7 @@ export function App() {
     ['/files', 'files:read', <FilesPage />],
     ['/databases', 'databases:read', <DatabasesPage />],
     ['/sftp', 'sftp:read', <SftpPage />],
+    ['/mail', 'mail:read', <MailPage />],
     ['/backups', 'backups:read', <BackupsPage />],
     ['/cron', 'cron:read', <CronPage />],
     ['/logs', 'logs:read', <LogsPage />],

@@ -166,4 +166,18 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST /users` | `{username, email?, role: admin\|operator\|viewer, password, mustChangePassword?}` |
 | `PATCH /users/:id` | `{email?, role?, isActive?, password?}` |
 
+### Hosting de clientes
+
+| Método y ruta | Cuerpo |
+|---|---|
+| `GET /versions` | versiones de PHP/Node instaladas y componentes (el cliente ve las de su plan) |
+| `POST /versions/php` · `POST /versions/node` | `{version, extensions?}` → `{taskId}` (software:write) |
+| `GET /sites/:id/logs/:kind` | `access` \| `error` \| `app` \| `php-error` \| `apache-error` |
+| `POST /ssl/:id/custom` | `{certificate, privateKey}` (PEM) |
+| `POST /databases/:id/export` · `/import` | `{siteId}` · `{siteId, path}` → `{taskId}` |
+| `GET/POST /mail`, `PATCH/DELETE /mail/:id` | `{address, password?, quotaMb}` |
+| `GET /mail/dns/:domain` | registros MX, SPF, DKIM y DMARC |
+
+`POST/PATCH /sites` admiten `webServer` (`nginx`\|`apache`), `nodeVersion` y `phpSettings`; los planes, `cpuPercent`, `ramMb`, `trafficGb`, `disabledFeatures`, `phpVersions` y `maxMailboxes`.
+
 Los tipos TypeScript de las respuestas están en `packages/shared/src/api-types.ts`.

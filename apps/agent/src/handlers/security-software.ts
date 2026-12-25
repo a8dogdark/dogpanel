@@ -1,8 +1,11 @@
+import { promises as fs } from 'node:fs';
 import type { ListeningPort, SoftwareComponent } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
+import { runTransient } from '../transient.js';
 import { hasBinary } from '../exec.js';
 import { detectFirewall } from './system.js';
 import { detectPhpVersions } from '../platform.js';
+import { components as readComponents } from './dnsmail.js';
 
 // ───────────────────────────── Firewall ─────────────────────────────
 
@@ -142,6 +145,14 @@ const COMPONENTS: Component[] = [
   { id: 'openssl', label: 'OpenSSL', probe: { bin: 'openssl', args: ['version'] }, parse: first(/OpenSSL ([\w.]+)/), packages: { debian: ['openssl'], rhel: ['openssl'] } },
 ];
 
+/** Componentes opcionales: los instala installer/component.sh, la única implementación. */
+const OPTIONAL: Array<{ id: string; label: string; key: string }> = [
+  { id: 'apache', label: 'Apache (por sitio)', key: 'APACHE' },
+  { id: 'dbadmin', label: 'phpMyAdmin y Adminer', key: 'DBADMIN' },
+  { id: 'dns', label: 'Servidor DNS (BIND)', key: 'DNS' },
+  { id: 'mail', label: 'Correo (Postfix, Dovecot, Rspamd)', key: 'MAIL' },
+];
+
 export async function softwareDetect(ctx: Ctx): Promise<{ components: SoftwareComponent[]; phpVersions: string[]; packageManager: string }> {
   const components: SoftwareComponent[] = [];
   for (const c of COMPONENTS) {
@@ -155,28 +166,92 @@ export async function softwareDetect(ctx: Ctx): Promise<{ components: SoftwareCo
     }
     components.push({ id: c.id, label: c.label, installed, version, installable: ctx.platform.family !== 'unknown' });
   }
+  const installedOptional = await readComponents(ctx);
+  for (const o of OPTIONAL) {
+    components.push({ id: o.id, label: o.label, installed: Boolean(installedOptional[o.key]), version: null, installable: ctx.platform.family !== 'unknown' });
+  }
   return { components, phpVersions: await detectPhpVersions(ctx.platform), packageManager: ctx.platform.packageManager };
 }
 
+/** Flujos de módulos de AlmaLinux cuyas versiones por defecto están obsoletas. */
+const ALMA_STREAMS: Record<string, Record<string, string>> = {
+  '8': { php: 'php:8.2', nodejs: 'nodejs:22', mariadb: 'mariadb:10.11' },
+  '9': { php: 'php:8.2', nodejs: 'nodejs:22' },
+};
+
+/**
+ * dnf se lanza como unidad transitoria: el agente lleva NoNewPrivileges y, con él, SELinux
+ * impide ejecutar los scripts de los paquetes (la instalación terminaba en error).
+ */
+async function dnf(ctx: Ctx, args: string[], opts: { allowFailure?: boolean; timeoutMs: number }) {
+  const r = await runTransient(ctx, [], ['dnf', ...args], opts.timeoutMs);
+  if (r.code !== 0 && !opts.allowFailure) {
+    throw new AgentError('EXEC_FAILED', `dnf falló: ${(r.stdout + r.stderr).trim().split('\n').slice(-5).join('\n')}`);
+  }
+  return r;
+}
+
+/** Habilita repositorios/módulos necesarios en AlmaLinux y devuelve los paquetes a instalar. */
+async function prepareAlmaInstall(ctx: Ctx, component: string, pkgs: string[]): Promise<string[]> {
+  if (component === 'certbot' || component === 'fail2ban') {
+    await dnf(ctx, ['install', '-y', '-q', 'epel-release'], { timeoutMs: 600_000 });
+  }
+  const stream = ALMA_STREAMS[ctx.platform.osVersion.split('.')[0] ?? '']?.[component];
+  if (stream) {
+    // Falla si el administrador ya habilitó otro flujo: se respeta su elección.
+    await dnf(ctx, ['module', 'enable', '-y', '-q', stream], { allowFailure: true, timeoutMs: 600_000 });
+  }
+  if (component === 'php') return [...pkgs, 'php-pecl-zip'];
+  if (component === 'fail2ban') {
+    // El metapaquete arrastra firewalld; solo se usa si firewalld ya está en marcha.
+    const fw = await ctx.exec.run('systemctl', ['is-active', 'firewalld.service'], { allowFailure: true });
+    return fw.stdout.trim() === 'active' ? pkgs : ['fail2ban-server'];
+  }
+  return pkgs;
+}
+
+/** El paquete de RHEL escucha en todas las interfaces; las bases de los clientes son locales. */
+async function bindMariadbLocal(): Promise<void> {
+  const dir = '/etc/my.cnf.d';
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const file of ['/etc/my.cnf', ...names.map((n) => `${dir}/${n}`)]) {
+    if (/^\s*(bind-address|skip-networking)/m.test(await fs.readFile(file, 'utf8').catch(() => ''))) return;
+  }
+  await fs.writeFile(`${dir}/zz-dogpanel.cnf`, '# DOGPANEL: solo conexiones locales.\n[mysqld]\nbind-address=127.0.0.1\n', { mode: 0o644 });
+}
+
 export async function softwareInstall(ctx: Ctx, p: { component: string }) {
+  if (OPTIONAL.some((o) => o.id === p.component)) {
+    const script = `${process.env.DOGPANEL_INSTALLER_DIR ?? '/opt/dogpanel/current/installer'}/component.sh`;
+    const r = await runTransient(ctx, [], ['/usr/bin/env', 'bash', script, 'add', p.component], 1_800_000);
+    if (r.code !== 0) throw new AgentError('EXEC_FAILED', (r.stdout + r.stderr).trim().split('\n').slice(-6).join('\n'));
+    return { installed: p.component, packages: [], dryRun: r.dryRun };
+  }
   const c = COMPONENTS.find((x) => x.id === p.component);
   if (!c) throw new AgentError('NOT_ALLOWED', 'Componente no permitido');
   const fam = ctx.platform.family;
   if (fam === 'unknown') throw new AgentError('UNSUPPORTED', 'Gestor de paquetes no soportado');
-  const pkgs = c.packages[fam];
+  let pkgs = c.packages[fam];
   let r;
   if (fam === 'debian') {
     const env = { DEBIAN_FRONTEND: 'noninteractive' };
     await ctx.exec.run('apt-get', ['update', '-q'], { mutating: true, env, timeoutMs: 600_000 });
     r = await ctx.exec.run('apt-get', ['install', '-y', '-q', '--no-install-recommends', ...pkgs], { mutating: true, env, timeoutMs: 1_800_000 });
   } else {
-    r = await ctx.exec.run('dnf', ['install', '-y', '-q', ...pkgs], { mutating: true, timeoutMs: 1_800_000 });
+    if (ctx.platform.osId === 'almalinux') pkgs = await prepareAlmaInstall(ctx, c.id, pkgs);
+    r = await dnf(ctx, ['install', '-y', '-q', ...pkgs], { timeoutMs: 1_800_000 });
     if (c.id === 'postgresql') {
       await ctx.exec.run('postgresql-setup', ['--initdb'], { mutating: true, allowFailure: true });
     }
   }
+  if (c.id === 'mariadb' && fam === 'rhel' && ctx.config.mode === 'production') await bindMariadbLocal();
   if (c.service) {
     await ctx.exec.run('systemctl', ['enable', '--now', `${c.service[fam]}.service`], { mutating: true, allowFailure: true });
+  }
+  if (ctx.platform.osId === 'almalinux') {
+    // Los paquetes RPM no activan sus servicios al instalarse.
+    const unit = c.id === 'php' ? 'php-fpm.service' : c.id === 'certbot' ? 'certbot-renew.timer' : null;
+    if (unit) await ctx.exec.run('systemctl', ['enable', '--now', unit], { mutating: true, allowFailure: true });
   }
   return { installed: c.id, packages: pkgs, dryRun: r.dryRun };
 }

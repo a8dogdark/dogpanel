@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { siteSpecSchema } from './sites.js';
+import { dnsZoneSchema, mailboxSpecSchema } from './dnsmail.js';
 import {
   cronCommandSchema,
   dbIdentSchema,
@@ -58,6 +60,8 @@ export const AGENT_ACTIONS = {
   'sites.remove': z.object({ slug: slugSchema, deleteFiles: z.boolean().default(false) }).strict(),
   'sites.status': site,
   'sites.usage': site,
+  'sites.traffic': site,
+  'account.apply': z.object({ account: accountLimitsSchema }).strict(),
   'nginx.test': z.object({}).strict(),
   'nginx.reload': z.object({}).strict(),
   'nginx.status': z.object({}).strict(),
@@ -65,6 +69,25 @@ export const AGENT_ACTIONS = {
   // Aplicaciones de proceso
   'apps.control': z.object({ slug: slugSchema, action: z.enum(['start', 'stop', 'restart', 'status']) }).strict(),
   'apps.wordpressInstall': z.object({ slug: slugSchema }).strict(),
+  'apps.install': z
+    .object({
+      slug: slugSchema,
+      runtime: z.enum(['node', 'python']),
+      memoryMb: z.number().int().min(64).max(65536).nullable().default(null),
+      nodeVersion: z.enum(NODE_VERSIONS).nullable().default(null),
+      account: accountLimitsSchema.nullable().default(null),
+    })
+    .strict(),
+
+  // DNS y correo (componentes opcionales)
+  'dns.sync': z.object({ zones: z.array(dnsZoneSchema).max(2000) }).strict(),
+  'mail.hash': z.object({ password: servicePasswordSchema }).strict(),
+  'mail.sync': z.object({ mailboxes: z.array(mailboxSpecSchema).max(20000) }).strict(),
+
+  // Versiones y extensiones
+  'versions.status': z.object({}).strict(),
+  'versions.nodeInstall': z.object({ version: z.enum(NODE_VERSIONS) }).strict(),
+  'versions.phpInstall': z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]) }).strict(),
 
   // Bases de datos
   'db.status': z.object({}).strict(),
@@ -78,6 +101,8 @@ export const AGENT_ACTIONS = {
     .object({ engine, database: dbIdentSchema, username: dbIdentSchema, privileges: z.enum(['all', 'readonly']) })
     .strict(),
   'db.revoke': z.object({ engine, database: dbIdentSchema, username: dbIdentSchema }).strict(),
+  'db.export': z.object({ engine, name: dbIdentSchema, slug: slugSchema }).strict(),
+  'db.import': z.object({ engine, name: dbIdentSchema, slug: slugSchema, path: relPathSchema, owner: dbIdentSchema.nullable().default(null) }).strict(),
 
   // Administrador de archivos (confinado a la carpeta de cada sitio)
   'files.list': fileTarget,
@@ -89,11 +114,17 @@ export const AGENT_ACTIONS = {
   'files.rename': fileTarget.extend({ newName: fileNameSchema }).strict(),
   'files.delete': fileTarget,
   'files.chmod': fileTarget.extend({ mode: fileModeSchema }).strict(),
+  'files.copy': fileTarget.extend({ dest: relPathSchema }).strict(),
+  'files.move': fileTarget.extend({ dest: relPathSchema }).strict(),
+  'files.extract': fileTarget,
 
   // SSL
   'ssl.issue': z.object({ slug: slugSchema, domains: z.array(domainSchema).min(1).max(50), email: z.string().email().nullable() }).strict(),
   'ssl.renew': z.object({}).strict(),
-  'ssl.status': z.object({ domain: domainSchema }).strict(),
+  'ssl.status': z.object({ domain: domainSchema, slug: slugSchema.optional() }).strict(),
+  'ssl.custom': z
+    .object({ slug: slugSchema, domain: domainSchema, certificate: z.string().min(100).max(200_000), privateKey: z.string().min(100).max(20_000) })
+    .strict(),
 
   // SFTP
   'sftp.create': z.object({ username: unixUserSchema, slug: slugSchema, password: servicePasswordSchema }).strict(),
@@ -118,6 +149,10 @@ export const AGENT_ACTIONS = {
       slug: slugSchema.nullable(),
       restoreFiles: z.boolean(),
       restoreDatabases: z.boolean(),
+      /** Usuario propietario de cada base PostgreSQL: la restauración se ejecuta con sus permisos. */
+      owners: z.record(dbIdentSchema, dbIdentSchema).default({}),
+      /** Pedida por un cliente: nunca se ejecuta un volcado como superusuario. */
+      restricted: z.boolean().default(false),
     })
     .strict(),
   'backup.delete': z.object({ id: z.string().regex(/^[a-zA-Z0-9-]{8,64}$/) }).strict(),
@@ -127,7 +162,17 @@ export const AGENT_ACTIONS = {
     .object({
       jobs: z
         .array(
-          z.object({ id: z.string().uuid(), slug: slugSchema, schedule: cronExpr, command: cronCommandSchema, enabled: z.boolean() }).strict(),
+          z
+            .object({
+              id: z.string().uuid(),
+              slug: slugSchema,
+              schedule: cronExpr,
+              command: cronCommandSchema,
+              enabled: z.boolean(),
+              account: accountLimitsSchema.nullable().optional(),
+              readOnly: z.boolean().optional(),
+            })
+            .strict(),
         )
         .max(500),
     })

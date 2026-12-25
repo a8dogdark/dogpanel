@@ -19,7 +19,9 @@ const SECTIONS: Array<{ title: string; tiles: Tile[] }> = [
     title: 'Sitios web y dominios',
     tiles: [
       { to: '/sites', label: 'Sitios web', icon: 'globe', hint: 'Dominios principales y su configuración', keywords: 'php versión wordpress html' },
+      { to: '/apps', label: 'Aplicaciones', icon: 'app', hint: 'Arranque sus aplicaciones Node.js y Python', keywords: 'node python npm pip dependencias' },
       { to: '/domains', label: 'Dominios', icon: 'dns', hint: 'Subdominios y alias', keywords: 'subdominio alias addon' },
+      { to: '/mail', label: 'Correo', icon: 'mail', hint: 'Buzones de sus dominios', keywords: 'email correo imap smtp buzón' },
       { to: '/ssl', label: 'SSL / TLS', icon: 'lock', hint: 'Certificados gratuitos Let’s Encrypt', keywords: 'https certificado candado' },
     ],
   },
@@ -127,11 +129,13 @@ export function ClientHomePage() {
         <div className="grid grid--counts">
           <Stat label="Espacio en disco" used={usage.diskBytes} max={diskMax} text={`${formatBytes(usage.diskBytes)}${diskMax === null ? ' / ∞' : ` / ${formatBytes(diskMax)}`}`} />
           <Stat label="Sitios web" used={usage.sites} max={plan.maxSites} />
+          <Stat label="Aplicaciones Node/Python" used={usage.apps} max={plan.maxApps} />
           <Stat label="Subdominios y alias" used={usage.subdomains} max={plan.maxSubdomains} />
           <Stat label="Bases de datos" used={usage.databases} max={plan.maxDatabases} />
           <Stat label="Cuentas SFTP" used={usage.sftp} max={plan.maxSftp} />
           <Stat label="Tareas cron" used={usage.cron} max={plan.maxCron} />
           <Stat label="Backups" used={usage.backups} max={plan.maxBackups} />
+          <Stat label="Tráfico del mes" used={usage.trafficBytes} max={null} text={`${formatBytes(usage.trafficBytes)}${plan.trafficGb === null ? ' / ∞' : ` / ${plan.trafficGb} GB`}`} />
         </div>
         {diskMax !== null && <div style={{ marginTop: 12 }}><Meter value={usage.diskBytes} max={diskMax} /></div>}
       </Card>

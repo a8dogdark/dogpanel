@@ -231,7 +231,8 @@ function SchedulesTab() {
 }
 
 export function BackupsPage() {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
+  const isClient = me?.user.role === 'client';
   const [tab, setTab] = useState<'list' | 'schedules'>('list');
   const q = useQuery<BackupDTO[]>('/backups', { interval: 15_000 });
   const [creating, setCreating] = useState(false);
@@ -329,7 +330,7 @@ export function BackupsPage() {
                               >
                                 Verificar
                               </Button>
-                              {can('backups:restore') && (
+                              {(can('backups:restore') || (isClient && b.includeFiles && b.siteId)) && (
                                 <Button size="sm" icon="restart" onClick={() => setRestore(b)}>
                                   Restaurar
                                 </Button>
@@ -359,7 +360,7 @@ export function BackupsPage() {
           onConfirm={async () => {
             const { taskId } = await api.post<{ taskId: string }>(`/backups/${restore.id}/restore`, {
               restoreFiles: restoreFiles && restore.includeFiles,
-              restoreDatabases: restoreDbs && restore.databases.length > 0,
+              restoreDatabases: !isClient && restoreDbs && restore.databases.length > 0,
               confirm: 'RESTAURAR',
             });
             toast.info('Restauración en curso…');
@@ -369,7 +370,7 @@ export function BackupsPage() {
           }}
         >
           {restore.includeFiles && <Checkbox label="Restaurar archivos del sitio" checked={restoreFiles} onChange={setRestoreFiles} />}
-          {restore.databases.length > 0 && <Checkbox label="Restaurar bases de datos" checked={restoreDbs} onChange={setRestoreDbs} />}
+          {!isClient && restore.databases.length > 0 && <Checkbox label="Restaurar bases de datos" checked={restoreDbs} onChange={setRestoreDbs} />}
         </ConfirmDialog>
       )}
       {del && (

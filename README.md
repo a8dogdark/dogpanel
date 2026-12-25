@@ -2,19 +2,20 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.0, desarrollo completo, pendiente de validación en servidor real.** Todo el código está implementado y probado localmente (ver [Pruebas](#pruebas)). Las acciones privilegiadas del sistema (Nginx, systemd, certbot, useradd, firewall, gestores de paquetes) se han probado en **modo sandbox** y deben validarse en un VPS de laboratorio antes de usarse en producción. Consulte [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+> Estado: **1.0.0**. Probado en máquinas virtuales x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi ni ARM, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
 | Módulo | Qué hace |
 |---|---|
 | Dashboard | CPU, RAM, disco, red (en vivo + historial de 24 h), servicios, alertas, actividad reciente |
-| Sitios web | Crear/editar/desactivar/eliminar sitios, document root, vhost Nginx validado con `nginx -t` y revertido si falla |
-| Aplicaciones | Node.js y Python (servicio systemd aislado por sitio), PHP/Laravel/WordPress (pool PHP-FPM por sitio), React/SPA, proxy inverso. Instalación de WordPress verificada por checksum |
-| Dominios y DNS | Alias y subdominios; zona DNS con exportación en formato BIND |
-| SSL | Let's Encrypt (certbot, HTTP-01), renovación, estado y expiración |
+| Sitios web | Crear/editar/desactivar/eliminar sitios, Nginx o Apache por sitio, versión de PHP y ajustes por sitio, registros. Configuración validada y revertida si falla |
+| Aplicaciones | Node.js (versión por sitio) y Python (servicio systemd aislado), PHP/Laravel/WordPress (PHP-FPM propio por sitio), React/SPA, proxy inverso |
+| Dominios y DNS | Alias y subdominios; zonas DNS por cliente, publicadas con BIND si se instala |
+| Correo (opcional) | Buzones por dominio con cuota, IMAP/SMTP, antispam y DKIM (Postfix, Dovecot, Rspamd) |
+| SSL | Let's Encrypt (certbot, HTTP-01), renovación, certificados propios, estado y expiración |
 | Archivos | Explorador confinado a cada sitio: subir, descargar, editar, renombrar, eliminar, permisos |
-| Bases de datos | MariaDB/MySQL y PostgreSQL: bases, usuarios, permisos (todo / solo lectura), estado |
+| Bases de datos | PostgreSQL y MariaDB/MySQL: bases, usuarios, permisos, importar y exportar; phpMyAdmin y Adminer opcionales |
 | SFTP | Cuentas enjauladas (chroot) por sitio, sin shell |
 | Backups | Archivos + BD, SHA-256, verificación, restauración, programación cron y retención |
 | Cron | Tareas por sitio (nunca como root) con historial de ejecuciones y código de salida |
@@ -23,13 +24,13 @@ Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Ng
 | Servicios | Estado, inicio/parada/reinicio y diagnóstico de servicios permitidos |
 | Software | Detección de versiones e instalación de componentes desde los repositorios oficiales |
 | Usuarios | Usuarios del panel con roles (admin / operator / viewer) |
-| Cuentas de hosting | Planes con límites, cuentas de cliente con su propio panel de iconos (estilo cPanel), suspensión y cuota de disco. Ver [docs/ACCOUNTS.md](docs/ACCOUNTS.md) |
+| Cuentas de hosting | Planes con límites de CPU, memoria, disco, tráfico y cantidades; funciones y versiones por plan; panel propio del cliente. Ver [docs/HOSTING.md](docs/HOSTING.md) |
 
 Interfaz propia en React con CSS escrito a mano (sin frameworks CSS), tema claro/oscuro y diseño responsive.
 
 ## Arquitectura en una línea
 
-`Navegador ⇄ Nginx :8443 (TLS) ⇄ API Fastify (127.0.0.1, usuario dogpanel) ⇄ socket Unix + HMAC ⇄ Agente (root, solo acciones permitidas)`
+`Visitante ⇄ Nginx :80/:443 (web pública)` · `Navegador ⇄ Nginx :8443 (TLS) ⇄ API Fastify (127.0.0.1, usuario dogpanel) ⇄ socket Unix + HMAC ⇄ Agente (root, solo acciones permitidas)`
 
 Detalles: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -62,7 +63,7 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 `pnpm dev` crea el usuario `admin` y muestra su contraseña en la consola (o use `DOGPANEL_DEV_ADMIN_PASSWORD` en `.env`). Más detalles: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-## Instalación en un servidor
+## Instalación en un servidor Debian / Ubuntu / Raspberry Pi
 
 ```bash
 # En su equipo:
@@ -81,6 +82,43 @@ bash installer/install.sh
 
 Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
+## Instalación en un servidor AlmaLinux 8 / 9 / 10
+
+Procedimiento para sistemas basados en **RPM y DNF**. Se usa el mismo instalador (`installer/install.sh`), que detecta AlmaLinux y su versión en `/etc/os-release`.
+
+```bash
+# En su servidor AlmaLinux (como root):
+mkdir -p /root/dogpanel-install
+cd /root/dogpanel-install
+command -v curl >/dev/null || dnf install -y curl
+dnf install -y unzip
+curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
+unzip dogpanel.zip
+rm dogpanel.zip
+cd dogpanel-main
+chmod +x installer/install.sh
+bash installer/install.sh
+```
+
+> `curl` solo se instala si falta: AlmaLinux 9 trae `curl-minimal`, y `dnf install curl` entra en conflicto con él.
+
+Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md#almalinux).
+
+Con `firewalld` activo, el instalador abre el puerto del panel y, si publica la web pública, también `http` y `https`.
+
+## Componentes opcionales
+
+El instalador base no incluye Apache, MariaDB, phpMyAdmin, DNS ni correo. Se añaden con `sudo dogpanel component add <apache|mariadb|dbadmin|dns|mail>` o al instalar con `--components`. Memoria necesaria y requisitos externos en [docs/HOSTING.md](docs/HOSTING.md).
+
+## Web pública (puertos 80 y 443)
+
+Además del panel, el instalador publica en `http://IP_DEL_SERVIDOR` (y en cualquier nombre que apunte al servidor y no sea un sitio alojado) una página que presenta DOGPANEL y sus planes. Igual en todas las distribuciones; para no publicarla: `--no-public-site`.
+
+- El panel sigue en `https://IP_DEL_SERVIDOR:8443`; la web pública no expone el inicio de sesión ni la API de administración.
+- Los planes aparecen cuando el administrador activa el registro y marca planes como públicos (**Planes**). Mientras tanto se muestra la presentación.
+- El registro y el pago se hacen siempre por HTTPS (443, con el certificado del panel; sustitúyalo por uno de una CA para evitar el aviso del navegador).
+- En un servidor ya instalado: `sudo bash installer/install.sh --public-site` desde el paquete nuevo.
+
 ## Comandos
 
 | Comando | Descripción |
@@ -95,18 +133,16 @@ Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.
 
 ## Pruebas
 
-| Conjunto | Resultado (local) |
+| Conjunto | Resultado (2026-12-25) |
 |---|---|
-| Unitarias (validadores, cron, RBAC, vhosts, protocolo, path traversal, HMAC, scrypt) | 90 ✓ |
-| Integración agente (socket real, firma, replay, sandbox, archivos, backups, cron, logs) | 15 ✓ |
-| Integración API (auth, CSRF, RBAC, bloqueo, sitios, DNS, archivos, BD, cron, backups, auditoría) | 24 ✓ |
-| Instalador (70 aserciones en bash + ShellCheck + `--check`) | 3 ✓ |
-| **Total Vitest** | **132 ✓** |
+| Vitest (unitarias, integración, dos clientes, instalador) | 212 ✓ |
+| Funciones del instalador en bash (+ ShellCheck) | 134 ✓ |
 | E2E Playwright (Chromium) | 6 ✓ |
+| Máquinas virtuales: Debian 13, Ubuntu 24.04, AlmaLinux 8/9/10 | 64 comprobaciones entre dos clientes en cada una ✓ |
 
 ## Documentación
 
-[Arquitectura](docs/ARCHITECTURE.md) · [Desarrollo](docs/DEVELOPMENT.md) · [Configuración y variables](docs/CONFIGURATION.md) · [Instalación en VPS](docs/INSTALLATION.md) · [Actualización](docs/UPDATE.md) · [Desinstalación](docs/UNINSTALL.md) · [Seguridad](docs/SECURITY.md) · [API](docs/API.md) · [Agente](docs/AGENT.md) · [Base de datos](docs/DATABASE.md) · [Compatibilidad](docs/COMPATIBILITY.md) · [Backups y recuperación](docs/BACKUPS.md) · [Guía de administración](docs/ADMIN-GUIDE.md) · [Solución de problemas](docs/TROUBLESHOOTING.md)
+[Hosting de clientes](docs/HOSTING.md) · [Arquitectura](docs/ARCHITECTURE.md) · [Desarrollo](docs/DEVELOPMENT.md) · [Configuración y variables](docs/CONFIGURATION.md) · [Instalación en VPS](docs/INSTALLATION.md) · [Actualización](docs/UPDATE.md) · [Desinstalación](docs/UNINSTALL.md) · [Seguridad](docs/SECURITY.md) · [API](docs/API.md) · [Agente](docs/AGENT.md) · [Base de datos](docs/DATABASE.md) · [Compatibilidad](docs/COMPATIBILITY.md) · [Backups y recuperación](docs/BACKUPS.md) · [Guía de administración](docs/ADMIN-GUIDE.md) · [Solución de problemas](docs/TROUBLESHOOTING.md)
 
 ## Licencia
 

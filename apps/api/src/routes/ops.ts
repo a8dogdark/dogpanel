@@ -11,11 +11,13 @@ import {
   type CronJobDTO,
   type SftpAccountDTO,
 } from '@dogpanel/shared';
-import { applyRetention, performBackup } from '../lib/backup-runner.js';
-import { badRequest, conflict, notFound, parse } from '../lib/errors.js';
+import { applyRetention, makeRoomForScheduled, performBackup } from '../lib/backup-runner.js';
+import { badRequest, conflict, HttpError, notFound, parse } from '../lib/errors.js';
 import { randomServicePassword } from '../lib/password.js';
+import { can } from '@dogpanel/shared';
 import { audit, iso, runTask } from '../lib/services.js';
-import { accountPrefix, enforceLimit } from '../lib/accounts.js';
+import { requireFeature } from '../lib/hosting.js';
+import { accountPrefix, enforceLimit, withAccountLock } from '../lib/accounts.js';
 import { actor, ensureOwned, getSite, router, scopeOf, siteFor, uuidParam } from './helpers.js';
 
 const cronExpr = z.string().trim().max(100).refine(isValidCron, 'Expresión cron inválida');
@@ -70,14 +72,17 @@ export async function opsRoutes(app: FastifyInstance) {
     if (scope) {
       if (!/^[a-z0-9_-]{1,22}$/.test(b.username)) throw badRequest('Usuario inválido: use minúsculas, números, _ y - (máx. 22 caracteres)');
       username = `${await accountPrefix(db, scope)}_${b.username}`;
-      await enforceLimit(db, scope, 'sftp');
     }
     parse(unixUserSchema.refine((u) => !u.startsWith('dp_'), 'El prefijo dp_ está reservado'), username);
     const password = b.password ?? (b.generate ? randomServicePassword() : null);
     if (!password) throw badRequest('Indique una contraseña o solicite generarla');
-    if ((await db.query('SELECT 1 FROM sftp_accounts WHERE username = $1', [username])).rows.length) throw conflict('La cuenta ya existe');
-    await app.agent.call('sftp.create', { username, slug: site.slug, password }, { actor: actor(req) });
-    await db.query('INSERT INTO sftp_accounts (username, site_id) VALUES ($1,$2)', [username, b.siteId]);
+    await withAccountLock(scope, async () => {
+      if (scope) await requireFeature(db, scope, 'sftp');
+      if (scope) await enforceLimit(db, scope, 'sftp');
+      if ((await db.query('SELECT 1 FROM sftp_accounts WHERE username = $1', [username])).rows.length) throw conflict('La cuenta ya existe');
+      await app.agent.call('sftp.create', { username, slug: site.slug, password }, { actor: actor(req) });
+      await db.query('INSERT INTO sftp_accounts (username, site_id) VALUES ($1,$2)', [username, b.siteId]);
+    });
     await audit(db, req, 'sftp.create', username, true, { site: site.domain });
     return reply.status(201).send({ ok: true, generatedPassword: b.password ? null : password, username });
   });
@@ -152,13 +157,24 @@ export async function opsRoutes(app: FastifyInstance) {
         const own = await db.query('SELECT 1 FROM databases WHERE id = ANY($1::uuid[]) AND account_id = $2', [b.databaseIds, scope]);
         if (own.rows.length !== new Set(b.databaseIds).size) throw notFound('Base de datos');
       }
-      await enforceLimit(db, scope, 'backups');
     }
     await audit(db, req, 'backups.create', b.siteId ?? 'databases', true, { databases: b.databaseIds.length });
-    const taskId = await runTask(db, { type: 'backup.create', title: 'Crear backup', createdBy: actor(req) }, () =>
-      performBackup(db, app.agent, { ...b, kind: 'manual', accountId: scope, actor: actor(req) }),
-    );
-    return { taskId };
+    // El límite se comprueba con el candado tomado hasta que el backup queda registrado.
+    return withAccountLock(scope, async () => {
+      if (scope) await requireFeature(db, scope, 'backups');
+      if (scope) await enforceLimit(db, scope, 'backups');
+      let registered!: () => void;
+      const onRegistered = new Promise<void>((resolve) => (registered = resolve));
+      const taskId = await runTask(db, { type: 'backup.create', title: 'Crear backup', createdBy: actor(req) }, async () => {
+        try {
+          return await performBackup(db, app.agent, { ...b, kind: 'manual', accountId: scope, actor: actor(req), onRegistered: registered });
+        } finally {
+          registered();
+        }
+      });
+      await onRegistered;
+      return { taskId };
+    });
   });
 
   r.post('/backups/:id/verify', 'backups:read', async (req) => {
@@ -173,18 +189,37 @@ export async function opsRoutes(app: FastifyInstance) {
     return out;
   });
 
-  r.post('/backups/:id/restore', 'backups:restore', async (req) => {
+  r.post('/backups/:id/restore', 'backups:write', async (req) => {
     const id = uuidParam(req);
     const body = parse(z.object({ restoreFiles: z.boolean(), restoreDatabases: z.boolean(), confirm: z.literal('RESTAURAR') }), req.body);
-    const b = (await db.query<{ sha256: string | null; site_id: string | null }>('SELECT sha256, site_id FROM backups WHERE id = $1', [id])).rows[0];
+    const b = (
+      await db.query<{ sha256: string | null; site_id: string | null; account_id: string | null }>('SELECT sha256, site_id, account_id FROM backups WHERE id = $1', [id])
+    ).rows[0];
     if (!b?.sha256) throw notFound('Backup');
+    const scope = scopeOf(req);
+    if (scope) {
+      // Los archivos se extraen con el usuario del sitio y las bases con un usuario limitado a ellas.
+      ensureOwned(req, b.account_id, 'Backup');
+      if (b.site_id) await siteFor(db, req, b.site_id);
+    } else if (!can(req.user!.role, 'backups:restore')) {
+      throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
+    }
     const slug = b.site_id ? (await getSite(db, b.site_id)).slug : null;
     if (body.restoreFiles && !slug) throw badRequest('El sitio original ya no existe; no se pueden restaurar archivos');
     await audit(db, req, 'backups.restore', id, true, body);
+    // Cada base PostgreSQL se restaura con los permisos de su usuario, no como superusuario.
+    const owners = Object.fromEntries(
+      (
+        await db.query<{ name: string; username: string }>(
+          "SELECT d.name, u.username FROM database_grants g JOIN databases d ON d.id = g.database_id JOIN database_users u ON u.id = g.user_id WHERE g.privileges = 'all' AND d.engine = 'postgresql' AND ($1::uuid IS NULL OR d.account_id = $1) ORDER BY u.username DESC",
+          [scope],
+        )
+      ).rows.map((x) => [x.name, x.username]),
+    );
     const taskId = await runTask(db, { type: 'backup.restore', title: 'Restaurar backup', createdBy: actor(req) }, () =>
       app.agent.call(
         'backup.restore',
-        { id, sha256: b.sha256!, slug, restoreFiles: body.restoreFiles, restoreDatabases: body.restoreDatabases },
+        { id, sha256: b.sha256!, slug, restoreFiles: body.restoreFiles, restoreDatabases: body.restoreDatabases, owners, restricted: Boolean(scope) },
         { timeoutMs: 6 * 3600_000, actor: actor(req) },
       ),
     );
@@ -284,6 +319,7 @@ export async function opsRoutes(app: FastifyInstance) {
     const dbIds = s.include_databases ? (await db.query<{ id: string }>('SELECT id FROM databases WHERE site_id = $1', [s.site_id])).rows.map((x) => x.id) : [];
     await audit(db, req, 'backups.schedule_run', id);
     const taskId = await runTask(db, { type: 'backup.create', title: 'Backup programado (ejecución manual)', createdBy: actor(req) }, async () => {
+      await makeRoomForScheduled(db, app.agent, s.site_id, id);
       const out = await performBackup(db, app.agent, { siteId: s.site_id, databaseIds: dbIds, includeFiles: true, kind: 'scheduled', scheduleId: id, actor: actor(req) });
       await db.query('UPDATE backup_schedules SET last_run_at = now() WHERE id = $1', [id]);
       await applyRetention(db, app.agent, id, s.retention);
@@ -334,6 +370,7 @@ export async function opsRoutes(app: FastifyInstance) {
     const b = parse(cronBody, req.body);
     const site = await siteFor(db, req, b.siteId);
     const scope = scopeOf(req);
+    if (scope) await requireFeature(db, scope, 'cron');
     if (scope) await enforceLimit(db, scope, 'cron');
     const res = await db.query<{ id: string }>(
       'INSERT INTO cron_jobs (site_id, schedule, command, description, enabled) VALUES ($1,$2,$3,$4,$5) RETURNING id',

@@ -84,7 +84,9 @@ describe('acciones (sandbox)', () => {
     expect(existsSync(path.join(site, 'public/index.html'))).toBe(true);
     const vhost = readFileSync(path.join(ag.config.sandboxDir, 'etc/nginx/dogpanel/sites/demo-test.conf'), 'utf8');
     expect(vhost).toContain('server_name demo.test;');
-    expect(existsSync(path.join(ag.config.sandboxDir, 'etc/php/8.3/fpm/pool.d/dogpanel-demo-test.conf'))).toBe(true);
+    const unit = readFileSync(path.join(ag.config.sandboxDir, 'etc/systemd/system/dogpanel-php-demo-test.service'), 'utf8');
+    expect(unit).toContain('User=dp_demo_test');
+    expect(readFileSync(path.join(ag.config.sandboxDir, 'etc/dogpanel/php/demo-test.conf'), 'utf8')).toContain('open_basedir');
     expect(ag.exec.log.some((l) => l.cmd === 'systemctl' && l.args.includes('nginx.service'))).toBe(true);
   });
 
@@ -122,8 +124,12 @@ describe('acciones (sandbox)', () => {
     const id = '11111111-2222-4333-8444-555555555555';
     await ag.client.call('cron.sync', { jobs: [{ id, slug: 'demo-test', schedule: '*/5 * * * *', command: 'php artisan schedule:run', enabled: true }] });
     const cron = readFileSync(path.join(ag.config.sandboxDir, 'etc/cron.d/dogpanel-jobs'), 'utf8');
-    expect(cron).toContain(`*/5 * * * * dp_demo_test /usr/lib/dogpanel/cron-wrapper ${id}`);
-    expect(cron).not.toMatch(/\sroot\s/);
+    // root solo arranca la unidad; la tarea corre como el usuario del sitio.
+    expect(cron).toContain(`*/5 * * * * root systemctl start --no-block dogpanel-cron-${id}.service`);
+    const unit = readFileSync(path.join(ag.config.sandboxDir, `etc/systemd/system/dogpanel-cron-${id}.service`), 'utf8');
+    expect(unit).toContain('User=dp_demo_test');
+    expect(unit).toContain('ProtectProc=invisible');
+    expect(unit).not.toContain('User=root');
     const script = readFileSync(path.join(ag.config.sandboxDir, `etc/dogpanel/cron/${id}.sh`), 'utf8');
     expect(script).toContain('php artisan schedule:run');
   });

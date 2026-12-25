@@ -19,17 +19,20 @@ El agente (`apps/agent`, servicio `dogpanel-agent`) es el único componente con 
 |---|---|---|
 | Sistema | `agent.ping`, `system.info`, `system.metrics` | `/proc`, `os`, `statfs` |
 | Servicios | `services.list`, `services.control`, `services.diagnose` | Lista blanca: nginx, postgresql, mariadb/mysql, ssh/sshd, cron/crond, fail2ban, ufw, firewalld, redis, php*-fpm, dogpanel-app-*. Panel: solo lectura. SSH/PostgreSQL/firewall: no se pueden detener |
-| Sitios / Nginx | `sites.apply`, `sites.remove`, `sites.status`, `nginx.test`, `nginx.reload`, `nginx.status` | `apply` genera vhost + pool PHP o unidad systemd; `nginx -t` y reversión automática |
+| Sitios / Nginx | `sites.apply`, `sites.remove`, `sites.status`, `nginx.test`, `nginx.reload`, `nginx.status` | `apply` genera vhost, unidades de PHP-FPM, Apache o aplicación y reglas nftables; `nginx -t` y reversión automática |
 | Apps | `apps.control`, `apps.wordpressInstall` | WordPress: descarga oficial + verificación SHA-1 publicada por wordpress.org |
 | Bases de datos | `db.status`, `db.list`, `db.create`, `db.drop`, `db.userCreate`, `db.userDrop`, `db.userPassword`, `db.grant`, `db.revoke` | SQL por stdin; MariaDB vía unix_socket como root; PostgreSQL vía `runuser -u postgres` |
 | Archivos | `files.list`, `files.read`, `files.write`, `files.mkdir`, `files.rename`, `files.delete`, `files.chmod` | Confinado a `/var/www/dogpanel/<slug>` |
 | SSL | `ssl.issue`, `ssl.renew`, `ssl.status` | certbot `--webroot` sobre `<sitio>/acme` |
 | SFTP | `sftp.create`, `sftp.delete`, `sftp.password`, `sftp.setEnabled` | Solo usuarios del grupo `dogpanel-sftp`; drop-in sshd validado con `sshd -t` |
 | Backups | `backup.create`, `backup.verify`, `backup.restore`, `backup.delete` | tar.gz + SHA-256 + manifest |
-| Cron | `cron.sync`, `cron.history` | Regenera `/etc/cron.d/dogpanel-jobs` completo |
+| Cron | `cron.sync`, `cron.history` | Genera una unidad por tarea y el `/etc/cron.d/dogpanel-jobs` que las arranca |
 | Logs | `logs.sources`, `logs.read` | Lista blanca de fuentes |
 | Seguridad | `security.firewall`, `security.firewallAllow`, `security.firewallRemove`, `security.ports`, `security.fail2ban` | ufw y firewalld gestionables; nftables/iptables solo lectura |
-| Software | `software.detect`, `software.install` | Componentes y paquetes fijos por familia (apt/dnf) |
+| Software | `software.detect`, `software.install` | Componentes y paquetes fijos por familia (apt/dnf); los opcionales, con `installer/component.sh` |
+| Cuentas y versiones | `account.apply`, `sites.traffic`, `apps.install`, `versions.status`, `versions.nodeInstall`, `versions.phpInstall` | slices de systemd; descargas verificadas u oficiales |
+| DNS y correo | `dns.sync`, `mail.hash`, `mail.sync` | zonas validadas con `named-checkzone`; claves DKIM por dominio |
+| Volcados | `db.export`, `db.import` | usuario limitado a la base, sin red ni intérprete de órdenes |
 
 Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama exec/shell/command/run/eval y que cada acción tiene manejador (el tipo `Registry` lo impone además en compilación).
 
@@ -45,7 +48,7 @@ Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama e
 
 - Cada sitio tiene un usuario/grupo `dp_<slug>` sin shell. El servidor web se añade a su grupo para leer los archivos.
 - `/var/www/dogpanel/<slug>` es de root (requisito del chroot SFTP); `public/`, `app/`, `tmp/`, `logs/` son del usuario del sitio (setgid).
-- PHP-FPM: un pool por sitio con ese usuario, `open_basedir` limitado a la carpeta del sitio y funciones de ejecución deshabilitadas.
+- PHP-FPM: un servicio propio por sitio (`dogpanel-php-<slug>`) que corre entero con ese usuario, `open_basedir` limitado a la carpeta del sitio y funciones de ejecución deshabilitadas.
 - Node/Python: unidad `dogpanel-app-<slug>.service` con `User=dp_<slug>`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`.
 
 ## Auditoría
@@ -54,6 +57,8 @@ Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama e
 
 ## Limitaciones conocidas
 
-- Operaciones de archivos ejecutadas como root sobre carpetas escribibles por el sitio: se mitigan symlinks con `realpath` + `O_NOFOLLOW`, pero existe una ventana TOCTOU teórica entre la comprobación y la operación. Para entornos multiusuario hostiles, considere ejecutar las operaciones de archivos como el usuario del sitio (pendiente).
+- Las operaciones sobre archivos de un sitio las realiza un proceso auxiliar del agente con el uid/gid del sitio (`--site-fs`): un enlace simbólico solo alcanza lo que ese usuario ya puede alcanzar.
+- `dnf` y la instalación de dependencias corren en unidades transitorias (`systemd-run`) y su salida se lee del journal.
+- La unidad del agente no declara `User=`: en systemd 255 eso le quitaba `CAP_SETUID`.
 - Archivos subidos/descargados viajan en base64 dentro del JSON (límite configurable, 50 MB por defecto).
 - Restaurar una BD carga el volcado SQL en memoria.

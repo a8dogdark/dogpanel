@@ -37,6 +37,7 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
       { to: '/files', label: 'Archivos', icon: 'folder', perm: 'files:read' },
       { to: '/databases', label: 'Bases de datos', icon: 'database', perm: 'databases:read' },
       { to: '/sftp', label: 'SFTP', icon: 'key', perm: 'sftp:read' },
+      { to: '/mail', label: 'Correo', icon: 'mail', perm: 'mail:read' },
     ],
   },
   {

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { SITE_TYPE_INFO, SITE_TYPES, type ServiceStatus, type SiteDTO, type SiteType } from '@dogpanel/shared';
+import { SITE_TYPE_INFO, SITE_TYPES, type PhpSettings, type ServiceStatus, type SiteDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
@@ -34,6 +34,8 @@ interface SiteForm {
   appCommand: string;
   proxyTarget: string;
   forceHttps: boolean;
+  webServer: 'nginx' | 'apache';
+  nodeVersion: string;
 }
 
 const emptyForm = (): SiteForm => ({
@@ -45,7 +47,11 @@ const emptyForm = (): SiteForm => ({
   appCommand: 'node server.js',
   proxyTarget: 'http://127.0.0.1:8080',
   forceHttps: true,
+  webServer: 'nginx',
+  nodeVersion: '',
 });
+
+const usesWebServer = (type: SiteType) => ['php', 'static'].includes(SITE_TYPE_INFO[type].runtime);
 
 function toPayload(f: SiteForm, includeDomain: boolean) {
   const rt = SITE_TYPE_INFO[f.type].runtime;
@@ -57,14 +63,18 @@ function toPayload(f: SiteForm, includeDomain: boolean) {
     appCommand: rt === 'process' ? f.appCommand.trim() : undefined,
     proxyTarget: rt === 'proxy' ? f.proxyTarget.trim() : undefined,
     forceHttps: f.forceHttps,
+    webServer: usesWebServer(f.type) ? f.webServer : undefined,
+    nodeVersion: f.type === 'node' ? f.nodeVersion || null : undefined,
   };
 }
 
 function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteForm>) => void; creating: boolean }) {
-  const { can } = useAuth();
+  const { me } = useAuth();
   const rt = SITE_TYPE_INFO[f.type].runtime;
-  // Los clientes solo crean sitios estáticos o PHP; Node, Python y proxies son del personal.
-  const types = SITE_TYPES.filter((t) => can('apps:control') || ['nginx', 'php'].includes(SITE_TYPE_INFO[t].runtime));
+  // Los proxies inversos son del personal; el puerto de una aplicación de cliente lo asigna el servidor.
+  const client = me?.user.role === 'client';
+  const versions = useQuery<VersionsDTO>('/versions');
+  const types = SITE_TYPES.filter((t) => !client || SITE_TYPE_INFO[t].runtime !== 'proxy');
   return (
     <>
       {creating && (
@@ -89,15 +99,26 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
         {(id) => <Input id={id} value={f.docRoot} onChange={(e) => set({ docRoot: e.target.value })} placeholder={SITE_TYPE_INFO[f.type].defaultDocRoot} />}
       </Field>
       {rt === 'php' && (
-        <Field label="Versión de PHP (opcional)" hint="Vacío = la versión de PHP-FPM más reciente instalada. Ver Software para las disponibles.">
-          {(id) => <Input id={id} value={f.phpVersion} onChange={(e) => set({ phpVersion: e.target.value })} placeholder="automática" />}
+        <Field label="Versión de PHP" hint="Solo aparecen las versiones instaladas en el servidor e incluidas en su plan.">
+          {(id) => (
+            <Select id={id} value={f.phpVersion} onChange={(e) => set({ phpVersion: e.target.value })}>
+              <option value="">Automática (la más reciente)</option>
+              {versions.data?.php.map((v) => (
+                <option key={v} value={v}>
+                  PHP {v}
+                </option>
+              ))}
+            </Select>
+          )}
         </Field>
       )}
       {rt === 'process' && (
         <div className="form-grid">
-          <Field label="Puerto interno" hint="La aplicación debe escuchar en 127.0.0.1 en este puerto (variable PORT).">
-            {(id) => <Input id={id} type="number" min={1024} max={65535} value={f.appPort} onChange={(e) => set({ appPort: e.target.value })} />}
-          </Field>
+          {!client && (
+            <Field label="Puerto interno" hint="La aplicación debe escuchar en 127.0.0.1 en este puerto (variable PORT).">
+              {(id) => <Input id={id} type="number" min={1024} max={65535} value={f.appPort} onChange={(e) => set({ appPort: e.target.value })} />}
+            </Field>
+          )}
           <Field label="Comando de inicio" hint="Se ejecuta en app/ como usuario del sitio. Ej.: npm start, gunicorn app:app">
             {(id) => <Input id={id} value={f.appCommand} onChange={(e) => set({ appCommand: e.target.value })} className="mono" />}
           </Field>
@@ -106,6 +127,30 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
       {rt === 'proxy' && (
         <Field label="Destino del proxy" hint="Ej.: http://127.0.0.1:8080">
           {(id) => <Input id={id} value={f.proxyTarget} onChange={(e) => set({ proxyTarget: e.target.value })} className="mono" />}
+        </Field>
+      )}
+      {f.type === 'node' && (
+        <Field label="Versión de Node.js">
+          {(id) => (
+            <Select id={id} value={f.nodeVersion} onChange={(e) => set({ nodeVersion: e.target.value })}>
+              <option value="">Del sistema ({versions.data?.node.system || '—'})</option>
+              {versions.data?.node.installed.map((v) => (
+                <option key={v} value={v}>
+                  Node.js {v}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+      )}
+      {usesWebServer(f.type) && versions.data?.apache && (
+        <Field label="Servidor web" hint="Apache atiende detrás de Nginx y admite archivos .htaccess.">
+          {(id) => (
+            <Select id={id} value={f.webServer} onChange={(e) => set({ webServer: e.target.value as 'nginx' | 'apache' })}>
+              <option value="nginx">Nginx</option>
+              <option value="apache">Apache</option>
+            </Select>
+          )}
         </Field>
       )}
       <div className="field">
@@ -160,9 +205,86 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
   );
 }
 
+function PhpForm({ initial, busy, disabled, onSave }: { initial: PhpSettings; busy: boolean; disabled: boolean; onSave: (s: PhpSettings) => void }) {
+  const [num, setNum] = useState({
+    memoryLimitMb: String(initial.memoryLimitMb ?? ''),
+    uploadMaxMb: String(initial.uploadMaxMb ?? ''),
+    maxExecutionSeconds: String(initial.maxExecutionSeconds ?? ''),
+    maxInputVars: String(initial.maxInputVars ?? ''),
+  });
+  const [timezone, setTimezone] = useState(initial.timezone ?? '');
+  const [displayErrors, setDisplayErrors] = useState(initial.displayErrors ?? false);
+  const fields = [
+    ['memoryLimitMb', 'memory_limit (MB)', 32, 1024],
+    ['uploadMaxMb', 'Tamaño máximo de subida (MB)', 1, 512],
+    ['maxExecutionSeconds', 'max_execution_time (s)', 5, 600],
+    ['maxInputVars', 'max_input_vars', 100, 20000],
+  ] as const;
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const out: PhpSettings = { displayErrors };
+        for (const [k] of fields) if (num[k].trim()) out[k] = Number(num[k]);
+        if (timezone.trim()) out.timezone = timezone.trim();
+        onSave(out);
+      }}
+    >
+      <div className="grid grid--2">
+        {fields.map(([k, label, min, max]) => (
+          <Field key={k} label={label} hint="Vacío = valor predeterminado">
+            {(id) => <Input id={id} type="number" min={min} max={max} value={num[k]} onChange={(e) => setNum({ ...num, [k]: e.target.value })} />}
+          </Field>
+        ))}
+        <Field label="Zona horaria" hint="Ej.: America/Santiago">
+          {(id) => <Input id={id} value={timezone} onChange={(e) => setTimezone(e.target.value)} />}
+        </Field>
+      </div>
+      <div className="field">
+        <Checkbox label="Mostrar errores en pantalla (display_errors; solo para depurar)" checked={displayErrors} onChange={setDisplayErrors} />
+      </div>
+      <div className="form-actions">
+        <Button type="submit" variant="primary" loading={busy} disabled={disabled}>
+          Guardar y aplicar
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function SiteLogs({ site }: { site: SiteDTO }) {
+  const rt = SITE_TYPE_INFO[site.type].runtime;
+  const kinds = [
+    ['error', 'Errores del servidor web'],
+    ['access', 'Accesos'],
+    ...(rt === 'php' ? [['php-error', 'Errores de PHP']] : []),
+    ...(rt === 'process' ? [['app', 'Aplicación']] : []),
+    ...(site.webServer === 'apache' ? [['apache-error', 'Errores de Apache']] : []),
+  ] as Array<[string, string]>;
+  const [kind, setKind] = useState(rt === 'process' ? 'app' : 'error');
+  const q = useQuery<{ lines: string[]; missing?: boolean }>(`/sites/${site.id}/logs/${kind}`);
+  return (
+    <div className="stack">
+      <div className="row">
+        <Select aria-label="Registro" value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: 240 }}>
+          {kinds.map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </Select>
+        <Button size="sm" icon="refresh" onClick={() => void q.reload()}>
+          Actualizar
+        </Button>
+      </div>
+      {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Loading /> : <pre className="code-block">{q.data.lines.join('\n') || 'Sin registros todavía.'}</pre>}
+    </div>
+  );
+}
+
 function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () => void; onChanged: () => void }) {
   const { can } = useAuth();
-  const [tab, setTab] = useState<'general' | 'config' | 'nginx'>('general');
+  const [tab, setTab] = useState<'general' | 'config' | 'php' | 'logs' | 'nginx'>('general');
   const nginx = useQuery<{ config: string }>(tab === 'nginx' ? `/sites/${site.id}/nginx` : null);
   const status = useQuery<{ dirExists: boolean; vhostActive: boolean; vhostDisabled: boolean; app: ServiceStatus | null }>(`/sites/${site.id}/status`);
   const [f, setF] = useState<SiteForm>({
@@ -175,6 +297,8 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
     appCommand: site.appCommand ?? '',
     proxyTarget: site.proxyTarget ?? '',
     forceHttps: site.forceHttps,
+    webServer: site.webServer,
+    nodeVersion: site.nodeVersion ?? '',
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
@@ -197,6 +321,8 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
         tabs={[
           { id: 'general', label: 'General' },
           { id: 'config', label: 'Configuración' },
+          ...(SITE_TYPE_INFO[site.type].runtime === 'php' ? [{ id: 'php' as const, label: 'PHP' }] : []),
+          { id: 'logs', label: 'Registros' },
           ...(can('webserver:read') ? [{ id: 'nginx' as const, label: 'Nginx' }] : []),
         ]}
       />
@@ -306,6 +432,15 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
           </div>
         </form>
       )}
+      {tab === 'php' && (
+        <PhpForm
+          initial={site.phpSettings}
+          busy={busy === 'php'}
+          disabled={!write}
+          onSave={(phpSettings) => void act('php', () => api.patch(`/sites/${site.id}`, { phpSettings }), 'Ajustes de PHP aplicados')}
+        />
+      )}
+      {tab === 'logs' && <SiteLogs site={site} />}
       {tab === 'nginx' && (
         <div className="stack">
           <p className="muted small">Configuración generada por DOGPANEL (vista previa). El agente la valida con nginx -t antes de recargar y la revierte si falla.</p>
@@ -475,10 +610,26 @@ function AppRow({ s }: { s: SiteDTO }) {
                 <Button size="sm" icon="stop" loading={busy === 'stop'} onClick={() => void control('stop')}>
                   Detener
                 </Button>
+                <Button
+                  size="sm"
+                  icon="download"
+                  loading={busy === 'deps'}
+                  title={s.type === 'node' ? 'npm install en app/' : 'pip install -r requirements.txt en app/venv'}
+                  onClick={() =>
+                    void run('deps', async () => {
+                      const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/dependencies`);
+                      toast.info('Instalando dependencias…');
+                      const t = await waitForTask(taskId);
+                      if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
+                    }, 'Dependencias instaladas; reinicie la aplicación')
+                  }
+                >
+                  Instalar dependencias
+                </Button>
               </>
             )}
-            <Link className="btn btn--sm" to={`/logs?source=site:${s.slug}:app`}>
-              Log de la app
+            <Link className="btn btn--sm" to={can('logs:read') ? `/logs?source=site:${s.slug}:app` : `/files?site=${s.id}`}>
+              {can('logs:read') ? 'Log de la app' : 'Archivos (app/ y logs/app.log)'}
             </Link>
           </div>
         </div>

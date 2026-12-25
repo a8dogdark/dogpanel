@@ -3,6 +3,10 @@ import type { Ctx } from './context.js';
 import * as system from './handlers/system.js';
 import * as services from './handlers/services.js';
 import * as sites from './handlers/sites.js';
+import * as runtime from './handlers/runtime.js';
+import * as versions from './handlers/versions.js';
+import * as dnsmail from './handlers/dnsmail.js';
+import * as transfer from './handlers/dbtransfer.js';
 import * as db from './handlers/databases.js';
 import * as files from './handlers/files.js';
 import * as ss from './handlers/ssl-sftp.js';
@@ -29,11 +33,20 @@ export const HANDLERS: Registry = {
   'sites.remove': (ctx, p) => sites.remove(ctx, p),
   'sites.status': (ctx, p) => sites.status(ctx, p),
   'sites.usage': (ctx, p) => sites.usage(ctx, p),
+  'sites.traffic': (ctx, p) => sites.traffic(ctx, p),
+  'account.apply': (ctx, p) => runtime.applySlice(ctx, p.account).then(() => ({ applied: true })),
+  'dns.sync': (ctx, p) => dnsmail.dnsSync(ctx, p),
+  'mail.hash': (ctx, p) => dnsmail.mailHash(ctx, p),
+  'mail.sync': (ctx, p) => dnsmail.mailSync(ctx, p),
+  'versions.status': (ctx) => versions.status(ctx),
+  'versions.nodeInstall': (ctx, p) => versions.nodeInstall(ctx, p),
+  'versions.phpInstall': (ctx, p) => versions.phpInstall(ctx, p),
   'nginx.test': (ctx) => sites.nginxTest(ctx),
   'nginx.reload': (ctx) => sites.nginxReload(ctx),
   'nginx.status': (ctx) => sites.nginxStatus(ctx),
   'apps.control': (ctx, p) => sites.appControl(ctx, p),
   'apps.wordpressInstall': (ctx, p) => sites.wordpressInstall(ctx, p),
+  'apps.install': (ctx, p) => sites.appInstall(ctx, p),
   'db.status': (ctx) => db.status(ctx),
   'db.list': (ctx, p) => db.list(ctx, p),
   'db.create': (ctx, p) => db.create(ctx, p),
@@ -43,6 +56,8 @@ export const HANDLERS: Registry = {
   'db.userPassword': (ctx, p) => db.userPassword(ctx, p),
   'db.grant': (ctx, p) => db.grant(ctx, p),
   'db.revoke': (ctx, p) => db.revoke(ctx, p),
+  'db.export': (ctx, p) => transfer.exportFile(ctx, p),
+  'db.import': (ctx, p) => transfer.importFile(ctx, p),
   'files.list': (ctx, p) => files.list(ctx, p),
   'files.read': (ctx, p) => files.read(ctx, p),
   'files.write': (ctx, p) => files.write(ctx, p),
@@ -50,9 +65,13 @@ export const HANDLERS: Registry = {
   'files.rename': (ctx, p) => files.rename(ctx, p),
   'files.delete': (ctx, p) => files.remove(ctx, p),
   'files.chmod': (ctx, p) => files.chmod(ctx, p),
+  'files.copy': (ctx, p) => files.copy(ctx, p),
+  'files.move': (ctx, p) => files.move(ctx, p),
+  'files.extract': (ctx, p) => files.extract(ctx, p),
   'ssl.issue': (ctx, p) => ss.sslIssue(ctx, p),
   'ssl.renew': (ctx) => ss.sslRenew(ctx),
   'ssl.status': (ctx, p) => ss.sslStatus(ctx, p),
+  'ssl.custom': (ctx, p) => ss.sslCustom(ctx, p),
   'sftp.create': (ctx, p) => ss.sftpCreate(ctx, p),
   'sftp.delete': (ctx, p) => ss.sftpDelete(ctx, p),
   'sftp.password': (ctx, p) => ss.sftpPassword(ctx, p),
@@ -76,7 +95,7 @@ export const HANDLERS: Registry = {
 
 /** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
 export const READ_ONLY_ACTIONS = new Set<AgentAction>([
-  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage',
+  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
   'security.fail2ban', 'software.detect',

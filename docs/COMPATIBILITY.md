@@ -1,16 +1,17 @@
 # Compatibilidad
 
-> **Ninguna combinación está marcada como "verificada" todavía.** El instalador se ha desarrollado y probado en su modo de diagnóstico (`--check`), sus funciones puras (70 pruebas) y ShellCheck, pero **no se ha ejecutado una instalación real** en ninguna distribución. El estado "prevista" significa que el código contempla esa plataforma. Actualice esta tabla tras cada prueba en un servidor real.
+> Probado con instalación real en máquinas virtuales (VirtualBox, x86_64) el 2026-12-25: Debian 13, Ubuntu 24.04, AlmaLinux 8.10, 9.9 y 10.3. **Raspberry Pi OS, arm64/armv7, Fedora y el resto de versiones no se han probado en una máquina.** Antes de producción, pruebe en un laboratorio igual a su servidor.
 
 ## Matriz
 
 | Distribución | Versiones | Arquitecturas | Estado | Notas |
 |---|---|---|---|---|
-| Ubuntu | 22.04 o superior (22.04, 24.04, 24.10, 25.04, 25.10, 26.04…) | amd64, arm64, armv7 | Prevista | `--check` ejecutado en Ubuntu 26.04 amd64 (equipo de desarrollo). Node del sistema: 22.04 → 12.x, 24.04 → 18.x (se descarga Node 22 oficial) |
-| Debian | 11 o superior (11, 12, 13…) | amd64, arm64, armv7 | Prevista | PostgreSQL 13/15/17. Debian 11/12 tienen Node < 20 → descarga oficial |
+| Ubuntu | 22.04 o superior (22.04, 24.04, 24.10, 25.04, 25.10, 26.04…) | amd64, arm64, armv7 | **24.04 amd64 probado**; resto previstas | Node del sistema: 22.04 → 12.x, 24.04 → 18.x (se descarga Node 22 oficial) |
+| Debian | 11 o superior (11, 12, 13…) | amd64, arm64, armv7 | **13 amd64 probado**; resto previstas | PostgreSQL 13/15/17. Debian 11/12 tienen Node < 20 → descarga oficial |
 | Raspberry Pi OS | 11, 12, 13 (base Debian) | arm64, armv7 | Prevista | Pi Zero/1 (ARMv6) **no soportado**. Ver «Raspberry Pi» más abajo |
 | Fedora | ≥ 39 | amd64, arm64 | Prevista, requiere más validación | `postgresql-setup --initdb`, SELinux (booleano y contextos), firewalld, `crond`, usuario web `nginx`, pool PHP en `/etc/php-fpm.d` |
-| Otras (Arch, Alpine, RHEL/Rocky/Alma, openSUSE…) | — | — | No soportadas | El instalador se detiene. `--allow-unsupported` permite continuar en derivados de Debian/Fedora bajo su responsabilidad |
+| AlmaLinux | 8, 9, 10 | x86_64, aarch64 | **8.10, 9.9 y 10.3 x86_64 probados** (SELinux *enforcing*; firewalld en 8 y 10) | Ver [INSTALLATION.md](INSTALLATION.md#almalinux).  |
+| Otras (Arch, Alpine, RHEL/Rocky, openSUSE…) | — | — | No soportadas | El instalador se detiene. `--allow-unsupported` permite continuar en derivados de Debian/Fedora bajo su responsabilidad |
 
 | Requisito | Comportamiento si falta |
 |---|---|
@@ -20,10 +21,10 @@
 | Nginx | Lo instala. Si Apache usa el puerto 80, se detiene |
 | PostgreSQL | Lo instala. Si existe, lo reutiliza sin cambiar su configuración (requiere ≥ 13 y `local all all peer`) |
 | Firewall | ufw/firewalld: añade regla (con permiso). nftables/iptables: solo informa. Ninguno: informa |
-| SELinux | Configura booleanos y contextos (Fedora) |
+| SELinux | Configura booleanos y contextos (AlmaLinux, Fedora) |
 | Disco | No asume SSD: informa el tipo (HDD/SSD) |
 | `conf.d` en nginx.conf | Requerido; si no está incluido, se detiene sin modificar `nginx.conf` |
-| `Include sshd_config.d` | Requerido solo para SFTP gestionado (Ubuntu ≥ 20.04, Debian ≥ 11, Fedora lo tienen) |
+| `Include sshd_config.d` | Requerido para SFTP; en AlmaLinux 8 el instalador lo añade |
 
 ## Arquitectura de detección
 
@@ -37,9 +38,17 @@
 
 ## Registro de pruebas reales
 
-| Fecha | Sistema | Arquitectura | Resultado | Observaciones |
-|---|---|---|---|---|
-| — | — | — | — | Pendiente |
+| Fecha | Sistema (VM x86_64) | Resultado | Observaciones |
+|---|---|---|---|
+| 2026-12-25 | AlmaLinux 9.9 | Instalación limpia con todos los componentes, 125 comprobaciones entre dos clientes, reinicio | SELinux *enforcing* |
+| 2026-12-25 | Debian 13, **2 GB de RAM** | Instalación limpia con todos los componentes, 125 comprobaciones | Perfil LITE, ~730 MB en reposo |
+| 2026-12-25 | Ubuntu 24.04.5 | Actualización desde la versión anterior con datos, 125 comprobaciones, reinicio | |
+| 2026-12-25 | AlmaLinux 8.10 | 125 comprobaciones, reinicio | SELinux *enforcing*, `/proc` con `hidepid=2` |
+| 2026-12-25 | AlmaLinux 10.3 | 125 comprobaciones, reinicio | SELinux *enforcing* |
+
+No probado: hardware Raspberry Pi/ARM, Debian 11/12, Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.
+
+**No probado en máquina real:** certificados de Let's Encrypt (sin dominio público), MariaDB, WordPress, desinstalación, Raspberry Pi y arquitecturas ARM.
 
 ## Raspberry Pi (4 y 5, de 2 a 8 GB)
 

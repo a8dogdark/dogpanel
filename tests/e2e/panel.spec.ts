@@ -57,6 +57,7 @@ test('todas las secciones cargan sin errores', async ({ page }) => {
     ['Archivos', 'Administrador de archivos'],
     ['Bases de datos', 'Bases de datos'],
     ['SFTP', 'Cuentas SFTP'],
+    ['Correo', 'Correo'],
     ['Backups', 'Backups'],
     ['Tareas cron', 'Tareas cron'],
     ['Logs', 'Logs'],

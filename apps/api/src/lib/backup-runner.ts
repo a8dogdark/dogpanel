@@ -18,6 +18,8 @@ export async function performBackup(
     /** Cuenta propietaria; si se omite se hereda del sitio. */
     accountId?: string | null;
     actor: string;
+    /** Se llama cuando el backup ya cuenta para el límite del plan. */
+    onRegistered?: () => void;
   },
 ): Promise<{ backupId: string; result: unknown }> {
   const site = opts.siteId
@@ -33,6 +35,7 @@ export async function performBackup(
      VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8)`,
     [id, opts.siteId, site?.domain ?? null, opts.kind, Boolean(site) && opts.includeFiles, JSON.stringify(dbs), opts.scheduleId ?? null, opts.accountId ?? site?.account_id ?? null],
   );
+  opts.onRegistered?.();
   try {
     const res = await agent.call<{ filePath: string; sizeBytes: number; sha256: string; databases: unknown[]; warnings: string[] }>(
       'backup.create',
@@ -61,4 +64,31 @@ export async function applyRetention(db: Db, agent: AgentClient, scheduleId: str
     await db.query('DELETE FROM backups WHERE id = $1', [b.id]);
   }
   return old.rows.length;
+}
+
+/**
+ * Los backups programados también cuentan para el límite del plan: se descartan los más
+ * antiguos de esa programación y, si aun así no cabe otro, no se crea.
+ */
+export async function makeRoomForScheduled(db: Db, agent: AgentClient, siteId: string, scheduleId: string): Promise<void> {
+  const site = (await db.query<{ account_id: string | null }>('SELECT account_id FROM sites WHERE id = $1', [siteId])).rows[0];
+  if (!site?.account_id) return;
+  const limit = (
+    await db.query<{ max_backups: number | null }>('SELECT p.max_backups FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = $1', [site.account_id])
+  ).rows[0]?.max_backups;
+  if (limit === null || limit === undefined) return;
+  const count = async () =>
+    (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM backups WHERE account_id = $1', [site.account_id])).rows[0]!.n;
+  const excess = (await count()) - limit + 1;
+  if (excess > 0 && limit > 0) {
+    const mine = await db.query<{ id: string }>(
+      "SELECT id FROM backups WHERE schedule_id = $1 AND status <> 'running' ORDER BY created_at LIMIT $2",
+      [scheduleId, excess],
+    );
+    for (const b of mine.rows) {
+      await agent.call('backup.delete', { id: b.id }, { actor: 'scheduler' });
+      await db.query('DELETE FROM backups WHERE id = $1', [b.id]);
+    }
+  }
+  if ((await count()) >= limit) throw new Error(`La cuenta alcanzó el límite de ${limit} backups de su plan`);
 }

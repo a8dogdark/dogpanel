@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO } from '@dogpanel/shared';
+import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
-import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Tabs, useAction, useToast } from '../components/ui';
+import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Tabs, Textarea, useAction, useToast } from '../components/ui';
 
 function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose: () => void; onDone: () => void }) {
   const [siteId, setSiteId] = useState(sites[0]?.id ?? '');
@@ -66,6 +66,7 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
 function DnsTab() {
   const { can } = useAuth();
   const sites = useQuery<SiteDTO[]>('/sites');
+  const versions = useQuery<VersionsDTO>('/versions');
   const [zone, setZone] = useState('');
   const activeZone = zone || sites.data?.[0]?.domain || '';
   const q = useQuery<DnsRecordDTO[]>(activeZone ? `/dns?zone=${encodeURIComponent(activeZone)}` : null);
@@ -74,10 +75,13 @@ function DnsTab() {
 
   return (
     <div className="stack">
-      <Alert level="info" title="Gestión de zona DNS">
-        DOGPANEL guarda los registros y exporta la zona en formato BIND para importarla en su proveedor DNS (Cloudflare, registrador, etc.). DOGPANEL no
-        ejecuta un servidor DNS autoritativo.
-      </Alert>
+      {versions.data && (
+        <Alert level="info" title="Zona DNS">
+          {versions.data.components.DNS
+            ? 'Este servidor publica las zonas. Para que internet las use, delegue el dominio a sus servidores de nombres en el registrador.'
+            : 'Este servidor no tiene DNS instalado: los registros se guardan y puede exportar la zona en formato BIND para su proveedor (Cloudflare, registrador, etc.).'}
+        </Alert>
+      )}
       <div className="row">
         <Field label="Zona">
           {(id) => (
@@ -95,7 +99,7 @@ function DnsTab() {
           </a>
         )}
       </div>
-      {can('domains:write') && activeZone && (
+      {can('dns:write') && activeZone && (
         <Card title="Nuevo registro">
           <form
             className="row"
@@ -175,7 +179,7 @@ function DnsTab() {
                     </td>
                     <td>{r.ttl}</td>
                     <td className="actions">
-                      {can('domains:write') && (
+                      {can('dns:write') && (
                         <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => void run('del', () => api.del(`/dns/${r.id}`), 'Registro eliminado').then(() => q.reload())} />
                       )}
                     </td>
@@ -310,6 +314,47 @@ interface SslRow {
   certPath: string | null;
   expiresAt: string | null;
   daysLeft: number | null;
+  custom: boolean;
+}
+
+function CustomCertModal({ row, onClose, onDone }: { row: SslRow; onClose: () => void; onDone: () => void }) {
+  const [certificate, setCertificate] = useState('');
+  const [privateKey, setPrivateKey] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/ssl/${row.siteId}/custom`, { certificate, privateKey });
+      onDone();
+      onClose();
+    } catch (ex) {
+      setErr(errorMessage(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title={`Certificado propio para ${row.domain}`} onClose={onClose} wide>
+      <form onSubmit={submit}>
+        <Field label="Certificado y cadena intermedia (PEM)">
+          {(id) => <Textarea id={id} className="mono" rows={8} value={certificate} onChange={(e) => setCertificate(e.target.value)} required placeholder="-----BEGIN CERTIFICATE-----" />}
+        </Field>
+        <Field label="Clave privada (PEM, sin contraseña)" hint="Se guarda solo en el servidor, legible únicamente por el sistema. No se vuelve a mostrar.">
+          {(id) => <Textarea id={id} className="mono" rows={8} value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} required autoComplete="off" spellCheck={false} />}
+        </Field>
+        {err && <Alert level="error">{err}</Alert>}
+        <div className="form-actions">
+          <Button onClick={onClose}>Cancelar</Button>
+          <Button type="submit" variant="primary" loading={busy}>
+            Instalar certificado
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 export function SslPage() {
@@ -317,6 +362,7 @@ export function SslPage() {
   const q = useQuery<SslRow[]>('/ssl');
   const [issue, setIssue] = useState<SslRow | null>(null);
   const [email, setEmail] = useState('');
+  const [custom, setCustom] = useState<SslRow | null>(null);
   const { run, busy } = useAction();
   const toast = useToast();
 
@@ -384,7 +430,7 @@ export function SslPage() {
                     </td>
                     <td>
                       {r.sslEnabled ? (
-                        <Badge tone={r.daysLeft !== null && r.daysLeft < 14 ? 'warn' : 'ok'}>Activo</Badge>
+                        <Badge tone={r.daysLeft !== null && r.daysLeft < 14 ? 'warn' : 'ok'}>{r.custom ? 'Activo (propio)' : 'Activo'}</Badge>
                       ) : (
                         <Badge>Sin SSL</Badge>
                       )}
@@ -404,6 +450,9 @@ export function SslPage() {
                         <div className="row" style={{ justifyContent: 'flex-end' }}>
                           <Button size="sm" icon="lock" onClick={() => setIssue(r)}>
                             {r.sslEnabled ? 'Reemitir' : 'Emitir'}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setCustom(r)}>
+                            Certificado propio
                           </Button>
                           {r.sslEnabled && (
                             <>
@@ -425,6 +474,7 @@ export function SslPage() {
           </div>
         )}
       </Card>
+      {custom && <CustomCertModal row={custom} onClose={() => setCustom(null)} onDone={() => void q.reload()} />}
       {issue && (
         <ConfirmDialog
           title={`Certificado para ${issue.domain}`}

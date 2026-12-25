@@ -26,11 +26,13 @@ describe('RBAC', () => {
   it('client solo recibe permisos de su propia cuenta y ninguno de administración', () => {
     expect(can('client', 'my:use')).toBe(true);
     expect(can('client', 'sites:write')).toBe(true);
+    // Cada cliente arranca y detiene SUS aplicaciones (la API comprueba la propiedad).
+    expect(can('client', 'apps:control')).toBe(true);
     for (const p of [
       'dashboard:read', 'users:read', 'users:write', 'accounts:read', 'accounts:write', 'plans:read', 'plans:write',
       'security:read', 'security:write', 'services:read', 'services:control', 'software:read', 'software:write',
-      'webserver:read', 'webserver:write', 'logs:read', 'audit:read', 'dns:read', 'dns:write', 'ssl:renew',
-      'backups:restore', 'apps:control', 'settings:write',
+      'webserver:read', 'webserver:write', 'logs:read', 'audit:read', 'ssl:renew',
+      'backups:restore', 'settings:write',
     ] as const) {
       expect(can('client', p), p).toBe(false);
     }

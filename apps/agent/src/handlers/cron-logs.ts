@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { LogSource } from '@dogpanel/shared';
+import { cronUnitName, renderCronUnit, type AccountLimits, type LogSource } from '@dogpanel/shared';
+import { applySlice } from './runtime.js';
 import { SLUG_RE } from '@dogpanel/shared';
-import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
+import { AgentError, chown, ensureDir, PATHS, type Ctx, RUNTIME_PATH } from '../context.js';
 import { atomicWrite, exists, tailFile } from '../fsutil.js';
 
 // ───────────────────────────── Cron ─────────────────────────────
@@ -15,6 +16,8 @@ interface CronJob {
   schedule: string;
   command: string;
   enabled: boolean;
+  account?: AccountLimits | null;
+  readOnly?: boolean;
 }
 
 /**
@@ -31,19 +34,32 @@ export async function cronSync(ctx: Ctx, p: { jobs: CronJob[] }) {
   await ensureDir(logDir, 0o755);
   const lines = ['# Generado por DOGPANEL — no editar manualmente.', 'SHELL=/bin/sh', 'PATH=/usr/local/bin:/usr/bin:/bin', ''];
   const keep = new Set<string>();
+  const unitDir = ctx.sys(PATHS.systemdDir);
+  await ensureDir(unitDir, 0o755);
   for (const j of p.jobs) {
     keep.add(`${j.id}.sh`);
     const siteDir = ctx.siteDir(j.slug);
     const user = ctx.siteUser(j.slug);
-    const script = `#!/bin/sh\n# DOGPANEL cron ${j.id} (${j.slug})\ncd '${siteDir}/app' 2>/dev/null || cd '${siteDir}' || exit 1\n${j.command}\n`;
-    await atomicWrite(path.join(scriptsDir, `${j.id}.sh`), script, 0o755);
+    const script = `#!/bin/sh\n# DOGPANEL cron ${j.id} (${j.slug})\numask 007\nPATH='${RUNTIME_PATH}'; export PATH\ncd '${siteDir}/app' 2>/dev/null || cd '${siteDir}' || exit 1\n${j.command}\n`;
+    // Legible solo por el propio sitio: los comandos pueden llevar contraseñas.
+    const scriptFile = path.join(scriptsDir, `${j.id}.sh`);
+    await atomicWrite(scriptFile, script, 0o750);
+    await chown(ctx, scriptFile, `root:${user}`);
     const logFile = path.join(logDir, `${j.id}.log`);
     if (!(await exists(logFile))) await fs.writeFile(logFile, '', { mode: 0o640 });
     await chown(ctx, logFile, `${user}:${user}`);
+    await applySlice(ctx, j.account);
+    await atomicWrite(
+      path.join(unitDir, cronUnitName(j.id)),
+      renderCronUnit({ id: j.id, user, siteDir, logFile, account: j.account ?? null, readOnly: j.readOnly ?? false }),
+      0o644,
+    );
     if (j.enabled) {
       // Normaliza espacios para impedir saltos de línea dentro de la expresión.
       const schedule = j.schedule.trim().split(/\s+/).join(' ');
-      lines.push(`${schedule} ${user} ${CRON_WRAPPER} ${j.id}`);
+      // cron (root) solo arranca la unidad; la tarea corre como el usuario del sitio, aislada y
+      // dentro de los límites de la cuenta.
+      lines.push(`${schedule} root systemctl start --no-block ${cronUnitName(j.id)}`);
     } else {
       lines.push(`# (desactivada) ${j.id}`);
     }
@@ -53,6 +69,11 @@ export async function cronSync(ctx: Ctx, p: { jobs: CronJob[] }) {
   for (const f of await fs.readdir(scriptsDir)) {
     if (f.endsWith('.sh') && !keep.has(f)) await fs.rm(path.join(scriptsDir, f), { force: true });
   }
+  for (const f of await fs.readdir(unitDir)) {
+    const m = /^dogpanel-cron-([0-9a-f-]+)\.service$/.exec(f);
+    if (m?.[1] && !keep.has(`${m[1]}.sh`)) await fs.rm(path.join(unitDir, f), { force: true });
+  }
+  await ctx.exec.run('systemctl', ['daemon-reload'], { mutating: true, allowFailure: true });
   return { jobs: p.jobs.length, file: PATHS.cronFile };
 }
 
@@ -95,6 +116,7 @@ async function siteLogSources(ctx: Ctx): Promise<LogSource[]> {
       ['error', 'errores'],
       ['app', 'aplicación'],
       ['php-error', 'PHP'],
+      ['apache-error', 'Apache'],
     ] as const) {
       if (await exists(path.join(ctx.config.sitesRoot, slug, 'logs', `${kind}.log`))) {
         out.push({ id: `site:${slug}:${kind}`, label: `${slug} — ${label}`, group: 'app' });
@@ -132,7 +154,7 @@ export async function logSources(ctx: Ctx): Promise<LogSource[]> {
 function resolveSource(ctx: Ctx, id: string): Resolved {
   const st = staticSources(ctx).find((s) => s.id === id);
   if (st) return st.resolve;
-  const m = /^site:([a-z][a-z0-9-]{0,39}):(access|error|app|php-error)$/.exec(id);
+  const m = /^site:([a-z][a-z0-9-]{0,39}):(access|error|app|php-error|apache-error)$/.exec(id);
   if (m?.[1] && m[2]) return { kind: 'file', path: path.join(ctx.siteDir(m[1]), 'logs', `${m[2]}.log`) };
   throw new AgentError('LOG_NOT_ALLOWED', 'Fuente de log no permitida');
 }

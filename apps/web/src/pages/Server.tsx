@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import type { ServiceStatus, SoftwareComponent } from '@dogpanel/shared';
+import { NODE_VERSIONS, PHP_EXTRA_VERSIONS, type ServiceStatus, type SoftwareComponent, type VersionsDTO } from '@dogpanel/shared';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery, waitForTask } from '../lib/hooks';
-import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Loading, Modal, PageHead, useAction, useToast } from '../components/ui';
+import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Loading, Modal, PageHead, Select, useAction, useToast } from '../components/ui';
 
 // ───────────── Servidor web ─────────────
 
@@ -182,6 +182,67 @@ export function ServicesPage() {
 
 // ───────────── Software ─────────────
 
+function VersionsCard() {
+  const { can } = useAuth();
+  const q = useQuery<VersionsDTO>('/versions');
+  const toast = useToast();
+  const [node, setNode] = useState<string>(NODE_VERSIONS[1]);
+  const [php, setPhp] = useState<string>(PHP_EXTRA_VERSIONS[3]);
+  const { run, busy } = useAction();
+  if (!q.data) return q.error ? <ErrorBox error={q.error} /> : <Loading />;
+  const install = (kind: 'node' | 'php', version: string) =>
+    run(
+      kind,
+      async () => {
+        const { taskId } = await api.post<{ taskId: string }>(`/versions/${kind}`, kind === 'php' ? { version, extensions: ['curl', 'gd', 'intl', 'mbstring', 'mysql', 'pgsql', 'xml', 'zip'] } : { version });
+        toast.info('Instalando; puede tardar varios minutos (ver Tareas)');
+        const t = await waitForTask(taskId);
+        if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
+        await q.reload();
+      },
+      'Versión instalada',
+    );
+  return (
+    <Card title="Versiones de PHP y Node.js" icon="package">
+      <dl className="kv">
+        <dt>PHP instalado</dt>
+        <dd>{q.data.php.join(', ') || 'ninguno'}</dd>
+        <dt>Node.js</dt>
+        <dd>{[q.data.node.system && `${q.data.node.system} (sistema)`, ...q.data.node.installed].filter(Boolean).join(', ') || 'ninguno'}</dd>
+        <dt>Equipo</dt>
+        <dd>
+          {q.data.arch} · {q.data.memoryMb} MB de RAM
+        </dd>
+      </dl>
+      {can('software:write') && (
+        <div className="row mt">
+          <Select aria-label="Versión de PHP" value={php} onChange={(e) => setPhp(e.target.value)} style={{ width: 130 }}>
+            {PHP_EXTRA_VERSIONS.map((v) => (
+              <option key={v} value={v}>
+                PHP {v}
+              </option>
+            ))}
+          </Select>
+          <Button size="sm" loading={busy === 'php'} onClick={() => void install('php', php)}>
+            Instalar PHP
+          </Button>
+          <Select aria-label="Versión de Node.js" value={node} onChange={(e) => setNode(e.target.value)} style={{ width: 130 }}>
+            {NODE_VERSIONS.map((v) => (
+              <option key={v} value={v}>
+                Node.js {v}
+              </option>
+            ))}
+          </Select>
+          <Button size="sm" loading={busy === 'node'} onClick={() => void install('node', node)}>
+            Instalar Node.js
+          </Button>
+        </div>
+      )}
+      <p className="small muted">Las versiones adicionales de PHP vienen del repositorio de Sury (Debian), Ondřej (Ubuntu) o Remi (AlmaLinux).</p>
+    </Card>
+  );
+}
+
 export function SoftwarePage() {
   const { can } = useAuth();
   const q = useQuery<{ components: SoftwareComponent[]; phpVersions: string[]; packageManager: string }>('/software');
@@ -199,6 +260,7 @@ export function SoftwarePage() {
           <div className="row small muted">
             Gestor de paquetes: <Badge plain>{q.data.packageManager}</Badge> · PHP-FPM instalado: {q.data.phpVersions.length ? q.data.phpVersions.join(', ') : 'ninguno'}
           </div>
+          <VersionsCard />
           <div className="grid grid--3">
             {q.data.components.map((c) => (
               <Card key={c.id} title={c.label} icon="package" actions={c.installed ? <Badge tone="ok">instalado</Badge> : <Badge>no instalado</Badge>}>

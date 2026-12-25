@@ -1,8 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { PlanLimits, PublicConfigDTO, PublicOrderDTO, PublicPlanDTO, SignupResultDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useOptionalAuth } from '../lib/auth';
+import { PublicSiteContext } from '../lib/publicSite';
 import { useQuery } from '../lib/hooks';
 import { Icon, Logo } from '../components/Icon';
 import { Alert, Badge, Button, Card, ErrorBox, Field, Input, Loading } from '../components/ui';
@@ -25,14 +26,33 @@ export function planFeatures(p: PlanLimits): string[] {
     cnt(p.maxSubdomains, 'subdominio o alias', 'subdominios y alias'),
     cnt(p.maxDatabases, 'base de datos', 'bases de datos'),
     cnt(p.maxSftp, 'cuenta SFTP', 'cuentas SFTP'),
+    ...(p.maxApps === 0 ? [] : [cnt(p.maxApps, 'aplicación Node.js o Python', 'aplicaciones Node.js y Python')]),
     cnt(p.maxCron, 'tarea cron', 'tareas cron'),
     'Certificados SSL gratuitos',
   ];
   return list.map((t) => t.charAt(0).toUpperCase() + t.slice(1));
 }
 
+/** Enlace al inicio de sesión: ruta interna en el panel; en la web pública, el puerto del panel. */
+function PanelLink({ className, children }: { className?: string; children: ReactNode }) {
+  const site = useContext(PublicSiteContext);
+  const me = useOptionalAuth()?.me;
+  if (site) {
+    return (
+      <a className={className} href={`${site.panelUrl}/login`}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <Link className={className} to={me ? '/' : '/login'}>
+      {children}
+    </Link>
+  );
+}
+
 function PublicShell({ children }: { children: ReactNode }) {
-  const { me } = useAuth();
+  const me = useOptionalAuth()?.me;
   return (
     <div className="public">
       <header className="public__bar">
@@ -44,9 +64,7 @@ function PublicShell({ children }: { children: ReactNode }) {
         </Link>
         <nav className="public__nav">
           <Link to="/">Planes</Link>
-          <Link className="btn btn--primary" to={me ? '/' : '/login'}>
-            {me ? 'Mi panel' : 'Ingresar'}
-          </Link>
+          <PanelLink className="btn btn--primary">{me ? 'Mi panel' : 'Ingresar'}</PanelLink>
         </nav>
       </header>
       <main className="public__main">{children}</main>
@@ -56,6 +74,9 @@ function PublicShell({ children }: { children: ReactNode }) {
 }
 
 function PlanCard({ plan, featured }: { plan: PublicPlanDTO; featured: boolean }) {
+  const secureUrl = useContext(PublicSiteContext)?.secureUrl;
+  const cls = `btn ${featured ? 'btn--primary' : ''}`;
+  const label = plan.priceCents === 0 ? 'Empezar gratis' : 'Elegir este plan';
   return (
     <article className={`plan-card${featured ? ' plan-card--featured' : ''}`}>
       {featured && <Badge tone="info">Más elegido</Badge>}
@@ -72,20 +93,49 @@ function PlanCard({ plan, featured }: { plan: PublicPlanDTO; featured: boolean }
           </li>
         ))}
       </ul>
-      <Link className={`btn ${featured ? 'btn--primary' : ''}`} to={`/registro?plan=${plan.id}`}>
-        {plan.priceCents === 0 ? 'Empezar gratis' : 'Elegir este plan'}
-      </Link>
+      {secureUrl ? (
+        <a className={cls} href={`${secureUrl}/registro?plan=${plan.id}`}>
+          {label}
+        </a>
+      ) : (
+        <Link className={cls} to={`/registro?plan=${plan.id}`}>
+          {label}
+        </Link>
+      )}
     </article>
   );
 }
 
-/** Portada pública: lista de planes. Si el registro está desactivado, muestra el inicio de sesión de siempre. */
+const SERVICES: Array<[string, string]> = [
+  ['Sitios web', 'HTML, PHP, WordPress, Laravel y aplicaciones React, con su propio dominio y subdominios.'],
+  ['Aplicaciones', 'Node.js y Python, cada una en su propio servicio aislado.'],
+  ['Bases de datos', 'MariaDB y PostgreSQL con usuarios y permisos propios.'],
+  ['Seguridad', 'Certificados SSL gratuitos, cuentas SFTP enjauladas y copias de seguridad.'],
+];
+
+function Services() {
+  return (
+    <section className="public__services">
+      {SERVICES.map(([title, text]) => (
+        <Card key={title} title={title} icon="check">
+          <p className="muted">{text}</p>
+        </Card>
+      ))}
+    </section>
+  );
+}
+
+/**
+ * Portada pública: presentación y planes. Dentro del panel, con el registro desactivado,
+ * muestra el inicio de sesión de siempre; la web pública (puertos 80/443) sigue presentando el servicio.
+ */
 export function PublicHome() {
+  const site = useContext(PublicSiteContext);
   const cfg = useQuery<PublicConfigDTO>('/public/config');
   const plans = useQuery<PublicPlanDTO[]>('/public/plans');
   if (cfg.error) return <ErrorBox error={cfg.error} onRetry={cfg.reload} />;
   if (!cfg.data || (cfg.data.signupEnabled && !plans.data)) return <Loading />;
-  if (!cfg.data.signupEnabled) return <LoginPage />;
+  if (!cfg.data.signupEnabled && !site) return <LoginPage />;
   const list = plans.data ?? [];
   const featured = list.length >= 3 ? list[1]!.id : null;
 
@@ -95,7 +145,10 @@ export function PublicHome() {
         <h1>Hosting simple, rápido y a su medida</h1>
         <p className="muted">Elija un plan, regístrese en un minuto y administre sus sitios, dominios, bases de datos y archivos desde su propio panel.</p>
       </section>
-      {list.length === 0 ? (
+      {site && <Services />}
+      {!cfg.data.signupEnabled ? (
+        <p className="muted" style={{ textAlign: 'center' }}>El registro en línea no está disponible por ahora. Contacte con el administrador para contratar un espacio.</p>
+      ) : list.length === 0 ? (
         <p className="muted" style={{ textAlign: 'center' }}>Aún no hay planes disponibles. Vuelva pronto.</p>
       ) : (
         <div className="plans-grid">
@@ -138,8 +191,14 @@ export function SignupPage() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SignupResultDTO | null>(null);
+  const secureUrl = useContext(PublicSiteContext)?.secureUrl;
 
-  if (!cfg.data || !plans.data) return <Loading />;
+  // Las credenciales nunca se envían por HTTP: el registro se hace siempre cifrado.
+  useEffect(() => {
+    if (secureUrl) window.location.replace(`${secureUrl}/registro${window.location.search}`);
+  }, [secureUrl]);
+
+  if (secureUrl || !cfg.data || !plans.data) return <Loading />;
   const plan = plans.data.find((p) => p.id === planId);
   const suffix = cfg.data.freeDomainSuffix;
 
@@ -200,9 +259,7 @@ export function SignupPage() {
                 </Link>
               </>
             ) : (
-              <Link className="btn btn--primary" to="/login">
-                Ir a ingresar
-              </Link>
+              <PanelLink className="btn btn--primary">Ir a ingresar</PanelLink>
             )}
           </Card>
         </div>
@@ -239,7 +296,11 @@ export function SignupPage() {
 
 export function CheckoutPage() {
   const { token } = useParams();
-  const { me } = useAuth();
+  const me = useOptionalAuth()?.me;
+  const secureUrl = useContext(PublicSiteContext)?.secureUrl;
+  useEffect(() => {
+    if (secureUrl) window.location.replace(`${secureUrl}/pago/${token}`);
+  }, [secureUrl, token]);
   const q = useQuery<PublicOrderDTO>(`/public/orders/${token}`);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -298,9 +359,7 @@ export function CheckoutPage() {
                   Su cuenta está activa.
                 </Alert>
                 {siteError && <Alert level="warning">El sitio aún no se pudo preparar: {siteError}</Alert>}
-                <Link className="btn btn--primary" to={me ? '/' : '/login'}>
-                  {me ? 'Ir a mi panel' : 'Ir a ingresar'}
-                </Link>
+                <PanelLink className="btn btn--primary">{me ? 'Ir a mi panel' : 'Ir a ingresar'}</PanelLink>
               </>
             )}
           </Card>

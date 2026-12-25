@@ -58,7 +58,9 @@ EOF
 title "Se CONSERVARÁ"
 cat <<EOF
   • Sitios web: ${DP_SITES} y su configuración Nginx (${DP_NGINX_SITES_DIR}, ${DP_NGINX_SITES})
-  • Pools PHP-FPM, servicios dogpanel-app-*, tareas cron (/etc/cron.d/dogpanel-jobs) y cuentas SFTP
+  • Servicios de los sitios (dogpanel-php-*, dogpanel-app-*, dogpanel-web-*, dogpanel-cron-*),
+    reglas de red entre clientes, tareas cron (/etc/cron.d/dogpanel-jobs) y cuentas SFTP
+  • Correo, DNS y zonas, si se instalaron (dejan de poder administrarse desde el panel)
   • Bases de datos de los usuarios (MariaDB / PostgreSQL)
   • Certificados: /etc/letsencrypt y ${DP_ETC}/tls
   • Backups: ${DP_BACKUPS}
@@ -92,6 +94,15 @@ done
 run_quiet systemctl daemon-reload
 ok "Servicios del panel retirados"
 
+# phpMyAdmin/Adminer viven dentro del programa: se retiran con él. Las reglas de red entre
+# clientes (dogpanel-netguard) se conservan porque los sitios siguen funcionando.
+if [[ -f /etc/nginx/conf.d/dogpanel-dbadmin.conf ]]; then
+  run_quiet systemctl disable --now dogpanel-dbadmin.service
+  rm -f /etc/nginx/conf.d/dogpanel-dbadmin.conf "${DP_UNIT_DIR}/dogpanel-dbadmin.service"
+  run_quiet systemctl daemon-reload
+  nginx -t >>"$DP_LOG_FILE" 2>&1 && run_quiet systemctl reload nginx
+fi
+
 if [[ -f "$DP_NGINX_PANEL" ]]; then
   mv -f "$DP_NGINX_PANEL" "${DP_NGINX_PANEL}.removed"
   if nginx -t >>"$DP_LOG_FILE" 2>&1; then
@@ -102,6 +113,15 @@ if [[ -f "$DP_NGINX_PANEL" ]]; then
     mv -f "${DP_NGINX_PANEL}.removed" "$DP_NGINX_PANEL"
     warn "nginx -t falló tras retirar el panel; se restauró el archivo. Revise la configuración de Nginx."
   fi
+fi
+
+if [[ -f "$DP_NGINX_PUBLIC" ]]; then
+  rm -f "$DP_NGINX_PUBLIC"
+  if [[ "$(conf_get DP_PUBLIC_DEFAULT_DISABLED 2>/dev/null || true)" == 1 && -f /etc/nginx/sites-available/default && ! -e /etc/nginx/sites-enabled/default ]]; then
+    ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
+  fi
+  nginx -t >>"$DP_LOG_FILE" 2>&1 && run_quiet systemctl reload nginx
+  ok "Web pública retirada"
 fi
 
 if [[ -n "$FW_APPLIED" ]]; then
@@ -125,6 +145,8 @@ fi
 rm -f /etc/fail2ban/jail.d/dogpanel.conf /etc/fail2ban/filter.d/dogpanel-auth.conf
 command -v fail2ban-client >/dev/null && run_quiet fail2ban-client reload
 rm -f "$DP_CLI" /etc/logrotate.d/dogpanel
+# Enlace creado solo en AlmaLinux.
+if [[ -L /usr/sbin/dogpanel && "$(readlink /usr/sbin/dogpanel)" == "$DP_CLI" ]]; then rm -f /usr/sbin/dogpanel; fi
 rm -rf "$DP_PREFIX"
 rm -f "$DP_ENV" "${DP_ETC}/agent.key" "${DP_ETC}/nginx-panel-custom.conf"
 ok "Programa y configuración del panel eliminados"

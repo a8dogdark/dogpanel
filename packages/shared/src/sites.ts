@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { accountLimitsSchema, phpSettingsSchema } from './runtime.js';
 import { appPortSchema, domainSchema, isSafeRelativePath, phpVersionSchema, slugSchema } from './validation.js';
 
 export const SITE_TYPES = ['static', 'react', 'php', 'laravel', 'wordpress', 'node', 'python', 'proxy'] as const;
@@ -55,6 +56,8 @@ export const siteSpecSchema = z.object({
   docRoot: docRootSchema,
   phpVersion: phpVersionSchema.nullable().default(null),
   appPort: appPortSchema.nullable().default(null),
+  /** Límite de memoria del plan; null = el predeterminado del servidor. */
+  appMemoryMb: z.number().int().min(64).max(65536).nullable().optional(),
   appCommand: appCommandSchema.nullable().default(null),
   proxyTarget: proxyTargetSchema.nullable().default(null),
   enabled: z.boolean().default(true),
@@ -63,6 +66,18 @@ export const siteSpecSchema = z.object({
     .nullable()
     .default(null),
   forceHttps: z.boolean().default(true),
+  /** Cuenta propietaria (límites de recursos); null = sitio del servidor. */
+  account: accountLimitsSchema.nullable().optional(),
+  /** Disco del plan superado: el sitio queda en solo lectura. */
+  readOnly: z.boolean().optional(),
+  /** Tope de disco por sitio si el sistema de archivos tiene cuotas activas. */
+  diskQuotaMb: z.number().int().min(1).max(100_000_000).nullable().optional(),
+  /** Tráfico mensual del plan agotado: el sitio responde 509. */
+  overTraffic: z.boolean().optional(),
+  phpSettings: phpSettingsSchema.optional(),
+  nodeVersion: z.string().regex(/^\d{2}$/).nullable().optional(),
+  webServer: z.enum(['nginx', 'apache']).optional(),
+  apachePort: appPortSchema.nullable().optional(),
   clientMaxBodyMb: z.number().int().min(1).max(1024).default(64),
 });
 export type SiteSpec = z.infer<typeof siteSpecSchema>;
@@ -106,6 +121,8 @@ function locationBlock(spec: SiteSpec, paths: RenderPaths): string {
 
 const COMMON_TAIL = (spec: SiteSpec, siteDir: string) => `
     client_max_body_size ${spec.clientMaxBodyMb}m;
+    # Nginx lee todos los sitios: no debe seguir enlaces hacia archivos de otro propietario.
+    disable_symlinks if_not_owner from=${siteDir};
 
     access_log ${siteDir}/logs/access.log;
     error_log ${siteDir}/logs/error.log warn;
@@ -134,7 +151,28 @@ export function renderNginxVhost(input: SiteSpec, paths: RenderPaths): string {
   const spec = siteSpecSchema.parse(input);
   const { siteDir } = paths;
   const header = `# Generado por DOGPANEL — no editar manualmente (se sobrescribe).\n# Sitio: ${spec.domain} (${spec.slug}) tipo=${spec.type}\n`;
-  const body = locationBlock(spec, paths);
+  if (spec.overTraffic) {
+    const listen = spec.ssl
+      ? `    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n    ssl_certificate ${spec.ssl.certPath};\n    ssl_certificate_key ${spec.ssl.keyPath};\n`
+      : '';
+    return `${header}
+server {
+    listen 80;
+    listen [::]:80;
+${listen}    server_name ${serverNames(spec)};
+${ACME(siteDir)}
+    location / {
+        default_type "text/plain; charset=utf-8";
+        return 509 "Este sitio ha superado el trafico mensual de su plan.";
+    }
+}
+`;
+  }
+  // Con Apache, Nginx solo recibe la petición (y TLS) y la entrega al Apache propio del sitio.
+  const body =
+    spec.webServer === 'apache' && spec.apachePort
+      ? locationBlock({ ...spec, type: 'proxy', proxyTarget: `http://127.0.0.1:${spec.apachePort}` }, paths)
+      : locationBlock(spec, paths);
   const tail = COMMON_TAIL(spec, siteDir);
 
   if (spec.ssl) {
@@ -174,37 +212,8 @@ ${body}${tail}}
 `;
 }
 
-/** Pool PHP-FPM dedicado por sitio, ejecutado con el usuario del sitio. */
-export function renderPhpFpmPool(opts: {
-  slug: string;
-  user: string;
-  listenSocket: string;
-  listenOwner: string;
-  siteDir: string;
-  maxChildren: number;
-}): string {
-  return `; Generado por DOGPANEL — pool del sitio ${opts.slug}
-[dogpanel-${opts.slug}]
-user = ${opts.user}
-group = ${opts.user}
-listen = ${opts.listenSocket}
-listen.owner = ${opts.listenOwner}
-listen.group = ${opts.listenOwner}
-listen.mode = 0660
-pm = ondemand
-pm.max_children = ${opts.maxChildren}
-pm.process_idle_timeout = 30s
-pm.max_requests = 500
-chdir = ${opts.siteDir}
-php_admin_value[open_basedir] = ${opts.siteDir}/:/tmp/
-php_admin_value[upload_tmp_dir] = ${opts.siteDir}/tmp
-php_admin_value[session.save_path] = ${opts.siteDir}/tmp
-php_admin_value[error_log] = ${opts.siteDir}/logs/php-error.log
-php_admin_flag[log_errors] = on
-php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen
-security.limit_extensions = .php
-`;
-}
+/** Lanzador que carga .env sin privilegios (lo instala el instalador). */
+export const APP_LAUNCHER = '/usr/lib/dogpanel/app-run';
 
 /** Unidad systemd para una aplicación Node.js / Python del sitio. */
 export function renderAppUnit(opts: {
@@ -215,38 +224,56 @@ export function renderAppUnit(opts: {
   command: string;
   port: number;
   memoryMaxMb: number;
+  /** PATH del proceso: debe incluir el Node.js del panel (puede ser privado, fuera del PATH). */
+  path?: string;
+  slice?: string | null;
+  readOnly?: boolean;
 }): string {
   const cmd = appCommandSchema.parse(opts.command);
   const [first, ...rest] = cmd.split(/\s+/);
   const exec = first && (first.includes('/') ? `${opts.workDir}/${first.replace(/^\.\//, '')}` : `/usr/bin/env ${first}`);
+  // Carpeta del sitio. Se calcula aquí porque systemd rechaza rutas con "..".
+  const siteDir = opts.workDir.replace(/\/+[^/]+\/*$/, '');
   return `# Generado por DOGPANEL — aplicación de ${opts.domain}
+# dp-port: ${opts.port} ${opts.user}
 [Unit]
 Description=DOGPANEL app ${opts.domain}
-After=network.target
+After=network.target dogpanel-netguard.service
+Wants=dogpanel-netguard.service
 
 [Service]
 Type=simple
 User=${opts.user}
 Group=${opts.user}
+${opts.slice ? `Slice=${opts.slice}\n` : ''}SocketBindAllow=tcp:${opts.port}
+SocketBindDeny=tcp:10000-29999
 WorkingDirectory=${opts.workDir}
 Environment=PORT=${opts.port}
 Environment=HOST=127.0.0.1
 Environment=NODE_ENV=production
-EnvironmentFile=-${opts.workDir}/.env
-ExecStart=${[exec, ...rest].join(' ')}
+# El usuario del sitio no puede escribir en la raíz del sitio: cachés de npm/pip y similares van a tmp/.
+Environment=HOME=${siteDir}/tmp
+${opts.path ? `Environment=PATH=${opts.path}\n` : ''}# Sin búfer: la salida de Python llega a app.log al momento.
+Environment=PYTHONUNBUFFERED=1
+# .env lo lee el lanzador, ya con el usuario del sitio. systemd no debe leerlo: lo haría como
+# root y un enlace simbólico le entregaría las variables de otro cliente.
+ExecStart=${[APP_LAUNCHER, `${opts.workDir}/.env`, exec, ...rest].join(' ')}
 Restart=on-failure
 RestartSec=5
 MemoryMax=${opts.memoryMaxMb}M
+TasksMax=256
+# No ver los procesos de otros usuarios (systemd 247+; versiones anteriores lo ignoran).
+ProtectProc=invisible
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=${opts.workDir}/..
+ReadWritePaths=${opts.readOnly ? `${siteDir}/tmp` : siteDir}
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-StandardOutput=append:${opts.workDir}/../logs/app.log
-StandardError=append:${opts.workDir}/../logs/app.log
+StandardOutput=append:${siteDir}/logs/app.log
+StandardError=append:${siteDir}/logs/app.log
 
 [Install]
 WantedBy=multi-user.target

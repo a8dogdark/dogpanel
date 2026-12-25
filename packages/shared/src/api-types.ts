@@ -1,3 +1,4 @@
+import type { PhpSettings, PlanFeature } from './runtime.js';
 import type { Permission, Role } from './rbac.js';
 import type { SiteType } from './sites.js';
 import type { ServiceStatus, SystemInfo, SystemMetrics } from './agent-protocol.js';
@@ -52,6 +53,12 @@ export interface SiteDTO {
   aliases: string[];
   createdAt: string;
   updatedAt: string;
+  phpSettings: PhpSettings;
+  nodeVersion: string | null;
+  webServer: 'nginx' | 'apache';
+  sslCustom: boolean;
+  overQuota: boolean;
+  overTraffic: boolean;
 }
 
 export interface DomainDTO {
@@ -74,6 +81,23 @@ export interface DnsRecordDTO {
   value: string;
   ttl: number;
   priority: number | null;
+}
+
+export interface MailboxDTO {
+  id: string;
+  address: string;
+  quotaMb: number;
+  createdAt: string;
+}
+
+export interface VersionsDTO {
+  node: { system: string; installed: string[] };
+  php: string[];
+  python: string | null;
+  apache: boolean;
+  memoryMb: number;
+  arch: string;
+  components: Record<string, string>;
 }
 
 export interface DatabaseDTO {
@@ -207,6 +231,18 @@ export interface PlanLimits {
   maxSftp: number | null;
   maxCron: number | null;
   maxBackups: number | null;
+  /** Aplicaciones Node.js/Python. */
+  maxApps: number | null;
+  /** Memoria máxima por aplicación; null = la predeterminada del servidor. */
+  appMemoryMb: number | null;
+  /** CPU y memoria del conjunto de la cuenta (cgroups); null = sin límite. */
+  cpuPercent: number | null;
+  ramMb: number | null;
+  trafficGb: number | null;
+  disabledFeatures: PlanFeature[];
+  /** Versiones de PHP permitidas; vacío = todas las instaladas. */
+  phpVersions: string[];
+  maxMailboxes: number | null;
 }
 
 export type BillingPeriod = 'monthly' | 'yearly';
@@ -276,7 +312,10 @@ export interface AccountUsage {
   sftp: number;
   cron: number;
   backups: number;
+  apps: number;
   diskBytes: number;
+  /** Servido en el mes en curso. */
+  trafficBytes: number;
   diskCheckedAt: string | null;
 }
 

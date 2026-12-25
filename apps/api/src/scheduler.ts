@@ -1,7 +1,7 @@
 import { cronMatches, parseCron, type SystemMetrics } from '@dogpanel/shared';
 import type { Db } from './db.js';
 import type { AgentClient } from './lib/agent-client.js';
-import { applyRetention, performBackup } from './lib/backup-runner.js';
+import { applyRetention, makeRoomForScheduled, performBackup } from './lib/backup-runner.js';
 
 /**
  * Programador interno de la API (un tick por minuto):
@@ -9,7 +9,7 @@ import { applyRetention, performBackup } from './lib/backup-runner.js';
  *  - ejecuta backups programados y aplica la retención;
  *  - limpia sesiones expiradas, tareas y auditoría antigua.
  */
-export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) => void): () => void {
+export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) => void, usage?: () => Promise<void>): () => void {
   let running = false;
   const running_backups = new Set<string>();
 
@@ -42,6 +42,7 @@ export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) =>
           const dbIds = s.include_databases
             ? (await db.query<{ id: string }>('SELECT id FROM databases WHERE site_id = $1', [s.site_id])).rows.map((x) => x.id)
             : [];
+          await makeRoomForScheduled(db, agent, s.site_id, s.id);
           await performBackup(db, agent, { siteId: s.site_id, databaseIds: dbIds, includeFiles: true, kind: 'scheduled', scheduleId: s.id, actor: 'scheduler' });
           const removed = await applyRetention(db, agent, s.id, s.retention);
           log(`Backup programado ${s.id} completado (retención: ${removed} eliminados)`);
@@ -68,6 +69,8 @@ export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) =>
     try {
       await sampleMetrics().catch((e: unknown) => log(`Métricas: ${e instanceof Error ? e.message : e}`));
       await runSchedules(now).catch((e: unknown) => log(`Programador de backups: ${e instanceof Error ? e.message : e}`));
+      // Disco y tráfico de las cuentas, cada 5 minutos.
+      if (usage && now.getMinutes() % 5 === 0) await usage().catch((e: unknown) => log(`Consumo: ${e instanceof Error ? e.message : e}`));
       if (now.getMinutes() === 0) await cleanup().catch(() => {});
     } finally {
       running = false;

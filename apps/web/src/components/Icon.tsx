@@ -13,6 +13,7 @@ const PATHS = {
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 018 0v4',
   key: 'M15 7a4 4 0 11-3.9 5H3v3h3v3h3v-3h2.1A4 4 0 0115 7zM16 9h.01',
   archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+  copy: 'M8 8h12v12H8zM4 16V4h12',
   clock: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2',
   logs: 'M4 5h16M4 10h16M4 15h10M4 20h7',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
@@ -48,6 +49,7 @@ const PATHS = {
   terminal: 'M4 17l6-6-6-6M12 19h8',
   tasks: 'M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11',
   dns: 'M4 6h16M4 12h16M4 18h16M8 6v12',
+  mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
 } as const;
 
 export type IconName = keyof typeof PATHS;

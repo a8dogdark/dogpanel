@@ -2,6 +2,7 @@ import { loadConfig } from './config.js';
 import { createDb, migrate } from './db.js';
 import { createAgentClient } from './lib/agent-client.js';
 import { buildApp } from './app.js';
+import { enforceUsage, upgradeSites } from './lib/hosting.js';
 import { startScheduler } from './scheduler.js';
 
 async function main() {
@@ -18,9 +19,23 @@ async function main() {
       redact: ['req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.body.password'],
     },
   });
-  const stop = config.schedulerEnabled ? startScheduler(db, agent, (m) => app.log.info(m)) : () => {};
+  const stop = config.schedulerEnabled ? startScheduler(db, agent, (m) => app.log.info(m), () => enforceUsage(app, (m) => app.log.info(m))) : () => {};
   await app.listen({ host: config.host, port: config.port });
   app.log.info(`DOGPANEL API escuchando en http://${config.host}:${config.port} (bd=${db.kind})`);
+
+  // Espera al agente (arranca antes, pero puede tardar unos segundos) y migra los sitios.
+  void (async () => {
+    for (let i = 0; i < 30; i++) {
+      try {
+        await agent.call('agent.ping', {});
+        await upgradeSites(app, (m) => app.log.info(m));
+        return;
+      } catch (e) {
+        app.log.warn(`Actualización de sitios pendiente: ${e instanceof Error ? e.message : e}`);
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  })();
 
   const shutdown = async () => {
     stop();
