@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import type { ListeningPort, SoftwareComponent } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
-import { runTransient } from '../transient.js';
+import { runDnf, runTransient } from '../transient.js';
 import { hasBinary } from '../exec.js';
 import { detectFirewall } from './system.js';
 import { detectPhpVersions } from '../platform.js';
@@ -179,27 +179,15 @@ const ALMA_STREAMS: Record<string, Record<string, string>> = {
   '9': { php: 'php:8.2', nodejs: 'nodejs:22' },
 };
 
-/**
- * dnf se lanza como unidad transitoria: el agente lleva NoNewPrivileges y, con él, SELinux
- * impide ejecutar los scripts de los paquetes (la instalación terminaba en error).
- */
-async function dnf(ctx: Ctx, args: string[], opts: { allowFailure?: boolean; timeoutMs: number }) {
-  const r = await runTransient(ctx, [], ['dnf', ...args], opts.timeoutMs);
-  if (r.code !== 0 && !opts.allowFailure) {
-    throw new AgentError('EXEC_FAILED', `dnf falló: ${(r.stdout + r.stderr).trim().split('\n').slice(-5).join('\n')}`);
-  }
-  return r;
-}
-
 /** Habilita repositorios/módulos necesarios en AlmaLinux y devuelve los paquetes a instalar. */
 async function prepareAlmaInstall(ctx: Ctx, component: string, pkgs: string[]): Promise<string[]> {
   if (component === 'certbot' || component === 'fail2ban') {
-    await dnf(ctx, ['install', '-y', '-q', 'epel-release'], { timeoutMs: 600_000 });
+    await runDnf(ctx, ['install', '-y', '-q', 'epel-release'], { timeoutMs: 600_000 });
   }
   const stream = ALMA_STREAMS[ctx.platform.osVersion.split('.')[0] ?? '']?.[component];
   if (stream) {
     // Falla si el administrador ya habilitó otro flujo: se respeta su elección.
-    await dnf(ctx, ['module', 'enable', '-y', '-q', stream], { allowFailure: true, timeoutMs: 600_000 });
+    await runDnf(ctx, ['module', 'enable', '-y', '-q', stream], { allowFailure: true, timeoutMs: 600_000 });
   }
   if (component === 'php') return [...pkgs, 'php-pecl-zip'];
   if (component === 'fail2ban') {
@@ -239,7 +227,7 @@ export async function softwareInstall(ctx: Ctx, p: { component: string }) {
     r = await ctx.exec.run('apt-get', ['install', '-y', '-q', '--no-install-recommends', ...pkgs], { mutating: true, env, timeoutMs: 1_800_000 });
   } else {
     if (ctx.platform.osId === 'almalinux') pkgs = await prepareAlmaInstall(ctx, c.id, pkgs);
-    r = await dnf(ctx, ['install', '-y', '-q', ...pkgs], { timeoutMs: 1_800_000 });
+    r = await runDnf(ctx, ['install', '-y', '-q', ...pkgs], { timeoutMs: 1_800_000 });
     if (c.id === 'postgresql') {
       await ctx.exec.run('postgresql-setup', ['--initdb'], { mutating: true, allowFailure: true });
     }

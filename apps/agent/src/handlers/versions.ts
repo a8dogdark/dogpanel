@@ -7,6 +7,7 @@ import { AgentError, RUNTIME_PATH, type Ctx } from '../context.js';
 import { hasBinary } from '../exec.js';
 import { exists } from '../fsutil.js';
 import { detectPhpVersions } from '../platform.js';
+import { runDnf } from '../transient.js';
 import { components } from './dnsmail.js';
 
 /** Versiones de Node.js y PHP instaladas en paralelo. Solo se anuncian las que existen de verdad. */
@@ -89,11 +90,15 @@ export async function phpInstall(ctx: Ctx, p: { version: string; extensions: str
     const tag = `php${p.version.replace('.', '')}`;
     const map: Record<string, string> = { mysql: 'mysqlnd', sqlite3: 'pdo', curl: 'common', zip: 'pecl-zip', imagick: 'pecl-imagick-im7', redis: 'pecl-redis6', apcu: 'pecl-apcu' };
     const pkgs = [...new Set(exts.map((e) => `${tag}-php-${map[e] ?? e}`))];
+    const dnf = (args: string[]) => runDnf(ctx, args, { timeoutMs: 1_800_000 });
+    const broken = await brokenPhpPackages(ctx, tag);
     if (!(await exists('/etc/yum.repos.d/remi.repo'))) {
-      await run('dnf', ['install', '-y', '-q', `https://rpms.remirepo.net/enterprise/remi-release-${major}.rpm`]);
+      await dnf(['install', '-y', '-q', `https://rpms.remirepo.net/enterprise/remi-release-${major}.rpm`]);
     }
     // --setopt=strict=0: una extensión no publicada para esta versión no impide instalar el resto.
-    await run('dnf', ['install', '-y', '-q', '--setopt=strict=0', ...pkgs, `${tag}-php-fpm`, `${tag}-php-cli`]);
+    await dnf(['install', '-y', '-q', '--setopt=strict=0', ...pkgs, `${tag}-php-fpm`, `${tag}-php-cli`]);
+    // Reinstalar repite los scripts que fallaron y arrastra las dependencias que quedaron sin instalar.
+    if (broken.length) await dnf(['reinstall', '-y', '-q', ...broken]);
   } else {
     if (osId === 'ubuntu') {
       if (!hasBinary('add-apt-repository')) await run('apt-get', ['install', '-y', '-q', 'software-properties-common']);
@@ -111,6 +116,20 @@ export async function phpInstall(ctx: Ctx, p: { version: string; extensions: str
   const service = family === 'rhel' ? `php${p.version.replace('.', '')}-php-fpm` : `php${p.version}-fpm`;
   await ctx.exec.run('systemctl', ['disable', '--now', `${service}.service`], { mutating: true, allowFailure: true });
   return { installed: p.version, versions: await detectPhpVersions(ctx.platform), dryRun: ctx.exec.isSandbox };
+}
+
+/**
+ * Paquetes de una instalación anterior cuyos scripts no llegaron a ejecutarse (versiones de
+ * DOGPANEL que lanzaban dnf dentro del agente): se reconoce porque falta el usuario "apache",
+ * que crea httpd-filesystem. No es Apache: es una dependencia obligatoria de php-fpm.
+ */
+async function brokenPhpPackages(ctx: Ctx, tag: string): Promise<string[]> {
+  if (ctx.exec.isSandbox) return [];
+  const installed = await ctx.exec.run('rpm', ['-qa', '--qf', '%{NAME}\\n', `${tag}-*`, 'environment-modules', 'fontconfig'], { allowFailure: true });
+  const names = installed.stdout.split('\n').filter(Boolean);
+  if (!names.includes(`${tag}-php-fpm`)) return [];
+  const apache = await ctx.exec.run('getent', ['passwd', 'apache'], { allowFailure: true });
+  return apache.code === 0 ? [] : names;
 }
 
 async function addSuryRepo(ctx: Ctx): Promise<void> {

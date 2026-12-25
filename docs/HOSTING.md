@@ -33,7 +33,9 @@
 
 ## Componentes y memoria
 
-El instalador base incluye el panel, Nginx, PHP-FPM, PostgreSQL y SFTP. Lo demás no se instala ni arranca si no se pide.
+El instalador base incluye el panel, Nginx, PostgreSQL y SFTP. **PHP no viene incluido:** instálelo desde **Software** (versión del sistema, o una adicional en «Versiones de PHP y Node.js»). Lo demás tampoco se instala ni arranca si no se pide.
+
+En AlmaLinux, `php-fpm` exige el paquete `httpd-filesystem` (crea carpetas y el usuario `apache`). No es el servidor Apache: `httpd` no se instala.
 
 | Componente | RAM mínima del equipo | RAM adicional aproximada | Puertos |
 |---|---|---|---|

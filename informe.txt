@@ -1,3 +1,90 @@
+INFORME - DOGPANEL: INSTALACIÓN DE PHP 8.4 EN ALMALINUX
+Fecha: 2026-12-25
+
+RESULTADO
+---------
+Corregido. PHP 8.4 se instala desde el panel y sirve un sitio en AlmaLinux 10, 9 y 8 (SELinux
+en modo estricto, sin Apache). No se publicó nada en GitHub.
+
+Corrijo mi informe anterior: daba por probada la instalación de PHP adicional desde el panel.
+Solo comprobé que un sitio respondía; dnf terminaba con éxito aunque fallaran scripts de los
+paquetes, y no revisé su salida. En AlmaLinux 9 la instalación quedaba igualmente a medias.
+
+CAUSA RAÍZ
+----------
+El agente de DogPanel se ejecuta con NoNewPrivileges=yes. La instalación de otra versión de
+PHP (apps/agent/src/handlers/versions.ts) lanzaba dnf directamente desde el agente. Para
+ejecutar los scripts de un paquete, dnf debe pasar al dominio SELinux rpm_script_t, y con
+NoNewPrivileges SELinux lo deniega:
+  avc: denied { nnp_transition } comm="dnf" scontext=...:unconfined_service_t
+       tcontext=...:rpm_script_t
+De ahí "failed to exec scriptlet interpreter /bin/sh: Operation not permitted".
+Consecuencias: no se creaba el usuario "apache" (avisos "user apache does not exist"),
+quedaban sin instalar httpd-filesystem y xml-common, y aun así el panel mostraba PHP 8.4
+como instalado. Era un fallo ya corregido en la pantalla "Software" que repetí en la función
+nueva. No intervienen permisos de archivos ni seccomp.
+
+CORRECCIONES
+------------
+- Todo dnf del agente pasa por una sola función (runDnf) que usa una unidad transitoria de
+  systemd, sin NoNewPrivileges. El agente conserva su endurecimiento y SELinux sigue activo.
+- Un script de paquete fallido ahora es error, aunque dnf termine con código 0.
+- Reparación: al volver a instalar la versión, si falta el usuario "apache" se reinstalan los
+  paquetes afectados (se repiten sus scripts y entran las dependencias que faltaban).
+
+QUÉ HACER EN SU SERVIDOR
+------------------------
+1. Copie esta versión y ejecute: sudo bash installer/update.sh
+2. En el panel: Software -> "Versiones de PHP y Node.js" -> PHP 8.4 -> Instalar PHP.
+3. Comprobación: "sudo dnf check --dependencies" no debe mostrar errores.
+La reparación cubre los paquetes de PHP, environment-modules y fontconfig. Si otro paquete
+quedó con su script sin ejecutar, "sudo dnf reinstall <paquete>" lo repite.
+
+ARCHIVOS MODIFICADOS
+--------------------
+  apps/agent/src/transient.ts                      (runDnf)
+  apps/agent/src/handlers/versions.ts              (usa runDnf; reparación)
+  apps/agent/src/handlers/security-software.ts     (usa runDnf)
+  tests/unit/dnf.test.ts                           (nuevo, 3 pruebas)
+  docs/HOSTING.md                                  (decía que PHP venía incluido; no es así)
+
+APACHE
+------
+No se instalaba Apache y sigue sin instalarse (httpd ausente en las tres AlmaLinux).
+httpd-filesystem NO se puede quitar: es dependencia obligatoria del php-fpm de AlmaLinux y de
+Remi. Solo crea carpetas y el usuario "apache"; no es un servidor web.
+
+PRUEBAS (máquinas virtuales nuevas x86_64)
+------------------------------------------
+Reproducción: AlmaLinux 10.3 con la versión anterior dio el mismo error.
+AlmaLinux 10.3, sobre la instalación rota .... reparada; sitio PHP 8.4.29 responde
+AlmaLinux 10.3, tras desinstalar todo ........ instala sin fallos; sitio responde
+AlmaLinux 10.3, tras reiniciar ............... servicios PHP activos, sitio responde
+AlmaLinux 9.9 ................................ 8.4 instala sin fallos; sitio responde
+AlmaLinux 8.10 ............................... 8.4 instala sin fallos; sitio responde
+Debian 13 .................................... PHP 8.3 (Sury) instala; sitio responde
+En cada sitio, su servicio PHP quedó habilitado y activo. El php-fpm general del paquete
+queda desactivado a propósito (cada sitio arranca el suyo).
+"Software" (php, mariadb, certbot, fail2ban, nodejs): correcto en AlmaLinux 10, 9 y 8.
+Automáticas: 221/221, 6/6 de navegador, 134/134 del instalador, tipos, lint, compilación,
+sintaxis y ShellCheck correctos.
+
+COMPATIBILIDAD
+--------------
+El cambio solo afecta a la familia RHEL; el camino APT no se modificó. Ubuntu, Raspberry Pi
+OS, Fedora y Debian 11/12 no se probaron en esta tanda.
+
+PENDIENTE
+---------
+- Su servidor: hay que actualizarlo y reinstalar PHP como se indica arriba.
+- remi-release se descarga por HTTPS sin verificar firma del propio RPM (ya era así).
+- Raspberry Pi y Fedora, sin probar.
+
+
+=====================================================================================
+INFORME ANTERIOR (finalización para hosting real)
+=====================================================================================
+
 INFORME - DOGPANEL: FINALIZACIÓN PARA HOSTING REAL
 Fecha: 2026-12-25
 
@@ -25,6 +112,7 @@ Administración central
           (cantidades, CPU/RAM, disco, tráfico, plan sin Apache; las demás
           combinaciones de funciones desactivadas: [AUTOMÁTICO])
   Instalar componentes, Node.js y PHP adicionales desde el panel .............. [PROBADO]
+          CORRECCIÓN: PHP adicional en AlmaLinux NO funcionaba bien (ver arriba)
 
 Portal del cliente
   Sitios (PHP, Node.js, Python) con Nginx o Apache por sitio .................. [PROBADO]
