@@ -1,3 +1,4 @@
+import type { SoftwareState } from '@dogpanel/shared';
 import {
   createContext,
   useCallback,
@@ -73,6 +74,22 @@ export function PageHead({ title, subtitle, actions }: { title: string; subtitle
 
 export function Badge({ tone, children, plain }: { tone?: 'ok' | 'warn' | 'danger' | 'info' | 'brand'; children: ReactNode; plain?: boolean }) {
   return <span className={`badge ${tone ? `badge--${tone}` : ''} ${plain ? 'badge--plain' : ''}`}>{children}</span>;
+}
+
+const SOFTWARE_STATES: Record<SoftwareState, ['ok' | 'warn' | 'danger' | 'info' | undefined, string]> = {
+  not_installed: [undefined, 'No instalado'],
+  installed: ['info', 'Instalado'],
+  stopped: ['warn', 'Instalado, detenido'],
+  running: ['ok', 'Instalado y funcionando'],
+  incomplete: ['warn', 'Instalación incompleta'],
+  config_error: ['danger', 'Error de configuración'],
+  failed: ['danger', 'Servicio fallido'],
+  not_applicable: [undefined, 'No aplicable'],
+};
+
+export function SoftwareBadge({ state }: { state: SoftwareState }) {
+  const [tone, label] = SOFTWARE_STATES[state];
+  return <Badge tone={tone}>{label}</Badge>;
 }
 
 export function StatusBadge({ status }: { status: string }) {

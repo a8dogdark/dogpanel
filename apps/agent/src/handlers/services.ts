@@ -22,6 +22,12 @@ const STATIC_SERVICES: Array<{ name: string; label: string; protect?: 'nostop' |
   { name: 'redis-server', label: 'Redis' },
   { name: 'redis', label: 'Redis' },
   { name: 'php-fpm', label: 'PHP-FPM' },
+  { name: 'named', label: 'DNS (BIND)' },
+  { name: 'postfix', label: 'Postfix' },
+  { name: 'dovecot', label: 'Dovecot' },
+  { name: 'rspamd', label: 'Rspamd' },
+  { name: 'dogpanel-dbadmin', label: 'phpMyAdmin y Adminer' },
+  { name: 'dogpanel-netguard', label: 'Aislamiento de puertos', protect: 'readonly' },
   { name: 'dogpanel-api', label: 'DOGPANEL API', protect: 'readonly' },
   { name: 'dogpanel-agent', label: 'DOGPANEL Agente', protect: 'readonly' },
 ];
@@ -31,6 +37,10 @@ function dynamicLabel(name: string): string | null {
   if (php) return `PHP ${php[1]} FPM`;
   const app = /^dogpanel-app-([a-z][a-z0-9-]{0,39})$/.exec(name);
   if (app) return `App ${app[1]}`;
+  const remi = /^php(\d)(\d)-php-fpm$/.exec(name);
+  if (remi) return `PHP ${remi[1]}.${remi[2]} FPM`;
+  const site = /^dogpanel-(php|web)-([a-z][a-z0-9-]{0,39})$/.exec(name);
+  if (site) return `${site[1] === 'php' ? 'PHP' : 'Apache'} ${site[2]}`;
   return null;
 }
 
@@ -70,9 +80,10 @@ async function candidateNames(): Promise<string[]> {
   const names = STATIC_SERVICES.map((s) => s.name);
   const php = await fs.readdir('/etc/php').catch(() => [] as string[]);
   for (const v of php) if (/^\d\.\d$/.test(v)) names.push(`php${v}-fpm`);
+  for (const d of await fs.readdir('/opt/remi').catch(() => [] as string[])) if (/^php\d\d$/.test(d)) names.push(`${d}-php-fpm`);
   const units = await fs.readdir('/etc/systemd/system').catch(() => [] as string[]);
   for (const u of units) {
-    const m = /^(dogpanel-app-[a-z][a-z0-9-]{0,39})\.service$/.exec(u);
+    const m = /^(dogpanel-(?:app|php|web)-[a-z][a-z0-9-]{0,39})\.service$/.exec(u);
     if (m?.[1]) names.push(m[1]);
   }
   return [...new Set(names)];

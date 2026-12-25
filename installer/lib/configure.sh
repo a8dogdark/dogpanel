@@ -237,6 +237,28 @@ _nginx_revert() {
   [[ -n "${NGINX_SITES_BAK:-}" && -f "$NGINX_SITES_BAK" ]] && cp -a "$NGINX_SITES_BAK" "$DP_NGINX_SITES" || rm -f "$DP_NGINX_SITES"
 }
 
+# Nginx ≥ 1.25.1 marca como obsoleto "listen ... http2" y pide la directiva "http2 on".
+nginx_http2_directive() {
+  local v="${NGINX_VERSION:-}"
+  [[ -n "$v" ]] || v="$(nginx -v 2>&1 | sed -n 's|.*nginx/\([0-9.]*\).*|\1|p')" || true
+  [[ -n "$v" ]] && ver_ge "$v" 1.25.1
+}
+
+# Variables H2_LISTEN (sufijo de "listen") y H2_ON (línea de directiva) para las plantillas.
+nginx_http2_vars() {
+  H2_LISTEN=" http2"; H2_ON=""
+  if nginx_http2_directive; then H2_LISTEN=""; H2_ON="    http2 on;"; fi
+}
+
+render_dbadmin_nginx() {
+  local rules
+  ALLOWED_SOURCES="$(conf_get DP_ALLOWED || echo any)"
+  rules="$(nginx_allow_rules)"
+  nginx_http2_vars
+  render "${TPL_DIR}/nginx-dbadmin.conf" /etc/nginx/conf.d/dogpanel-dbadmin.conf "ETC=${DP_ETC}" \
+    "BASE=${DP_PREFIX}/dbadmin" "PORT=${DP_DBADMIN_PORT:-8444}" "ALLOW_RULES=${rules}" "H2_LISTEN=${H2_LISTEN}" "H2_ON=${H2_ON}"
+}
+
 configure_nginx() {
   [[ -d /etc/nginx/conf.d ]] || die "No existe /etc/nginx/conf.d"
   if ! grep -Rqs 'include[[:space:]]\+/etc/nginx/conf.d/\*\.conf' /etc/nginx/nginx.conf; then
@@ -245,16 +267,18 @@ configure_nginx() {
   [[ -f "${DP_ETC}/nginx-panel-custom.conf" ]] || printf '# Personalizaciones del bloque server del panel (no se sobrescribe al actualizar).\n' >"${DP_ETC}/nginx-panel-custom.conf"
   chmod 0644 "${DP_ETC}/nginx-panel-custom.conf"
   local v6="" t1 t2
-  [[ "${NET_IPV6_STACK:-0}" == 1 ]] && v6="    listen [::]:${PANEL_PORT} ssl http2;"
+  nginx_http2_vars
+  [[ "${NET_IPV6_STACK:-0}" == 1 ]] && v6="    listen [::]:${PANEL_PORT} ssl${H2_LISTEN};"
   t1="$(mktemp)"; t2="$(mktemp)"
   render "${TPL_DIR}/nginx-panel.conf" "$t1" "PANEL_PORT=${PANEL_PORT}" "LISTEN_V6=${v6}" "ETC=${DP_ETC}" "ALLOW_RULES=$(nginx_allow_rules)" \
-    "PREFIX=${DP_PREFIX}" "MAX_UPLOAD_MB=$((MAX_UPLOAD_MB + 5))" "API_PORT=${API_PORT}"
+    "PREFIX=${DP_PREFIX}" "MAX_UPLOAD_MB=$((MAX_UPLOAD_MB + 5))" "API_PORT=${API_PORT}" "H2_LISTEN=${H2_LISTEN}" "H2_ON=${H2_ON}"
   render "${TPL_DIR}/nginx-sites.conf" "$t2" "SITES_CONF_DIR=${DP_NGINX_SITES_DIR}"
   NGINX_PANEL_BAK="$( [[ -f "$DP_NGINX_PANEL" ]] && backup_file "$DP_NGINX_PANEL" || true)"
   NGINX_SITES_BAK="$( [[ -f "$DP_NGINX_SITES" ]] && backup_file "$DP_NGINX_SITES" || true)"
   install -m 0644 "$t1" "$DP_NGINX_PANEL"
   install -m 0644 "$t2" "$DP_NGINX_SITES"
   rm -f "$t1" "$t2"
+  if [[ -f /etc/nginx/conf.d/dogpanel-dbadmin.conf ]]; then render_dbadmin_nginx; fi
   nginx_test_or _nginx_revert
   run systemctl enable nginx.service
   if systemctl is-active --quiet nginx.service; then
@@ -278,7 +302,8 @@ public_https_port() {
 render_public_server() {
   local dest="$1" https="$2" tls="$3" listen tlsconf="" guard="" port=80 ssl=""
   if [[ "$tls" == 1 ]]; then
-    port="$https"; ssl=" ssl http2"
+    nginx_http2_vars
+    port="$https"; ssl=" ssl${H2_LISTEN}"
     tlsconf="    ssl_certificate ${DP_ETC}/tls/panel.crt;"$'\n'"    ssl_certificate_key ${DP_ETC}/tls/panel.key;"$'\n'"    ssl_protocols TLSv1.2 TLSv1.3;"
   else
     # Por HTTP solo se consulta: registro y pago exigen HTTPS.
@@ -286,6 +311,7 @@ render_public_server() {
   fi
   listen="    listen ${port}${ssl} default_server;"
   [[ "${NET_IPV6_STACK:-0}" == 1 ]] && listen+=$'\n'"    listen [::]:${port}${ssl} default_server;"
+  [[ "$tls" != 1 || -z "${H2_ON}" ]] || listen+=$'\n'"${H2_ON}"
   render "${TPL_DIR}/nginx-public.conf" "$dest" "LISTEN=${listen}" "TLS=${tlsconf}" "PREFIX=${DP_PREFIX}" \
     "PANEL_PORT=${PANEL_PORT}" "HTTPS_PORT=${https}" "API_GUARD=${guard}" "API_PORT=${API_PORT}"
 }

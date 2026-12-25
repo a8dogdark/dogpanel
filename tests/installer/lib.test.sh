@@ -167,7 +167,7 @@ t "allow LAN" grep -q 'allow 192.168.1.0/24;' <<<"$rules"
 t "deny all" grep -q 'deny all;' <<<"$rules"
 ALLOWED_SOURCES="any"
 t "acceso público sin deny" bash -c '! grep -q "deny all" <<<"$1"' _ "$(nginx_allow_rules)"
-render "$TPL_DIR/nginx-panel.conf" "$tmp/panel" "PANEL_PORT=8443" "LISTEN_V6=" "ETC=/etc/dogpanel" "ALLOW_RULES=$rules" "PREFIX=/opt/dogpanel" "MAX_UPLOAD_MB=55" "API_PORT=3100"
+render "$TPL_DIR/nginx-panel.conf" "$tmp/panel" "PANEL_PORT=8443" "LISTEN_V6=" "ETC=/etc/dogpanel" "ALLOW_RULES=$rules" "PREFIX=/opt/dogpanel" "MAX_UPLOAD_MB=55" "API_PORT=3100" "H2_LISTEN= http2" "H2_ON="
 t "nginx: listen 8443 ssl" grep -q 'listen 8443 ssl http2;' "$tmp/panel"
 t "nginx: proxy API" grep -q 'proxy_pass http://127.0.0.1:3100;' "$tmp/panel"
 t "nginx: XFF sobrescrito" grep -q 'proxy_set_header X-Forwarded-For $remote_addr;' "$tmp/panel"
@@ -202,6 +202,12 @@ t "web pública: HTTP solo consulta" grep -q 'limit_except GET' "$tmp/http"
 t "web pública: HTTPS con TLS" grep -q 'listen 443 ssl http2 default_server;' "$tmp/https"
 nt "web pública: HTTPS admite registro" grep -q 'limit_except' "$tmp/https"
 t "web pública: no publica el resto de la API" grep -q 'location ^~ /api/ {' "$tmp/http"
+nt "web pública: sin server_name _ (choca con el de AlmaLinux)" grep -q 'server_name _;' "$tmp/http"
+NGINX_VERSION=1.26.3; render_public_server "$tmp/new" 443 1; unset NGINX_VERSION
+t "nginx >= 1.25.1: directiva http2" grep -q '^    http2 on;$' "$tmp/new"
+nt "nginx >= 1.25.1: sin http2 en listen" grep -q 'listen.*http2' "$tmp/new"
+NGINX_VERSION=1.20.1; render_public_server "$tmp/old" 443 1; unset NGINX_VERSION
+nt "nginx antiguo: sin directiva http2" grep -q '^    http2 on;$' "$tmp/old"
 # sitio de bienvenida de Debian: solo se desactiva si es el original del paquete
 DP_NGINX_ROOT="$tmp/nginx"; mkdir -p "$DP_NGINX_ROOT"/sites-{available,enabled}
 echo original >"$DP_NGINX_ROOT/sites-available/default"; ln -s "$DP_NGINX_ROOT/sites-available/default" "$DP_NGINX_ROOT/sites-enabled/default"

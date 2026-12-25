@@ -165,7 +165,7 @@ export async function enforceUsage(app: FastifyInstance, log: (msg: string) => v
 }
 
 /** Cambia cuando la forma de ejecutar los sitios en el servidor cambia entre versiones. */
-const SPEC_VERSION = 2;
+const SPEC_VERSION = 3;
 
 /**
  * Tras una actualización, vuelve a aplicar todos los sitios para que pasen a la nueva forma de

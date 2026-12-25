@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { NODE_VERSIONS, PHP_EXTRA_VERSIONS, type ServiceStatus, type SoftwareComponent, type VersionsDTO } from '@dogpanel/shared';
+import { Fragment, useState } from 'react';
+import { NODE_VERSIONS, PHP_EXTRA_VERSIONS, type ServiceStatus, type SoftwareComponent, type SoftwareRuntime, type VersionsDTO } from '@dogpanel/shared';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery, waitForTask } from '../lib/hooks';
-import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Loading, Modal, PageHead, Select, useAction, useToast } from '../components/ui';
+import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Loading, Modal, PageHead, Select, SoftwareBadge, useAction, useToast } from '../components/ui';
 
 // ───────────── Servidor web ─────────────
 
@@ -182,7 +182,7 @@ export function ServicesPage() {
 
 // ───────────── Software ─────────────
 
-function VersionsCard() {
+function VersionsCard({ onChange }: { onChange: () => Promise<unknown> }) {
   const { can } = useAuth();
   const q = useQuery<VersionsDTO>('/versions');
   const toast = useToast();
@@ -197,8 +197,9 @@ function VersionsCard() {
         const { taskId } = await api.post<{ taskId: string }>(`/versions/${kind}`, kind === 'php' ? { version, extensions: ['curl', 'gd', 'intl', 'mbstring', 'mysql', 'pgsql', 'xml', 'zip'] } : { version });
         toast.info('Instalando; puede tardar varios minutos (ver Tareas)');
         const t = await waitForTask(taskId);
+        // Se refresca también si falló: puede haber quedado instalado a medias.
+        await Promise.all([q.reload(), onChange()]);
         if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
-        await q.reload();
       },
       'Versión instalada',
     );
@@ -245,7 +246,7 @@ function VersionsCard() {
 
 export function SoftwarePage() {
   const { can } = useAuth();
-  const q = useQuery<{ components: SoftwareComponent[]; phpVersions: string[]; packageManager: string }>('/software');
+  const q = useQuery<{ components: SoftwareComponent[]; runtimes: SoftwareRuntime[]; phpVersions: string[]; packageManager: string }>('/software', { interval: 30_000 });
   const [confirm, setConfirm] = useState<SoftwareComponent | null>(null);
   const toast = useToast();
 
@@ -260,18 +261,36 @@ export function SoftwarePage() {
           <div className="row small muted">
             Gestor de paquetes: <Badge plain>{q.data.packageManager}</Badge> · PHP-FPM instalado: {q.data.phpVersions.length ? q.data.phpVersions.join(', ') : 'ninguno'}
           </div>
-          <VersionsCard />
+          <VersionsCard onChange={q.reload} />
+          {q.data.runtimes.length > 0 && (
+            <Card title="Versiones detectadas" icon="package">
+              <dl className="kv">
+                {q.data.runtimes.map((v) => (
+                  <Fragment key={`${v.kind}-${v.version}-${v.detail}`}>
+                    <dt>
+                      {v.kind === 'php' ? 'PHP' : 'Node.js'} {v.version}
+                    </dt>
+                    <dd>
+                      <SoftwareBadge state={v.state} /> <span className="small muted">{v.detail}</span>
+                      {v.extensions.length > 0 && <div className="small muted">Extensiones: {v.extensions.join(', ')}</div>}
+                    </dd>
+                  </Fragment>
+                ))}
+              </dl>
+            </Card>
+          )}
           <div className="grid grid--3">
             {q.data.components.map((c) => (
-              <Card key={c.id} title={c.label} icon="package" actions={c.installed ? <Badge tone="ok">instalado</Badge> : <Badge>no instalado</Badge>}>
+              <Card key={c.id} title={c.label} icon="package" actions={<SoftwareBadge state={c.state} />}>
                 <dl className="kv">
                   <dt>Versión</dt>
                   <dd className="mono">{c.version ?? '—'}</dd>
                 </dl>
-                {!c.installed && can('software:write') && c.installable && (
+                {c.detail && <p className="small muted">{c.detail}</p>}
+                {(c.state === 'not_installed' || c.state === 'incomplete') && can('software:write') && c.installable && (
                   <div className="mt">
                     <Button size="sm" variant="primary" icon="download" onClick={() => setConfirm(c)}>
-                      Instalar
+                      {c.state === 'incomplete' ? 'Completar instalación' : 'Instalar'}
                     </Button>
                   </div>
                 )}
@@ -294,6 +313,7 @@ export function SoftwarePage() {
               else toast.success(`${confirm.label} instalado`);
               void q.reload();
             });
+            void q.reload();
           }}
         />
       )}

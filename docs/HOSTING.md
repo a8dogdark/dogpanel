@@ -16,6 +16,22 @@
 4. **Cuentas** → cree el cliente con su plan y dominio.
 5. El cliente entra en `https://IP:8443` con su usuario.
 
+## Estados del software
+
+La pantalla **Software** se calcula en cada consulta (paquetes, programas, unidades systemd, validadores de configuración y una petición real al servicio):
+
+| Estado | Significado |
+|---|---|
+| No instalado | No están el paquete ni el programa del servidor (un cliente `mariadb` o `psql` suelto no cuenta) |
+| Instalado | Presente y sin servicio propio permanente (herramientas; PHP y Apache arrancan con cada sitio) |
+| Instalado, detenido / y funcionando | Según systemd; «funcionando» exige además que responda |
+| Instalación incompleta | Falta una pieza, un paquete quedó a medias o falta la configuración de DOGPANEL. Use «Completar instalación» (PHP adicional: vuelva a instalar esa versión) |
+| Error de configuración | Falla `nginx -t`, `php-fpm -t`, `sshd -t`, `named-checkconf`, `postconf`, `doveconf` o `apache` |
+| Servicio fallido | systemd lo marca fallido o está activo pero no responde |
+| No aplicable | No corresponde a esta distribución |
+
+Desinstalar desde el panel **no** está implementado: hágalo con `apt-get remove` / `dnf remove`; el panel lo refleja en la siguiente consulta. Iniciar, detener y reiniciar están en **Servicios**.
+
 ## Qué hace el cliente sin el administrador
 
 | Tarea | Dónde |

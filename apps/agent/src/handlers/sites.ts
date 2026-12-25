@@ -302,7 +302,7 @@ export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
   }
   await syncNetguard(ctx);
 
-  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: socket });
+  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: socket, http2Directive: await nginxHasHttp2Directive(ctx) });
   if (spec.enabled) {
     await writeVhostSafely(ctx, spec.slug, vhost);
   } else {
@@ -502,4 +502,11 @@ export async function appInstall(
   const output = (r.stdout + r.stderr).trim().split('\n').slice(-40);
   if (r.code !== 0) throw new AgentError('INSTALL_FAILED', `La instalación de dependencias falló:\n${output.slice(-12).join('\n')}`);
   return { installed: true, dryRun: r.dryRun, output };
+}
+
+async function nginxHasHttp2Directive(ctx: Ctx): Promise<boolean> {
+  const r = await ctx.exec.run('nginx', ['-v'], { allowFailure: true });
+  const v = /nginx\/(\d+)\.(\d+)\.(\d+)/.exec(`${r.stdout}${r.stderr}`)?.slice(1).map(Number);
+  if (!v) return false;
+  return v[0]! * 1_000_000 + v[1]! * 1000 + v[2]! >= 1_025_001;
 }

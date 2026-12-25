@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import type { DatabaseDTO, DbUserDTO, ServiceStatus, SiteDTO, VersionsDTO } from '@dogpanel/shared';
+import type { DatabaseDTO, DbUserDTO, ServiceStatus, SiteDTO, SoftwareState, VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import {
+  SoftwareBadge,
   Alert,
   Badge,
   Button,
@@ -27,6 +28,8 @@ import {
 type Engine = 'mariadb' | 'postgresql';
 interface EngineStatus {
   installed: boolean;
+  state: SoftwareState;
+  detail: string | null;
   version: string | null;
   service: ServiceStatus | null;
 }
@@ -442,12 +445,15 @@ export function DatabasesPage() {
                 <Card key={e} title={ENGINE_LABEL[e]} icon="database">
                   <dl className="kv">
                     <dt>Instalado</dt>
-                    <dd>{s.installed ? <Badge tone="ok">Sí</Badge> : <Badge tone="warn">No</Badge>}</dd>
+                    <dd>
+                      <SoftwareBadge state={s.state} />
+                    </dd>
                     <dt>Versión</dt>
                     <dd className="small mono">{s.version ?? '—'}</dd>
                     <dt>Servicio</dt>
                     <dd>{s.service ? <Badge tone={s.service.active === 'active' ? 'ok' : 'danger'}>{s.service.active}</Badge> : '—'}</dd>
                   </dl>
+                  {s.detail && <p className="small muted">{s.detail}</p>}
                   {!s.installed && <p className="small muted">Puede instalarlo desde la sección Software.</p>}
                 </Card>
               );

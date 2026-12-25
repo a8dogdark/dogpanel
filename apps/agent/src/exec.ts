@@ -20,14 +20,12 @@ export const BINARY_ALLOWLIST = [
   'ufw', 'firewall-cmd', 'nft', 'iptables', 'fail2ban-client',
   'mariadb', 'mysql', 'mysqldump', 'mariadb-dump', 'psql', 'pg_dump', 'runuser',
   'php', 'php-fpm', 'node', 'python3', 'sshd', 'apt-get', 'dpkg-query', 'dnf', 'rpm',
-  'curl', 'postgresql-setup', 'restorecon', 'systemd-run', 'setquota', 'add-apt-repository', 'named-checkzone',
+  'curl', 'postgresql-setup', 'named-checkconf', 'postfix', 'postconf', 'doveconf', 'apache2ctl', 'httpd', 'apache2', 'named', 'restorecon', 'systemd-run', 'setquota', 'add-apt-repository', 'named-checkzone',
 ] as const;
 export type Binary = (typeof BINARY_ALLOWLIST)[number];
 
 const SYSTEM_DIRS = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
 const SAFE_PATH = SYSTEM_DIRS.join(':');
-
-const resolved = new Map<string, string | null>();
 
 /** Resuelve un binario permitido (o una variante como php8.3 / php-fpm8.3) a ruta absoluta. */
 export function resolveBinary(name: string): string | null {
@@ -36,18 +34,22 @@ export function resolveBinary(name: string): string | null {
     throw new Error(`Binario no permitido: ${name}`);
   }
   if (!/^[a-z0-9._-]+$/.test(name)) throw new Error(`Nombre de binario inválido: ${name}`);
-  if (resolved.has(name)) return resolved.get(name) ?? null;
+  // Sin caché, ni siquiera de los negativos: el panel instala y desinstala programas en marcha
+  // y un "no existe" memorizado seguía mostrando "No instalado" hasta reiniciar el agente.
+  return findOnPath(name);
+}
+
+/** Ruta de un programa del sistema (solo comprueba que exista; no autoriza ejecutarlo). */
+export function findOnPath(name: string): string | null {
   for (const dir of SYSTEM_DIRS) {
     const p = path.join(dir, name);
     try {
       accessSync(p, constants.X_OK);
-      resolved.set(name, p);
       return p;
     } catch {
       /* siguiente */
     }
   }
-  resolved.set(name, null);
   return null;
 }
 

@@ -1,6 +1,7 @@
 import { DB_IDENT_RE, RESERVED_NAMES } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
 import { hasBinary } from '../exec.js';
+import { inspectById } from '../software.js';
 import { unitStatus } from './services.js';
 
 /**
@@ -54,15 +55,12 @@ function ident2(v: string): string {
 }
 
 export async function status(ctx: Ctx) {
-  const mariaInstalled = hasBinary('mariadb') || hasBinary('mysql');
-  const pgInstalled = hasBinary('psql');
-  const mv = mariaInstalled ? await ctx.exec.run(mariaBin(), ['--version'], { allowFailure: true }) : null;
-  const pv = pgInstalled ? await ctx.exec.run('psql', ['--version'], { allowFailure: true }) : null;
-  const mariaSvc = mariaInstalled ? ((await unitStatus(ctx, 'mariadb')).installed ? await unitStatus(ctx, 'mariadb') : await unitStatus(ctx, 'mysql')) : null;
-  return {
-    mariadb: { installed: mariaInstalled, version: mv?.stdout.trim() ?? null, service: mariaSvc },
-    postgresql: { installed: pgInstalled, version: pv?.stdout.trim() ?? null, service: pgInstalled ? await unitStatus(ctx, 'postgresql') : null },
+  const engine = async (id: 'mariadb' | 'postgresql') => {
+    const c = (await inspectById(ctx, id))!;
+    const service = c.installed ? await unitStatus(ctx, id) : null;
+    return { installed: c.installed, state: c.state, detail: c.detail, version: c.version, service: service && !service.installed && id === 'mariadb' ? await unitStatus(ctx, 'mysql') : service };
   };
+  return { mariadb: await engine('mariadb'), postgresql: await engine('postgresql') };
 }
 
 export async function list(ctx: Ctx, p: { engine: Engine }) {

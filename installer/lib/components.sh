@@ -239,12 +239,13 @@ CONF
   if [[ "${SELINUX_ENABLED:-0}" == 1 ]]; then
     have semanage || pkg_install policycoreutils-python-utils
     alma_fcontext mail_home_rw_t "/var/vmail(/.*)?"
-    # En AlmaLinux 10 la carpeta de datos de Postfix nace sin su contexto y no arranca.
-    run_quiet restorecon -R /var/vmail "${DP_ETC}/mail" /var/spool/postfix /var/lib/postfix /var/lib/dovecot
+    run_quiet restorecon -R /var/vmail "${DP_ETC}/mail" /var/spool/postfix /var/lib/dovecot
     run semodule -i "${TPL_DIR}/dogpanel-mail.cil" || warn "No se pudo cargar la regla SELinux del filtro de correo: se enviará sin firma DKIM"
   fi
   run_quiet newaliases
   run postfix check || die "La configuración de Postfix no es válida (ver $DP_LOG_FILE)"
+  # En AlmaLinux 10 es "postfix check" quien crea /var/lib/postfix, sin su contexto: se etiqueta después.
+  if [[ "${SELINUX_ENABLED:-0}" == 1 ]]; then run_quiet restorecon -R /var/lib/postfix; fi
   run doveconf -n || die "La configuración de Dovecot no es válida (ver $DP_LOG_FILE)"
   run_quiet systemctl enable rspamd.service dovecot.service postfix.service
   run systemctl restart rspamd.service || die "Rspamd no arrancó: journalctl -u rspamd"
@@ -314,10 +315,7 @@ CONF
 
   render "${TPL_DIR}/dbadmin-fpm.conf" "${DP_ETC}/dbadmin-fpm.conf" "BASE=${base}"
   render "${TPL_DIR}/dbadmin.service" "${DP_UNIT_DIR}/dogpanel-dbadmin.service" "BASE=${base}" "FPM=${fpm}" "ETC=${DP_ETC}"
-  local rules
-  ALLOWED_SOURCES="$(conf_get DP_ALLOWED || echo any)"
-  rules="$(nginx_allow_rules)"
-  render "${TPL_DIR}/nginx-dbadmin.conf" /etc/nginx/conf.d/dogpanel-dbadmin.conf "ETC=${DP_ETC}" "BASE=${base}" "PORT=${DP_DBADMIN_PORT}" "ALLOW_RULES=${rules}"
+  render_dbadmin_nginx
   if [[ "${SELINUX_ENABLED:-0}" == 1 ]]; then
     have semanage || pkg_install policycoreutils-python-utils
     run_quiet semanage port -a -t http_port_t -p tcp "$DP_DBADMIN_PORT" || run_quiet semanage port -m -t http_port_t -p tcp "$DP_DBADMIN_PORT"

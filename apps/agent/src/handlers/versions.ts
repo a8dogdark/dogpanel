@@ -102,7 +102,14 @@ export async function phpInstall(ctx: Ctx, p: { version: string; extensions: str
   } else {
     if (osId === 'ubuntu') {
       if (!hasBinary('add-apt-repository')) await run('apt-get', ['install', '-y', '-q', 'software-properties-common']);
-      await run('add-apt-repository', ['-y', 'ppa:ondrej/php']);
+      // El agente tiene /root en solo lectura (ProtectHome) y add-apt-repository escribe su caché
+      // en HOME: se le da uno temporal, dentro del /tmp privado del agente.
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'dp-ppa-'));
+      try {
+        await ctx.exec.run('add-apt-repository', ['-y', 'ppa:ondrej/php'], { mutating: true, env: { ...env, HOME: home }, timeoutMs: 600_000 });
+      } finally {
+        await fs.rm(home, { recursive: true, force: true });
+      }
     } else {
       await addSuryRepo(ctx);
     }

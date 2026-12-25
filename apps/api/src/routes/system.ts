@@ -200,7 +200,7 @@ export async function systemRoutes(app: FastifyInstance) {
 
   // ───────────── Software ─────────────
 
-  r.get('/software', 'software:read', async () => app.agent.call('software.detect', {}, { timeoutMs: 30_000 }));
+  r.get('/software', 'software:read', async () => app.agent.call('software.detect', {}, { timeoutMs: 90_000 }));
 
   /** Versiones realmente instaladas y componentes activos; un cliente ve las que permite su plan. */
   r.get('/versions', 'sites:read', async (req): Promise<VersionsDTO> => {

@@ -1,11 +1,11 @@
 import { promises as fs } from 'node:fs';
-import type { ListeningPort, SoftwareComponent } from '@dogpanel/shared';
+import type { ListeningPort } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
 import { runDnf, runTransient } from '../transient.js';
 import { hasBinary } from '../exec.js';
 import { detectFirewall } from './system.js';
 import { detectPhpVersions } from '../platform.js';
-import { components as readComponents } from './dnsmail.js';
+import { inspectById, inventory } from '../software.js';
 
 // ───────────────────────────── Firewall ─────────────────────────────
 
@@ -114,63 +114,43 @@ export async function fail2ban(ctx: Ctx) {
 // ───────────────────────────── Software ─────────────────────────────
 
 interface Component {
-  id: string;
-  label: string;
-  probe: { bin: string; args: string[] };
-  parse: (s: string) => string | null;
   packages: { debian: string[]; rhel: string[] };
   service?: { debian: string; rhel: string };
 }
 
-const first = (re: RegExp) => (s: string) => re.exec(s)?.[1] ?? null;
-
-const COMPONENTS: Component[] = [
-  { id: 'nginx', label: 'Nginx', probe: { bin: 'nginx', args: ['-v'] }, parse: first(/nginx\/([\d.]+)/), packages: { debian: ['nginx'], rhel: ['nginx'] }, service: { debian: 'nginx', rhel: 'nginx' } },
-  {
-    id: 'php',
-    label: 'PHP-FPM',
-    probe: { bin: 'php', args: ['-v'] },
-    parse: first(/PHP ([\d.]+)/),
+/** Qué paquetes instala el panel. La detección vive en ../software.ts. */
+const COMPONENTS: Record<string, Component> = {
+  nginx: { packages: { debian: ['nginx'], rhel: ['nginx'] }, service: { debian: 'nginx', rhel: 'nginx' } },
+  php: {
     packages: {
       debian: ['php-fpm', 'php-cli', 'php-mysql', 'php-pgsql', 'php-curl', 'php-gd', 'php-mbstring', 'php-xml', 'php-zip', 'php-intl'],
       rhel: ['php-fpm', 'php-cli', 'php-mysqlnd', 'php-pgsql', 'php-gd', 'php-mbstring', 'php-xml', 'php-intl'],
     },
   },
-  { id: 'nodejs', label: 'Node.js', probe: { bin: 'node', args: ['-v'] }, parse: first(/v([\d.]+)/), packages: { debian: ['nodejs', 'npm'], rhel: ['nodejs', 'npm'] } },
-  { id: 'python', label: 'Python 3', probe: { bin: 'python3', args: ['--version'] }, parse: first(/Python ([\d.]+)/), packages: { debian: ['python3', 'python3-venv', 'python3-pip'], rhel: ['python3', 'python3-pip'] } },
-  { id: 'mariadb', label: 'MariaDB', probe: { bin: 'mariadb', args: ['--version'] }, parse: first(/([\d.]+)-MariaDB/), packages: { debian: ['mariadb-server', 'mariadb-client'], rhel: ['mariadb-server'] }, service: { debian: 'mariadb', rhel: 'mariadb' } },
-  { id: 'postgresql', label: 'PostgreSQL', probe: { bin: 'psql', args: ['--version'] }, parse: first(/\(PostgreSQL\) ([\d.]+)/), packages: { debian: ['postgresql'], rhel: ['postgresql-server'] }, service: { debian: 'postgresql', rhel: 'postgresql' } },
-  { id: 'certbot', label: 'Certbot', probe: { bin: 'certbot', args: ['--version'] }, parse: first(/certbot ([\d.]+)/), packages: { debian: ['certbot'], rhel: ['certbot'] } },
-  { id: 'fail2ban', label: 'Fail2ban', probe: { bin: 'fail2ban-client', args: ['--version'] }, parse: first(/v?([\d.]+)/), packages: { debian: ['fail2ban'], rhel: ['fail2ban'] }, service: { debian: 'fail2ban', rhel: 'fail2ban' } },
-  { id: 'openssl', label: 'OpenSSL', probe: { bin: 'openssl', args: ['version'] }, parse: first(/OpenSSL ([\w.]+)/), packages: { debian: ['openssl'], rhel: ['openssl'] } },
-];
+  nodejs: { packages: { debian: ['nodejs', 'npm'], rhel: ['nodejs', 'npm'] } },
+  python: { packages: { debian: ['python3', 'python3-venv', 'python3-pip'], rhel: ['python3', 'python3-pip'] } },
+  mariadb: { packages: { debian: ['mariadb-server', 'mariadb-client'], rhel: ['mariadb-server'] }, service: { debian: 'mariadb', rhel: 'mariadb' } },
+  postgresql: { packages: { debian: ['postgresql'], rhel: ['postgresql-server'] }, service: { debian: 'postgresql', rhel: 'postgresql' } },
+  certbot: { packages: { debian: ['certbot'], rhel: ['certbot'] } },
+  fail2ban: { packages: { debian: ['fail2ban'], rhel: ['fail2ban'] }, service: { debian: 'fail2ban', rhel: 'fail2ban' } },
+  openssl: { packages: { debian: ['openssl'], rhel: ['openssl'] } },
+};
 
 /** Componentes opcionales: los instala installer/component.sh, la única implementación. */
-const OPTIONAL: Array<{ id: string; label: string; key: string }> = [
-  { id: 'apache', label: 'Apache (por sitio)', key: 'APACHE' },
-  { id: 'dbadmin', label: 'phpMyAdmin y Adminer', key: 'DBADMIN' },
-  { id: 'dns', label: 'Servidor DNS (BIND)', key: 'DNS' },
-  { id: 'mail', label: 'Correo (Postfix, Dovecot, Rspamd)', key: 'MAIL' },
-];
+const OPTIONAL = ['apache', 'dbadmin', 'dns', 'mail'];
 
-export async function softwareDetect(ctx: Ctx): Promise<{ components: SoftwareComponent[]; phpVersions: string[]; packageManager: string }> {
-  const components: SoftwareComponent[] = [];
-  for (const c of COMPONENTS) {
-    let bin = c.probe.bin;
-    if (c.id === 'mariadb' && !hasBinary('mariadb') && hasBinary('mysql')) bin = 'mysql';
-    const installed = hasBinary(bin);
-    let version: string | null = null;
-    if (installed) {
-      const r = await ctx.exec.run(bin, c.probe.args, { allowFailure: true, timeoutMs: 10_000 });
-      version = c.parse(`${r.stdout}\n${r.stderr}`);
-    }
-    components.push({ id: c.id, label: c.label, installed, version, installable: ctx.platform.family !== 'unknown' });
+export async function softwareDetect(ctx: Ctx) {
+  const found = await inventory(ctx);
+  return { ...found, phpVersions: await detectPhpVersions(ctx.platform), packageManager: ctx.platform.packageManager };
+}
+
+/** Instalar no basta: se comprueba lo que quedó en el equipo y un problema es un error de la tarea. */
+async function verifyInstalled(ctx: Ctx, id: string): Promise<void> {
+  const c = await inspectById(ctx, id);
+  if (c && ['not_installed', 'incomplete', 'config_error', 'failed', 'stopped'].includes(c.state)) {
+    const why = c.detail ?? 'no se detecta tras la instalación';
+    throw new AgentError('VERIFY_FAILED', `${c.label} se instaló pero no quedó operativo: ${why}`);
   }
-  const installedOptional = await readComponents(ctx);
-  for (const o of OPTIONAL) {
-    components.push({ id: o.id, label: o.label, installed: Boolean(installedOptional[o.key]), version: null, installable: ctx.platform.family !== 'unknown' });
-  }
-  return { components, phpVersions: await detectPhpVersions(ctx.platform), packageManager: ctx.platform.packageManager };
 }
 
 /** Flujos de módulos de AlmaLinux cuyas versiones por defecto están obsoletas. */
@@ -209,16 +189,18 @@ async function bindMariadbLocal(): Promise<void> {
 }
 
 export async function softwareInstall(ctx: Ctx, p: { component: string }) {
-  if (OPTIONAL.some((o) => o.id === p.component)) {
+  if (OPTIONAL.includes(p.component)) {
     const script = `${process.env.DOGPANEL_INSTALLER_DIR ?? '/opt/dogpanel/current/installer'}/component.sh`;
     const r = await runTransient(ctx, [], ['/usr/bin/env', 'bash', script, 'add', p.component], 1_800_000);
     if (r.code !== 0) throw new AgentError('EXEC_FAILED', (r.stdout + r.stderr).trim().split('\n').slice(-6).join('\n'));
+    if (!r.dryRun) await verifyInstalled(ctx, p.component);
     return { installed: p.component, packages: [], dryRun: r.dryRun };
   }
-  const c = COMPONENTS.find((x) => x.id === p.component);
+  const c = COMPONENTS[p.component];
   if (!c) throw new AgentError('NOT_ALLOWED', 'Componente no permitido');
   const fam = ctx.platform.family;
   if (fam === 'unknown') throw new AgentError('UNSUPPORTED', 'Gestor de paquetes no soportado');
+  const id = p.component;
   let pkgs = c.packages[fam];
   let r;
   if (fam === 'debian') {
@@ -226,20 +208,22 @@ export async function softwareInstall(ctx: Ctx, p: { component: string }) {
     await ctx.exec.run('apt-get', ['update', '-q'], { mutating: true, env, timeoutMs: 600_000 });
     r = await ctx.exec.run('apt-get', ['install', '-y', '-q', '--no-install-recommends', ...pkgs], { mutating: true, env, timeoutMs: 1_800_000 });
   } else {
-    if (ctx.platform.osId === 'almalinux') pkgs = await prepareAlmaInstall(ctx, c.id, pkgs);
+    if (ctx.platform.osId === 'almalinux') pkgs = await prepareAlmaInstall(ctx, id, pkgs);
     r = await runDnf(ctx, ['install', '-y', '-q', ...pkgs], { timeoutMs: 1_800_000 });
-    if (c.id === 'postgresql') {
-      await ctx.exec.run('postgresql-setup', ['--initdb'], { mutating: true, allowFailure: true });
+    if (id === 'postgresql') {
+      // Fuera del agente: con NoNewPrivileges SELinux puede impedir que el script cambie de dominio.
+      await runTransient(ctx, [], ['postgresql-setup', '--initdb'], 300_000);
     }
   }
-  if (c.id === 'mariadb' && fam === 'rhel' && ctx.config.mode === 'production') await bindMariadbLocal();
+  if (id === 'mariadb' && fam === 'rhel' && ctx.config.mode === 'production') await bindMariadbLocal();
   if (c.service) {
     await ctx.exec.run('systemctl', ['enable', '--now', `${c.service[fam]}.service`], { mutating: true, allowFailure: true });
   }
   if (ctx.platform.osId === 'almalinux') {
     // Los paquetes RPM no activan sus servicios al instalarse.
-    const unit = c.id === 'php' ? 'php-fpm.service' : c.id === 'certbot' ? 'certbot-renew.timer' : null;
+    const unit = id === 'php' ? 'php-fpm.service' : id === 'certbot' ? 'certbot-renew.timer' : null;
     if (unit) await ctx.exec.run('systemctl', ['enable', '--now', unit], { mutating: true, allowFailure: true });
   }
-  return { installed: c.id, packages: pkgs, dryRun: r.dryRun };
+  if (!r.dryRun) await verifyInstalled(ctx, id);
+  return { installed: id, packages: pkgs, dryRun: r.dryRun };
 }

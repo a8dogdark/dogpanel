@@ -83,6 +83,8 @@ export const siteSpecSchema = z.object({
 export type SiteSpec = z.infer<typeof siteSpecSchema>;
 
 export interface RenderPaths {
+  /** Nginx ≥ 1.25.1: usar la directiva "http2 on". */
+  http2Directive?: boolean;
   siteDir: string;
   phpFpmSocket?: string | null;
 }
@@ -150,10 +152,14 @@ const ACME = (siteDir: string) => `    location ^~ /.well-known/acme-challenge/ 
 export function renderNginxVhost(input: SiteSpec, paths: RenderPaths): string {
   const spec = siteSpecSchema.parse(input);
   const { siteDir } = paths;
+  // Desde Nginx 1.25.1 "listen ... http2" está obsoleto y se usa la directiva "http2 on".
+  const tls = paths.http2Directive
+    ? `    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n`
+    : `    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n`;
   const header = `# Generado por DOGPANEL — no editar manualmente (se sobrescribe).\n# Sitio: ${spec.domain} (${spec.slug}) tipo=${spec.type}\n`;
   if (spec.overTraffic) {
     const listen = spec.ssl
-      ? `    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n    ssl_certificate ${spec.ssl.certPath};\n    ssl_certificate_key ${spec.ssl.keyPath};\n`
+      ? `${tls}    ssl_certificate ${spec.ssl.certPath};\n    ssl_certificate_key ${spec.ssl.keyPath};\n`
       : '';
     return `${header}
 server {
@@ -188,9 +194,7 @@ ${ACME(siteDir)}
 ${redirect}${spec.forceHttps ? '' : tail}}
 
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name ${serverNames(spec)};
+${tls}    server_name ${serverNames(spec)};
 
     ssl_certificate ${spec.ssl.certPath};
     ssl_certificate_key ${spec.ssl.keyPath};

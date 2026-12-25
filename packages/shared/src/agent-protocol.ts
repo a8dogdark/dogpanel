@@ -285,12 +285,33 @@ export interface ListeningPort {
   process: string;
 }
 
+export type SoftwareState =
+  | 'not_installed'
+  | 'installed'
+  | 'stopped'
+  | 'running'
+  | 'incomplete'
+  | 'config_error'
+  | 'failed'
+  | 'not_applicable';
+
 export interface SoftwareComponent {
   id: string;
   label: string;
   installed: boolean;
+  state: SoftwareState;
+  detail: string | null;
   version: string | null;
   installable: boolean;
+}
+
+/** Una versión concreta de PHP o Node.js. */
+export interface SoftwareRuntime {
+  kind: 'php' | 'node';
+  version: string;
+  state: SoftwareState;
+  detail: string | null;
+  extensions: string[];
 }
 
 export interface LogSource {
