@@ -25,7 +25,7 @@ export async function runSiteFsHelper(root: string): Promise<void> {
   for await (const c of process.stdin) chunks.push(c as Buffer);
   let reply: Reply;
   try {
-    process.umask(0o007);
+    process.umask(0o027);
     reply = { ok: true, data: await siteFsOp(root, JSON.parse(Buffer.concat(chunks).toString('utf8')) as SiteFsOp) };
   } catch (e) {
     reply = toReply(e);

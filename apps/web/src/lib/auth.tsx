@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { MeDTO, Permission } from '@dogpanel/shared';
+import { useNavigate } from 'react-router-dom';
 import { api, ApiError, setCsrfToken, setUnauthenticatedHandler } from './api';
 
 interface AuthState {
@@ -16,6 +17,7 @@ const Ctx = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeDTO | null>(null);
   const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
 
   const refresh = useCallback(async () => {
     try {
@@ -47,15 +49,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const r = await api.post<{ csrfToken: string }>('/auth/login', { username, password });
       setCsrfToken(r.csrfToken);
       await refresh();
+      // Cada rol empieza en su propio inicio, nunca en la sección que quedó abierta antes.
+      navigate('/', { replace: true });
     },
-    [refresh],
+    [refresh, navigate],
   );
 
   const logout = useCallback(async () => {
     await api.post('/auth/logout').catch(() => {});
     setCsrfToken(null);
     setMe(null);
-  }, []);
+    navigate('/login', { replace: true });
+  }, [navigate]);
 
   const can = useCallback((p: Permission) => Boolean(me?.permissions.includes(p)), [me]);
 

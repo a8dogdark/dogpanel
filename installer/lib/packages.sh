@@ -86,8 +86,8 @@ pkgs_base() {
 # Lo que necesitan los clientes: extraer archivos y crear entornos virtuales de Python.
 pkgs_hosting() {
   case "$OS_FAMILY" in
-    debian) echo "unzip python3 python3-venv" ;;
-    rhel) echo "unzip python3" ;;
+    debian) echo "unzip bzip2 python3 python3-venv" ;;
+    rhel) echo "unzip bzip2 python3" ;;
   esac
 }
 pkgs_nginx() { echo "nginx"; }

@@ -23,7 +23,7 @@ import { Operation } from './operations.js';
 import { HANDLERS, READ_ONLY_ACTIONS } from './registry.js';
 import { tracked } from './tracking.js';
 
-const SENSITIVE_KEYS = new Set(['password', 'contentBase64', 'secret', 'token']);
+const SENSITIVE_KEYS = new Set(['password', 'adminPassword', 'contentBase64', 'secret', 'token']);
 
 export function redact(v: unknown, depth = 0): unknown {
   if (depth > 6) return '[…]';

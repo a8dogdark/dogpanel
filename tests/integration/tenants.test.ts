@@ -116,13 +116,13 @@ describe('archivos del cliente', () => {
     const theirs = (await sitesOf(beto)).find((s) => s.domain === 'beto.test')!;
     await ok(ana, 'PUT', '/files/write', { siteId: mine.id, path: 'app/.env', content: 'CLAVE=1\n' });
     await ok(ana, 'POST', '/files/copy', { siteId: mine.id, path: 'app/.env', dest: 'app/.env.copia' });
-    await ok(ana, 'POST', '/files/move', { siteId: mine.id, path: 'app/.env.copia', dest: 'public/nota.txt' });
-    expect((await call(ana, 'POST', '/files/move', { siteId: mine.id, path: 'public', dest: 'app/public' })).statusCode).toBe(400);
+    await ok(ana, 'POST', '/files/move', { siteId: mine.id, path: 'app/.env.copia', dest: 'public_html/nota.txt' });
+    expect((await call(ana, 'POST', '/files/move', { siteId: mine.id, path: 'public_html', dest: 'app/public_html' })).statusCode).toBe(400);
     expect((await call(ana, 'POST', '/files/copy', { siteId: mine.id, path: 'app/.env', dest: '../x' })).statusCode).toBeGreaterThanOrEqual(400);
     for (const [url, body] of [
-      ['/files/copy', { path: 'app', dest: 'public/robado' }],
-      ['/files/move', { path: 'public/index.html', dest: 'public/x.html' }],
-      ['/files/extract', { path: 'public/index.html' }],
+      ['/files/copy', { path: 'app', dest: 'public_html/robado' }],
+      ['/files/move', { path: 'public_html/index.html', dest: 'public_html/x.html' }],
+      ['/files/extract', { path: 'public_html/index.html' }],
     ] as const) {
       expect((await call(ana, 'POST', url, { siteId: theirs.id, ...body })).statusCode, url).toBe(404);
     }

@@ -18,9 +18,11 @@ const SECTIONS: Array<{ title: string; tiles: Tile[] }> = [
   {
     title: 'Sitios web y dominios',
     tiles: [
-      { to: '/sites', label: 'Sitios web', icon: 'globe', hint: 'Dominios principales y su configuración', keywords: 'php versión wordpress html' },
+      { to: '/sites', label: 'Sitios web', icon: 'globe', hint: 'Sus dominios y su configuración', keywords: 'php versión wordpress html' },
+      { to: '/php', label: 'PHP', icon: 'cog', hint: 'Parámetros, zona horaria y extensiones', keywords: 'php extensiones memoria subida zona horaria timezone' },
+      { to: '/installer', label: 'Instalador de aplicaciones', icon: 'download', hint: 'WordPress, Joomla y Nextcloud', keywords: 'instalar wordpress joomla nextcloud softaculous' },
       { to: '/apps', label: 'Aplicaciones', icon: 'app', hint: 'Arranque sus aplicaciones Node.js y Python', keywords: 'node python npm pip dependencias' },
-      { to: '/domains', label: 'Dominios', icon: 'dns', hint: 'Subdominios y alias', keywords: 'subdominio alias addon' },
+      { to: '/domains', label: 'Dominios', icon: 'dns', hint: 'Dominios adicionales, subdominios y alias', keywords: 'subdominio alias addon' },
       { to: '/mail', label: 'Correo', icon: 'mail', hint: 'Buzones de sus dominios', keywords: 'email correo imap smtp buzón' },
       { to: '/ssl', label: 'SSL / TLS', icon: 'lock', hint: 'Certificados gratuitos Let’s Encrypt', keywords: 'https certificado candado' },
     ],

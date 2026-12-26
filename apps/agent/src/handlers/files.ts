@@ -76,3 +76,7 @@ export async function remove(ctx: Ctx, p: { slug: string; path: string }) {
 export async function chmod(ctx: Ctx, p: { slug: string; path: string; mode: string }) {
   return op(ctx, p.slug, { op: 'chmod', path: p.path, mode: p.mode });
 }
+
+export async function fixPermissions(ctx: Ctx, p: { slug: string; path: string }) {
+  return op<{ changed: number }>(ctx, p.slug, { op: 'fixPermissions', path: p.path });
+}

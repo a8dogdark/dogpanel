@@ -33,6 +33,8 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
     items: [
       { to: '/sites', label: 'Sitios web', icon: 'globe', perm: 'sites:read' },
       { to: '/apps', label: 'Aplicaciones', icon: 'app', perm: 'apps:control' },
+      { to: '/installer', label: 'Instalador de aplicaciones', icon: 'download', perm: 'sites:read' },
+      { to: '/php', label: 'PHP', icon: 'cog', perm: 'sites:read' },
       { to: '/domains', label: 'Dominios y DNS', icon: 'dns', perm: 'domains:read' },
       { to: '/ssl', label: 'SSL / TLS', icon: 'lock', perm: 'ssl:read' },
       { to: '/files', label: 'Archivos', icon: 'folder', perm: 'files:read' },

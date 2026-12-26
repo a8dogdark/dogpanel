@@ -1,6 +1,4 @@
-import { createHash } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
-import os from 'node:os';
 import { asSite } from '../sitefs-run.js';
 import path from 'node:path';
 import {
@@ -23,12 +21,12 @@ import { unitStatus } from './services.js';
 import { applyPhpUnit, applySlice, removePhpUnit, syncNetguard } from './runtime.js';
 import { hasBinary } from '../exec.js';
 
-const PLACEHOLDER = (domain: string) => `<!doctype html>
+const PLACEHOLDER = (domain: string, folder: string) => `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${domain}</title>
 <style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#0f172a;color:#e2e8f0}
 main{text-align:center}h1{font-size:2rem;margin:0 0 .5rem}p{color:#94a3b8}</style></head>
-<body><main><h1>${domain}</h1><p>Sitio creado con DOGPANEL. Sube tus archivos a la carpeta <code>public/</code>.</p></main></body></html>
+<body><main><h1>${domain}</h1><p>Sitio creado con DOGPANEL. Sube tus archivos a la carpeta <code>${folder}/</code>.</p></main></body></html>
 `;
 
 async function userExists(ctx: Ctx, user: string): Promise<boolean> {
@@ -87,9 +85,9 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
   // El directorio raíz del sitio pertenece a root (requisito del chroot SFTP).
   await ensureDir(dir, 0o755);
   await fs.chmod(dir, 0o755);
+  // La carpeta pública (public_html, public en sitios anteriores…) se crea más abajo según el sitio.
   for (const [sub, mode] of [
-    ['public', 0o2770],
-    ['app', 0o2770],
+    ['app', 0o2750],
     ['tmp', 0o2770],
     ['backups', 0o2750],
   ] as const) {
@@ -115,13 +113,13 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
   // El primer nivel está en la raíz del sitio (de root): solo root puede crearlo.
   const topDir = path.join(dir, top);
   if (!(await exists(topDir))) {
-    await ensureDir(topDir, 0o2770);
-    await fs.chmod(topDir, 0o2770);
+    await ensureDir(topDir, 0o2750);
+    await fs.chmod(topDir, 0o2750);
     await chown(ctx, topDir, `${user}:${user}`);
   }
   // A partir de ahí el cliente controla el árbol: se trabaja con su usuario, nunca como root.
   const wantsIndex = SITE_TYPE_INFO[spec.type].runtime !== 'process' && spec.type !== 'proxy';
-  await asSite(ctx, spec.slug, { op: 'ensureDocRoot', path: spec.docRoot, placeholder: wantsIndex ? PLACEHOLDER(spec.domain) : null });
+  await asSite(ctx, spec.slug, { op: 'ensureDocRoot', path: spec.docRoot, placeholder: wantsIndex ? PLACEHOLDER(spec.domain, spec.docRoot) : null });
   if (ctx.platform.osId === 'almalinux') await applySelinuxLabels(ctx, dir);
   return dir;
 }
@@ -239,7 +237,7 @@ async function applyApache(ctx: Ctx, spec: SiteSpec, user: string, dir: string, 
   await ensureDir(ctx.sys(PATHS.apacheDir), 0o755);
   await atomicWrite(
     ctx.sys(configFile),
-    renderApacheConfig({ slug: spec.slug, domain: spec.domain, port: spec.apachePort, root: `${dir}/${spec.docRoot}`, siteDir: dir, modulesDir: layout.modules, phpSocket: socket, mimeTypes: '/etc/mime.types' }),
+    renderApacheConfig({ maxBodyMb: spec.clientMaxBodyMb, slug: spec.slug, domain: spec.domain, port: spec.apachePort, root: `${dir}/${spec.docRoot}`, siteDir: dir, modulesDir: layout.modules, phpSocket: socket, mimeTypes: '/etc/mime.types' }),
     0o644,
   );
   const unit = webUnitName(spec.slug);
@@ -425,43 +423,6 @@ export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 
     await ctx.exec.run('systemctl', [p.action, unit], { mutating: true, timeoutMs: 60_000 });
   }
   return unitStatus(ctx, unit.replace(/\.service$/, ''));
-}
-
-/**
- * Descarga WordPress desde wordpress.org verificando su checksum SHA-1 oficial
- * y lo extrae en el document root del sitio (solo si está vacío o con el placeholder).
- */
-export async function wordpressInstall(ctx: Ctx, p: { slug: string }) {
-  const dir = ctx.siteDir(p.slug);
-  const pub = path.join(dir, 'public');
-  const entries = (await fs.readdir(pub).catch(() => [])).filter((e) => e !== 'index.html');
-  if (entries.length > 0) throw new AgentError('NOT_EMPTY', 'El directorio public/ no está vacío');
-  // La descarga va a una carpeta temporal de root: en tmp/ del sitio el cliente podría
-  // preparar un enlace y hacer que root sobrescribiera cualquier archivo.
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'dp-wp-'));
-  try {
-    const tarball = path.join(work, 'wordpress.tar.gz');
-    const url = 'https://wordpress.org/latest.tar.gz';
-    const d1 = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '300', '-o', tarball, url], { mutating: true, timeoutMs: 320_000 });
-    if (d1.dryRun) return { dryRun: true };
-    const sum = await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--max-time', '30', `${url}.sha1`], { timeoutMs: 40_000 });
-    const expected = sum.stdout.trim().split(/\s+/)[0] ?? '';
-    const actual = createHash('sha1').update(await fs.readFile(tarball)).digest('hex');
-    if (!/^[a-f0-9]{40}$/.test(expected) || expected !== actual) {
-      throw new AgentError('CHECKSUM', 'La suma de verificación de WordPress no coincide; descarga descartada');
-    }
-    await fs.chmod(work, 0o755);
-    await fs.chmod(tarball, 0o644);
-    if (await exists(path.join(pub, 'index.html'))) await asSite(ctx, p.slug, { op: 'remove', path: 'public/index.html' });
-    await ctx.exec.run(
-      'runuser',
-      ['-u', ctx.siteUser(p.slug), '--', 'tar', '-xzf', tarball, '-C', pub, '--strip-components=1', '--no-same-owner'],
-      { mutating: true, timeoutMs: 120_000 },
-    );
-    return { installed: true, sha1: actual };
-  } finally {
-    await fs.rm(work, { recursive: true, force: true });
-  }
 }
 
 /**

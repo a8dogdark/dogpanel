@@ -61,7 +61,13 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
     crossOriginResourcePolicy: { policy: 'same-origin' },
   });
   await app.register(cookie);
-  await app.register(rateLimit, { max: 600, timeWindow: '1 minute', allowList: (req) => req.url === '/api/health' });
+  await app.register(rateLimit, {
+    max: 600,
+    timeWindow: '1 minute',
+    allowList: (req) => req.url === '/api/health',
+    errorResponseBuilder: (_req, ctx) =>
+      new HttpError(ctx.statusCode, 'RATE_LIMITED', `Demasiados intentos desde su conexión. Vuelva a probar en ${Math.ceil(ctx.ttl / 60_000)} minuto(s).`),
+  });
   await app.register(multipart, { limits: { fileSize: opts.config.maxUploadMb * 1024 * 1024, files: 1, fields: 10 } });
 
   app.setErrorHandler((err, req, reply) => {

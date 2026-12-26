@@ -1,8 +1,8 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { PlanLimits, PublicConfigDTO, PublicOrderDTO, PublicPlanDTO, SignupResultDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
-import { useOptionalAuth } from '../lib/auth';
+import { useAuth, useOptionalAuth } from '../lib/auth';
 import { PublicSiteContext } from '../lib/publicSite';
 import { useQuery } from '../lib/hooks';
 import { Icon, Logo } from '../components/Icon';
@@ -28,6 +28,7 @@ export function planFeatures(p: PlanLimits): string[] {
     cnt(p.maxSftp, 'cuenta SFTP', 'cuentas SFTP'),
     ...(p.maxApps === 0 ? [] : [cnt(p.maxApps, 'aplicación Node.js o Python', 'aplicaciones Node.js y Python')]),
     cnt(p.maxCron, 'tarea cron', 'tareas cron'),
+    `Subidas de PHP de hasta ${p.maxUploadMb >= 1024 ? `${p.maxUploadMb / 1024} GB` : `${p.maxUploadMb} MB`}`,
     'Certificados SSL gratuitos',
   ];
   return list.map((t) => t.charAt(0).toUpperCase() + t.slice(1));
@@ -182,6 +183,8 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+const FIELD_NAMES: Record<string, string> = { username: 'Usuario', email: 'Correo', domain: 'Dominio', planId: 'Plan' };
+
 export function SignupPage() {
   const [params] = useSearchParams();
   const planId = params.get('plan');
@@ -198,6 +201,15 @@ export function SignupPage() {
     if (secureUrl) window.location.replace(`${secureUrl}/registro${window.location.search}`);
   }, [secureUrl]);
 
+  // Un fallo al cargar se muestra: nunca una espera sin fin.
+  const loadError = cfg.error ?? plans.error;
+  if (!secureUrl && loadError) {
+    return (
+      <PublicShell>
+        <ErrorBox error={loadError} onRetry={() => (void cfg.reload(), void plans.reload())} />
+      </PublicShell>
+    );
+  }
   if (secureUrl || !cfg.data || !plans.data) return <Loading />;
   const plan = plans.data.find((p) => p.id === planId);
   const suffix = cfg.data.freeDomainSuffix;
@@ -209,7 +221,8 @@ export function SignupPage() {
     try {
       setResult(await api.post<SignupResultDTO>('/public/signup', { planId, username: f.username.trim().toLowerCase(), email: f.email.trim(), domain: f.domain.trim().toLowerCase() || undefined }));
     } catch (ex) {
-      setErr(errorMessage(ex));
+      // Los errores de validación llegan como "campo: motivo": se nombra el campo en español.
+      setErr(errorMessage(ex).replace(/(^|; )(username|email|domain|planId): /g, (_m, sep: string, k: string) => `${sep}${FIELD_NAMES[k]}: `));
     } finally {
       setBusy(false);
     }
@@ -251,6 +264,14 @@ export function SignupPage() {
               </dd>
             </dl>
             {result.siteError && <Alert level="warning">Su cuenta se creó, pero el sitio aún no se pudo preparar: {result.siteError}</Alert>}
+            <h4>Qué hacer ahora</h4>
+            <ol className="steps">
+              <li>Copie y guarde la contraseña temporal.</li>
+              {result.order && <li>Complete el pago para activar la cuenta.</li>}
+              <li>Ingrese con su usuario y esa contraseña.</li>
+              <li>Configure la verificación en dos pasos con una aplicación autenticadora y guarde los códigos de recuperación.</li>
+              <li>Elija su contraseña definitiva. Después llegará al inicio de su panel.</li>
+            </ol>
             {result.order ? (
               <>
                 <Alert level="info">Su cuenta se activará al completar el pago de {money(result.order.amountCents, result.order.currency)}.</Alert>
@@ -288,6 +309,31 @@ export function SignupPage() {
               {plan.priceCents === 0 ? 'Crear mi cuenta gratis' : 'Continuar'}
             </Button>
           </form>
+        </Card>
+      </div>
+    </PublicShell>
+  );
+}
+
+export function SignupWithSession() {
+  const { me, logout } = useAuth();
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  return (
+    <PublicShell>
+      <div className="public__narrow">
+        <Card title="Ya tiene una sesión abierta" icon="user">
+          <Alert level="warning">
+            Este navegador tiene iniciada la sesión de <strong>{me?.user.username}</strong>. Para registrar una cuenta nueva, primero cierre esa sesión.
+          </Alert>
+          <div className="row">
+            <Button variant="primary" onClick={() => void logout().then(() => navigate(`/registro${search}`, { replace: true }))}>
+              Cerrar sesión y registrarme
+            </Button>
+            <Link className="btn" to="/">
+              Volver a mi panel
+            </Link>
+          </div>
         </Card>
       </div>
     </PublicShell>

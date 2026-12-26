@@ -93,6 +93,13 @@ export async function list(ctx: Ctx, p: { engine: Engine }) {
   };
 }
 
+/** Número de tablas de una base (para no instalar encima de datos existentes). */
+export async function tableCount(ctx: Ctx, p: { name: string }) {
+  const n = ident(p.name);
+  const out = await maria(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${n}';`, false);
+  return { tables: Number(out.trim() || 0) };
+}
+
 export async function create(ctx: Ctx, p: { engine: Engine; name: string }) {
   const n = ident(p.name);
   if (p.engine === 'mariadb') await maria(ctx, `CREATE DATABASE \`${n}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);

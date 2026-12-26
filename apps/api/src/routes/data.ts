@@ -334,6 +334,15 @@ export async function dataRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  /** Devuelve una carpeta a los permisos recomendados (dueño escribe, el servidor web solo lee). */
+  r.post('/files/fix-permissions', 'files:write', async (req) => {
+    const b = parse(fileQuery, req.body);
+    const slug = await slugFor(req, b.siteId);
+    const out = await app.agent.call<{ changed: number }>('files.fixPermissions', { slug, path: b.path }, { actor: actor(req), timeoutMs: 620_000 });
+    await audit(db, req, 'files.fix_permissions', `${slug}/${b.path}`, true, out);
+    return out;
+  });
+
   r.post('/files/chmod', 'files:write', async (req) => {
     const b = parse(fileQuery.extend({ mode: fileModeSchema }), req.body);
     const slug = await slugFor(req, b.siteId);

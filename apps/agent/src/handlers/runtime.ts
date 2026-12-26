@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
@@ -8,11 +9,11 @@ import {
   renderSlice,
   type AccountLimits,
   type PhpRuntime,
-  type SiteSpec,
-} from '@dogpanel/shared';
+  type SiteSpec, phpSocket } from '@dogpanel/shared';
 import { AgentError, ensureDir, PATHS, type Ctx } from '../context.js';
 import { atomicWrite, exists, readIfExists } from '../fsutil.js';
 import { phpBinaries } from '../platform.js';
+import { buildScanDir } from './php.js';
 
 /** Grupo de recursos de la cuenta (cgroup): los límites son del conjunto de sus sitios. */
 export async function applySlice(ctx: Ctx, account: AccountLimits | null | undefined): Promise<void> {
@@ -27,11 +28,11 @@ export async function applySlice(ctx: Ctx, account: AccountLimits | null | undef
 
 // ───────────────────────────── PHP-FPM por sitio ─────────────────────────────
 
-async function resolvePhp(ctx: Ctx, requested: string | null): Promise<string> {
+async function resolvePhp(ctx: Ctx, requested: string | null): Promise<{ version: string; binary: string }> {
   const installed = await phpBinaries(ctx.platform);
   const found = requested && requested !== 'system' ? installed.find((p) => p.version === requested) : installed.at(-1);
-  if (found) return found.binary;
-  if (ctx.config.mode === 'sandbox') return `/usr/sbin/php-fpm${requested ?? ''}`;
+  if (found) return found;
+  if (ctx.config.mode === 'sandbox') return { version: requested ?? '8.3', binary: `/usr/sbin/php-fpm${requested ?? ''}` };
   throw new AgentError(
     'PHP_NOT_INSTALLED',
     requested ? `PHP ${requested} no está instalado en el servidor` : 'No hay ninguna versión de PHP-FPM (8.0 o superior) instalada',
@@ -42,11 +43,13 @@ const phpConfigFile = (ctx: Ctx, slug: string) => path.join(ctx.sys(PATHS.phpDir
 
 /** Arranca el PHP-FPM propio del sitio: se ejecuta íntegro como su usuario, dentro del grupo de la cuenta. */
 export async function applyPhpUnit(ctx: Ctx, spec: SiteSpec, user: string, siteDir: string): Promise<void> {
+  const php = await resolvePhp(ctx, spec.phpVersion);
   const o: PhpRuntime = {
     slug: spec.slug,
     user,
     siteDir,
-    binary: await resolvePhp(ctx, spec.phpVersion),
+    binary: php.binary,
+    iniScanDir: await buildScanDir(ctx, spec.slug, php.version, php.binary, [...(spec.phpExtensionsOff ?? []), ...(spec.phpExtensionsOffByVersion?.[php.version] ?? [])]),
     configFile: path.join(PATHS.phpDir, `${spec.slug}.conf`),
     maxChildren: ctx.config.phpMaxChildren,
     settings: spec.phpSettings ?? {},
@@ -62,6 +65,21 @@ export async function applyPhpUnit(ctx: Ctx, spec: SiteSpec, user: string, siteD
   await ctx.exec.run('systemctl', ['enable', unit], { mutating: true, allowFailure: true });
   const r = await ctx.exec.run('systemctl', ['restart', unit], { mutating: true, allowFailure: true, timeoutMs: 60_000 });
   if (r.code !== 0) throw new AgentError('PHP_START', `No se pudo arrancar PHP del sitio: ${r.stderr.trim()}`);
+  if (!ctx.exec.isSandbox) await waitForSocket(phpSocket(spec.slug));
+}
+
+/** systemd vuelve antes de que PHP escuche: se espera para no dar por aplicado algo que aún no atiende. */
+async function waitForSocket(socket: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const up = await new Promise<boolean>((resolve) => {
+      const c = net.createConnection(socket);
+      c.once('connect', () => (c.destroy(), resolve(true)));
+      c.once('error', () => resolve(false));
+    });
+    if (up) return;
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  throw new AgentError('PHP_START', 'PHP del sitio no empezó a escuchar. Revise su registro de errores.');
 }
 
 export async function removePhpUnit(ctx: Ctx, slug: string): Promise<void> {
@@ -73,6 +91,7 @@ export async function removePhpUnit(ctx: Ctx, slug: string): Promise<void> {
     await ctx.exec.run('systemctl', ['daemon-reload'], { mutating: true, allowFailure: true });
   }
   await fs.rm(phpConfigFile(ctx, slug), { force: true });
+  await fs.rm(path.join(ctx.sys(PATHS.phpDir), `${slug}.d`), { recursive: true, force: true });
   await removeLegacyPool(ctx, slug);
 }
 

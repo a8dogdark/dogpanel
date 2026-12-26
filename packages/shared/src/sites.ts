@@ -1,16 +1,18 @@
 import { z } from 'zod';
-import { accountLimitsSchema, phpSettingsSchema } from './runtime.js';
+import { appBindingSchema, renderAppLocations } from './apps.js';
+import { phpSettingsSchema } from './php.js';
+import { accountLimitsSchema } from './runtime.js';
 import { appPortSchema, domainSchema, isSafeRelativePath, phpVersionSchema, slugSchema } from './validation.js';
 
 export const SITE_TYPES = ['static', 'react', 'php', 'laravel', 'wordpress', 'node', 'python', 'proxy'] as const;
 export type SiteType = (typeof SITE_TYPES)[number];
 
 export const SITE_TYPE_INFO: Record<SiteType, { label: string; runtime: 'nginx' | 'php' | 'process' | 'proxy'; defaultDocRoot: string }> = {
-  static: { label: 'HTML estático', runtime: 'nginx', defaultDocRoot: 'public' },
-  react: { label: 'React / SPA', runtime: 'nginx', defaultDocRoot: 'public' },
-  php: { label: 'PHP', runtime: 'php', defaultDocRoot: 'public' },
+  static: { label: 'HTML estático', runtime: 'nginx', defaultDocRoot: 'public_html' },
+  react: { label: 'React / SPA', runtime: 'nginx', defaultDocRoot: 'public_html' },
+  php: { label: 'PHP', runtime: 'php', defaultDocRoot: 'public_html' },
   laravel: { label: 'Laravel', runtime: 'php', defaultDocRoot: 'app/public' },
-  wordpress: { label: 'WordPress', runtime: 'php', defaultDocRoot: 'public' },
+  wordpress: { label: 'WordPress', runtime: 'php', defaultDocRoot: 'public_html' },
   node: { label: 'Node.js', runtime: 'process', defaultDocRoot: 'public' },
   python: { label: 'Python (WSGI/ASGI)', runtime: 'process', defaultDocRoot: 'public' },
   proxy: { label: 'Proxy inverso', runtime: 'proxy', defaultDocRoot: 'public' },
@@ -78,7 +80,13 @@ export const siteSpecSchema = z.object({
   nodeVersion: z.string().regex(/^\d{2}$/).nullable().optional(),
   webServer: z.enum(['nginx', 'apache']).optional(),
   apachePort: appPortSchema.nullable().optional(),
-  clientMaxBodyMb: z.number().int().min(1).max(1024).default(64),
+  clientMaxBodyMb: z.number().int().min(1).max(1100).default(64),
+  /** Extensiones de PHP que este sitio no carga. */
+  phpExtensionsOff: z.array(z.string().regex(/^[A-Za-z0-9_]{1,40}$/)).max(200).default([]),
+  /** Extensiones desactivadas por la administración en cada versión de PHP. */
+  phpExtensionsOffByVersion: z.record(z.string(), z.array(z.string().regex(/^[A-Za-z0-9_]{1,40}$/)).max(200)).default({}),
+  /** Aplicaciones instaladas en subcarpetas (o la raíz) que necesitan reglas propias de Nginx. */
+  apps: z.array(appBindingSchema).max(20).default([]),
 });
 export type SiteSpec = z.infer<typeof siteSpecSchema>;
 
@@ -107,10 +115,14 @@ function locationBlock(spec: SiteSpec, paths: RenderPaths): string {
       const sock = paths.phpFpmSocket ?? '/run/php/php-fpm.sock';
       const front = spec.type === 'php' ? '$uri $uri/ =404' : '$uri $uri/ /index.php?$query_string';
       const wpExtra =
-        spec.type === 'wordpress'
+        spec.type === 'wordpress' && !spec.apps.length
           ? `\n    location = /xmlrpc.php {\n        deny all;\n    }\n\n    location ~* /wp-content/uploads/.*\\.php$ {\n        deny all;\n    }\n`
           : '';
-      return `${common}\n    location / {\n        try_files ${front};\n    }\n${wpExtra}\n    location ~ \\.php$ {\n        try_files $uri =404;\n        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n        fastcgi_pass unix:${sock};\n        fastcgi_index index.php;\n        include fastcgi_params;\n        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;\n        fastcgi_param DOCUMENT_ROOT $realpath_root;\n        fastcgi_read_timeout 120s;\n    }\n`;
+      // Las reglas de las aplicaciones van antes: entre expresiones regulares gana la primera.
+      const apps = renderAppLocations(spec.apps, sock, Math.max(120, (spec.phpSettings?.maxExecutionSeconds ?? 0) + 10));
+      const rootApp = spec.apps.some((a) => a.path === '');
+      const rootLocation = rootApp ? '' : `\n    location / {\n        try_files ${front};\n    }\n`;
+      return `${common}${apps}${rootLocation}${wpExtra}\n    location ~ \\.php$ {\n        try_files $uri =404;\n        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n        fastcgi_pass unix:${sock};\n        fastcgi_index index.php;\n        include fastcgi_params;\n        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;\n        fastcgi_param DOCUMENT_ROOT $realpath_root;\n        fastcgi_read_timeout ${Math.max(120, (spec.phpSettings?.maxExecutionSeconds ?? 0) + 10)}s;\n    }\n`;
     }
     case 'node':
     case 'python':

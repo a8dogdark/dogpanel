@@ -1,3 +1,203 @@
+INFORME - DOGPANEL: AUDITORÍA Y DESARROLLO INTEGRAL (dominios, registro, PHP, aplicaciones)
+Fecha: 2026-12-25. Nada publicado en GitHub. No se modificó ningún otro proyecto. Las VM de prueba se eliminaron al terminar.
+
+1. RESUMEN
+----------
+Los puntos 1 a 11 del encargo están implementados y probados en máquinas virtuales reales de
+AlmaLinux 10.3 (SELinux Enforcing, PHP 8.3) y Ubuntu 26.04.1 (PHP 8.5). El instalador de
+aplicaciones incluye WordPress, Joomla y Nextcloud; Drupal y PrestaShop NO están incluidos.
+
+2. FUNCIONES QUE YA EXISTÍAN Y SE REUTILIZARON
+----------------------------------------------
+Planes y cuentas, registro público (gratis y de pago en modo de prueba), doble factor TOTP
+obligatorio con códigos de recuperación, sitios con un usuario del sistema y un PHP-FPM por
+sitio, administrador de archivos, bases de datos, SFTP, copias de seguridad, instalación de
+software con consola en directo e historial, y una instalación básica de WordPress (sustituida
+por el nuevo instalador).
+
+3. PROBLEMAS Y CAUSAS
+---------------------
+- Registro "vuelve a la portada sin decir nada": con una sesión abierta en el navegador,
+  /registro redirigía en silencio. El registro sin sesión sí funcionaba.
+- "No tiene permisos" al entrar como cliente: al iniciar sesión se conservaba la ruta del
+  usuario anterior (por ejemplo /users).
+- Subdominios sin carpeta: no existían como sitios; todo dominio extra era un alias.
+- Permisos 2775 y archivos 777: al extraer un ZIP, unzip aplicaba los permisos guardados en
+  el archivo (ignora umask) y conservaba el setgid de la carpeta.
+- PHP: pocos parámetros, sin máximo por plan y sin mostrar el límite que se aplica de verdad.
+
+4. CORRECCIONES
+---------------
+- /registro con sesión muestra un aviso y permite cerrarla; cerrar sesión lleva a /login y
+  entrar lleva al inicio propio de cada rol. Los permisos siguen comprobándose en la API.
+- Errores de registro con el motivo, en español y sin perder el formulario; confirmación con
+  los pasos siguientes; máximo de 5 cuentas creadas por hora y dirección IP.
+- El administrador de archivos ya no muestra respuestas atrasadas de otro sitio.
+- logrotate tenía denegado por SELinux listar la carpeta de sitios en AlmaLinux (regla añadida).
+- Cambiar la subida máxima o las extensiones de un plan ahora vuelve a aplicar sus sitios.
+- El instalador del panel añade bzip2 (faltaba en Ubuntu y Nextcloud no se podía extraer).
+
+POLÍTICA DE PERMISOS
+  Carpetas 2750, archivos 640, ejecutables 750, archivos privados 600/700, tmp 2770.
+  El setgid (el "2") es correcto: hace que lo nuevo herede el grupo del sitio. Lo incorrecto
+  era la escritura para el grupo y 777. Cada sitio tiene su usuario; el servidor web pertenece
+  al grupo y solo lee. Se aplica a archivos, extracciones, PHP, cron, aplicaciones y SFTP.
+  Los archivos que ya existían NO se cambian solos: botón "Reparar permisos" en Archivos.
+
+5. FUNCIONES NUEVAS
+-------------------
+- Dominio principal, adicional, subdominio y alias. Adicionales y subdominios tienen carpeta
+  public_html, usuario y Nginx propios. Al eliminarlos, los archivos se conservan salvo que se
+  marque lo contrario.
+- PHP por dominio: parámetros con listas; subida 128/256/512 MB/1 GB con máximo por plan y por
+  servidor; muestra lo configurado, el límite del plan, el del servidor y el efectivo (PHP y
+  Nginx consultados de verdad). Zona horaria con búsqueda, tomada de la lista del propio PHP.
+- Extensiones PHP por versión: el administrador instala (con consola en directo), desactiva y
+  limita por plan; el cliente activa o desactiva las permitidas.
+- "Instalador de aplicaciones": descarga de la fuente oficial con suma verificada, ejecución
+  con el usuario del sitio (nunca root), base de datos, comprobación HTTP, actualización con
+  copia previa y aviso de archivos modificados, desinstalación eligiendo qué conservar.
+  Las contraseñas se ocultan en registros y errores.
+
+6. BASE DE DATOS
+----------------
+Migración database/migrations/007_domains_php_apps.sql: sites.kind y sites.parent_id; los
+antiguos dominios "subdomain" (que eran alias) pasan a "alias"; plans.max_upload_mb (128 por
+defecto; los planes ya existentes quedan en 512), plans.disabled_extensions,
+plans.disabled_apps; sites.php_extensions_off; tablas app_catalog y app_installs.
+
+7. PRUEBAS AUTOMÁTICAS (sin máquinas reales)
+--------------------------------------------
+268 de Vitest (unitarias e integración en modo simulado), 8 de navegador en sandbox, 138 del
+instalador, ShellCheck, lint y comprobación de tipos: todo correcto. Antes de los cambios
+había 254 correctas y 1 fallida (faltaba ShellCheck).
+
+8. PRUEBAS REALES EN ALMALINUX 10 Y UBUNTU 26.04 (mismo resultado en ambas)
+---------------------------------------------------------------------------
+Instalación limpia desde las imágenes oficiales y actualización desde la versión anterior:
+correctas. Tras reiniciar (sobre una actualización), servicios y sitios respondían.
+
+Desde la interfaz (navegador automatizado contra el panel real): plan con máximo de subida;
+registro con error, éxito y duplicado; aviso con sesión abierta; redirecciones; todas las
+secciones del cliente; rutas de administración denegadas; subdominio, adicional y alias;
+archivos (ZIP, carpeta nueva 2750, reparar de 777 a 2750); PHP (256 MB, America/Santiago,
+desactivar gd); instalar soap (AlmaLinux además posix); instalar WordPress 7.2, Joomla 6.2.2
+y Nextcloud 35.0.4; actualizar WordPress 7.1.5 a 7.2; desinstalar borrando archivos y base;
+no sobrescribir una carpeta con contenido; doble factor (configuración obligatoria, código
+erróneo, recuperación de un solo uso); registro de pago simulado; eliminar un subdominio.
+
+Por API, curl o SSH: restricciones de extensiones por versión y plan; PHP aplica los valores
+y no afecta a otros sitios; subidas reales de 200 MB con límite 256 (300 MB da 413) y de
+1000 MB con límite 1 GB (1100 MB da 413); las webs y accesos de WordPress y Nextcloud
+responden; sus archivos de configuración quedan en 600 y no se sirven; un sitio no puede leer
+los archivos de otro; nginx -t correcto; desinstalar conservando archivos y base; sin
+contraseñas de aplicaciones en los registros. SELinux: 0 denegaciones en la instalación limpia.
+
+Los dos últimos cambios (ocultar contraseñas en errores y un ajuste de lint) se desplegaron
+como actualización: tras el primero se reinstalaron WordPress y Joomla; tras el segundo solo
+se comprobó que panel, servicios y catálogo respondían.
+
+9. PENDIENTE Y NO PROBADO
+-------------------------
+- Drupal y PrestaShop en el catálogo.
+- Actualizar Joomla y Nextcloud (solo se probó actualizar WordPress).
+- Certificados de Let's Encrypt y DNS público: las pruebas usaron certificado autofirmado y
+  nombres locales.
+- Versiones adicionales de PHP (Remi, PPA de Ondřej) con las funciones nuevas: solo se probó
+  el PHP de cada distribución. La PPA en Ubuntu 26.04 no está verificada.
+- Doble factor con una aplicación real en un teléfono (el código se calculó desde el QR).
+- Pagos con una pasarela real (solo modo de prueba).
+- El historial de instalaciones se comprobó por la API en las VM; su pantalla, solo en sandbox.
+
+10. LIMITACIONES
+----------------
+- El administrador de archivos del panel tiene su propio máximo (DOGPANEL_MAX_UPLOAD_MB, 50 MB
+  por defecto). El límite de 1 GB es el de las webs de los clientes.
+- Un cliente SFTP puede fijar permisos amplios ("put -r" deja carpetas 777). Otros clientes
+  siguen sin acceso; "Reparar permisos" lo corrige.
+- La carpeta raíz de cada sitio es 755 de root; el contenido está protegido en sus subcarpetas.
+- En un servidor actualizado, la configuración SFTP toma el nuevo umask la próxima vez que se
+  cree o cambie una cuenta SFTP.
+- Si se activa SSL después de instalar una aplicación, su dirección interna sigue en http y hay
+  que cambiarla desde la aplicación.
+- Al desinstalar conservando los archivos, dejan de aplicarse las reglas de Nginx que la
+  aplicación tenía (protección de rutas): retire o mueva esos archivos.
+
+11. RECOMENDACIONES
+-------------------
+- Hacer una copia de seguridad antes de actualizar el servidor en producción
+  (sudo bash installer/update.sh) y usar "Reparar permisos" en los sitios antiguos.
+- Revisar el máximo de subida de cada plan: los que ya existían quedan en 512 MB.
+- "installer/install copy.sh" parece una copia suelta anterior; no se tocó.
+
+12. ARCHIVOS MODIFICADOS
+------------------------
+apps/agent/src/fastcgi.ts (nuevo)
+apps/agent/src/handlers/databases.ts
+apps/agent/src/handlers/files.ts
+apps/agent/src/handlers/php.ts (nuevo)
+apps/agent/src/handlers/runtime.ts
+apps/agent/src/handlers/sites.ts
+apps/agent/src/handlers/ssl-sftp.ts
+apps/agent/src/handlers/webapps.ts (nuevo)
+apps/agent/src/operations.ts
+apps/agent/src/php-layout.ts (nuevo)
+apps/agent/src/registry.ts
+apps/agent/src/server.ts
+apps/agent/src/sitefs-run.ts
+apps/agent/src/sitefs.ts
+apps/agent/src/tracking.ts
+apps/api/src/app.ts
+apps/api/src/lib/accounts.ts
+apps/api/src/lib/hosting.ts
+apps/api/src/lib/task-log.ts
+apps/api/src/routes/accounts.ts
+apps/api/src/routes/apps.ts (nuevo)
+apps/api/src/routes/data.ts
+apps/api/src/routes/helpers.ts
+apps/api/src/routes/index.ts
+apps/api/src/routes/php.ts (nuevo)
+apps/api/src/routes/public.ts
+apps/api/src/routes/sites.ts
+apps/web/src/App.tsx
+apps/web/src/components/InstallConsole.tsx
+apps/web/src/components/Layout.tsx
+apps/web/src/lib/auth.tsx
+apps/web/src/lib/hooks.ts
+apps/web/src/pages/ClientHome.tsx
+apps/web/src/pages/Domains.tsx
+apps/web/src/pages/Files.tsx
+apps/web/src/pages/Installer.tsx (nuevo)
+apps/web/src/pages/Php.tsx (nuevo)
+apps/web/src/pages/Plans.tsx
+apps/web/src/pages/Public.tsx
+apps/web/src/pages/Sites.tsx
+apps/web/src/styles.css
+database/migrations/007_domains_php_apps.sql (nuevo)
+docs/ADMIN-GUIDE.md
+docs/AGENT.md
+docs/ARCHITECTURE.md
+installer/lib/almalinux.sh
+installer/lib/packages.sh
+installer/templates/dogpanel-nnp.cil
+packages/shared/src/agent-protocol.ts
+packages/shared/src/api-types.ts
+packages/shared/src/apps.ts (nuevo)
+packages/shared/src/index.ts
+packages/shared/src/php.ts (nuevo)
+packages/shared/src/runtime.ts
+packages/shared/src/sites.ts
+tests/integration/accounts.test.ts
+tests/integration/domains-php-apps.test.ts (nuevo)
+tests/integration/hosting.test.ts
+tests/integration/tenants.test.ts
+tests/unit/nginx.test.ts
+tests/unit/operations.test.ts
+
+==============================================================================================
+INFORMES ANTERIORES
+==============================================================================================
+
 INFORME - DOGPANEL: DETECCIÓN DE SOFTWARE Y CONSOLA DE INSTALACIÓN
 Fecha: 2026-12-25. Nada publicado en GitHub.
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptions } from 'fastify';
-import { siteSpecSchema, siteSystemUser, type Permission, type SiteDTO, type SiteSpec, type SiteType, type PhpSettings } from '@dogpanel/shared';
+import { clientBodyMb, MAX_UPLOAD_MB, siteSpecSchema, siteSystemUser, type AppBinding, type Permission, type SiteDTO, type SiteSpec, type SiteType, type PhpSettings } from '@dogpanel/shared';
 import type { Db } from '../db.js';
 import { notFound } from '../lib/errors.js';
 import { iso } from '../lib/services.js';
@@ -40,6 +40,11 @@ export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_vers
   (SELECT p.disk_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS disk_mb,
   COALESCE((SELECT a.over_quota FROM accounts a WHERE a.id = s.account_id), false) AS over_quota,
   COALESCE((SELECT a.over_traffic FROM accounts a WHERE a.id = s.account_id), false) AS over_traffic,
+  s.kind, s.parent_id, s.php_extensions_off,
+  (SELECT p.max_upload_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS max_upload_mb,
+  (SELECT p.disabled_extensions FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS plan_extensions_off,
+  (SELECT value FROM settings WHERE key = 'php_limits') AS php_limits,
+  COALESCE((SELECT json_agg(json_build_object('app', i.app, 'path', i.path) ORDER BY i.path) FROM app_installs i WHERE i.site_id = s.id), '[]') AS apps,
   s.php_settings, s.node_version, s.web_server, s.apache_port, s.ssl_custom,
   COALESCE((SELECT array_agg(d.name ORDER BY d.name) FROM domains d WHERE d.site_id = s.id), '{}') AS aliases`;
 
@@ -77,6 +82,33 @@ export interface SiteRow {
   apache_port: number | null;
   ssl_custom: boolean;
   aliases: string[];
+  kind: SiteDTO['kind'];
+  parent_id: string | null;
+  php_extensions_off: string[];
+  max_upload_mb: number | null;
+  plan_extensions_off: string[] | null;
+  php_limits: PhpServerSettings | null;
+  apps: AppBinding[];
+}
+
+/** Ajustes de PHP de todo el servidor (tabla settings, clave php_limits). */
+export interface PhpServerSettings {
+  serverMaxUploadMb?: number;
+  disabledExtensions?: Record<string, string[]>;
+}
+
+/** Subida máxima que puede configurar un sitio: la menor entre el plan y el servidor. */
+export function uploadCeilingMb(s: Pick<SiteRow, 'max_upload_mb' | 'php_limits'>): number {
+  return Math.min(MAX_UPLOAD_MB, s.max_upload_mb ?? MAX_UPLOAD_MB, s.php_limits?.serverMaxUploadMb ?? MAX_UPLOAD_MB);
+}
+
+/** Ajustes que se aplican: nunca por encima del límite vigente, aunque el plan haya bajado después. */
+export function appliedPhpSettings(s: SiteRow): PhpSettings {
+  const out: PhpSettings = { ...(s.php_settings ?? {}) };
+  const max = uploadCeilingMb(s);
+  if (out.uploadMaxMb !== undefined) out.uploadMaxMb = Math.min(out.uploadMaxMb, max);
+  if (out.postMaxMb !== undefined) out.postMaxMb = Math.min(out.postMaxMb, max);
+  return out;
 }
 
 export function siteDTO(r: SiteRow, sitesRoot = '/var/www/dogpanel'): SiteDTO {
@@ -99,6 +131,8 @@ export function siteDTO(r: SiteRow, sitesRoot = '/var/www/dogpanel'): SiteDTO {
     systemUser: siteSystemUser(r.slug),
     rootPath: `${sitesRoot}/${r.slug}`,
     aliases: r.aliases ?? [],
+    kind: r.kind,
+    parentId: r.parent_id,
     phpSettings: r.php_settings ?? {},
     nodeVersion: r.node_version,
     webServer: r.web_server,
@@ -152,11 +186,14 @@ export function buildSpec(s: SiteRow): SiteSpec {
     readOnly: s.over_quota,
     overTraffic: s.over_traffic,
     diskQuotaMb: s.disk_mb,
-    phpSettings: s.php_settings ?? {},
+    phpSettings: appliedPhpSettings(s),
+    phpExtensionsOff: [...new Set([...(s.php_extensions_off ?? []), ...(s.plan_extensions_off ?? [])])],
+    phpExtensionsOffByVersion: s.php_limits?.disabledExtensions ?? {},
+    apps: s.apps ?? [],
     nodeVersion: s.node_version,
     webServer: s.web_server,
     apachePort: s.apache_port,
-    clientMaxBodyMb: Math.max(64, s.php_settings?.uploadMaxMb ?? 0),
+    clientMaxBodyMb: clientBodyMb(appliedPhpSettings(s)),
     appCommand: s.app_command,
     proxyTarget: s.proxy_target,
     enabled: s.enabled,

@@ -13,6 +13,8 @@ import * as ss from './handlers/ssl-sftp.js';
 import * as backups from './handlers/backups.js';
 import * as cl from './handlers/cron-logs.js';
 import * as sec from './handlers/security-software.js';
+import * as php from './handlers/php.js';
+import * as webapps from './handlers/webapps.js';
 import { readEvents } from './operations.js';
 
 type Handler<A extends AgentAction> = (ctx: Ctx, params: AgentParsedParams<A>) => Promise<unknown>;
@@ -46,7 +48,16 @@ export const HANDLERS: Registry = {
   'nginx.reload': (ctx) => sites.nginxReload(ctx),
   'nginx.status': (ctx) => sites.nginxStatus(ctx),
   'apps.control': (ctx, p) => sites.appControl(ctx, p),
-  'apps.wordpressInstall': (ctx, p) => sites.wordpressInstall(ctx, p),
+  'webapps.versions': (ctx, p) => webapps.versions(ctx, p),
+  'webapps.install': (ctx, p) => webapps.install(ctx, p),
+  'webapps.status': (ctx, p) => webapps.status(ctx, p),
+  'webapps.update': (ctx, p) => webapps.update(ctx, p),
+  'webapps.remove': (ctx, p) => webapps.remove(ctx, p),
+  'php.extensions': (ctx, p) => php.extensions(ctx, p),
+  'php.extensionInstall': (ctx, p) => php.extensionInstall(ctx, p),
+  'php.probe': (ctx, p) => php.probe(ctx, p),
+  'db.tableCount': (ctx, p) => db.tableCount(ctx, p),
+  'files.fixPermissions': (ctx, p) => files.fixPermissions(ctx, p),
   'apps.install': (ctx, p) => sites.appInstall(ctx, p),
   'db.status': (ctx) => db.status(ctx),
   'db.list': (ctx, p) => db.list(ctx, p),
@@ -97,7 +108,7 @@ export const HANDLERS: Registry = {
 
 /** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
 export const READ_ONLY_ACTIONS = new Set<AgentAction>([
-  'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
+  'agent.ping', 'webapps.versions', 'webapps.status', 'php.extensions', 'php.probe', 'db.tableCount', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
   'security.fail2ban', 'software.detect', 'ops.read',

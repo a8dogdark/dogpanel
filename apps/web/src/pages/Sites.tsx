@@ -1,9 +1,10 @@
 import { useInstallConsole } from '../components/InstallConsole';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { SITE_TYPE_INFO, SITE_TYPES, type PhpSettings, type ServiceStatus, type SiteDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
+import { SITE_TYPE_INFO, SITE_TYPES, type ServiceStatus, type SiteDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { PhpSitePanel } from './Php';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import {
   Alert,
@@ -51,6 +52,8 @@ const emptyForm = (): SiteForm => ({
   webServer: 'nginx',
   nodeVersion: '',
 });
+
+export const DOMAIN_KIND: Record<SiteDTO['kind'], string> = { primary: 'Principal', addon: 'Adicional', subdomain: 'Subdominio' };
 
 const usesWebServer = (type: SiteType) => ['php', 'static'].includes(SITE_TYPE_INFO[type].runtime);
 
@@ -206,53 +209,6 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
   );
 }
 
-function PhpForm({ initial, busy, disabled, onSave }: { initial: PhpSettings; busy: boolean; disabled: boolean; onSave: (s: PhpSettings) => void }) {
-  const [num, setNum] = useState({
-    memoryLimitMb: String(initial.memoryLimitMb ?? ''),
-    uploadMaxMb: String(initial.uploadMaxMb ?? ''),
-    maxExecutionSeconds: String(initial.maxExecutionSeconds ?? ''),
-    maxInputVars: String(initial.maxInputVars ?? ''),
-  });
-  const [timezone, setTimezone] = useState(initial.timezone ?? '');
-  const [displayErrors, setDisplayErrors] = useState(initial.displayErrors ?? false);
-  const fields = [
-    ['memoryLimitMb', 'memory_limit (MB)', 32, 1024],
-    ['uploadMaxMb', 'Tamaño máximo de subida (MB)', 1, 512],
-    ['maxExecutionSeconds', 'max_execution_time (s)', 5, 600],
-    ['maxInputVars', 'max_input_vars', 100, 20000],
-  ] as const;
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        const out: PhpSettings = { displayErrors };
-        for (const [k] of fields) if (num[k].trim()) out[k] = Number(num[k]);
-        if (timezone.trim()) out.timezone = timezone.trim();
-        onSave(out);
-      }}
-    >
-      <div className="grid grid--2">
-        {fields.map(([k, label, min, max]) => (
-          <Field key={k} label={label} hint="Vacío = valor predeterminado">
-            {(id) => <Input id={id} type="number" min={min} max={max} value={num[k]} onChange={(e) => setNum({ ...num, [k]: e.target.value })} />}
-          </Field>
-        ))}
-        <Field label="Zona horaria" hint="Ej.: America/Santiago">
-          {(id) => <Input id={id} value={timezone} onChange={(e) => setTimezone(e.target.value)} />}
-        </Field>
-      </div>
-      <div className="field">
-        <Checkbox label="Mostrar errores en pantalla (display_errors; solo para depurar)" checked={displayErrors} onChange={setDisplayErrors} />
-      </div>
-      <div className="form-actions">
-        <Button type="submit" variant="primary" loading={busy} disabled={disabled}>
-          Guardar y aplicar
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 function SiteLogs({ site }: { site: SiteDTO }) {
   const rt = SITE_TYPE_INFO[site.type].runtime;
   const kinds = [
@@ -339,6 +295,8 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
             <dd>
               <StatusBadge status={site.status} />
             </dd>
+            <dt>Clase de dominio</dt>
+            <dd>{DOMAIN_KIND[site.kind]}</dd>
             <dt>Tipo</dt>
             <dd>{SITE_TYPE_INFO[site.type].label}</dd>
             <dt>Carpeta</dt>
@@ -433,14 +391,7 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
           </div>
         </form>
       )}
-      {tab === 'php' && (
-        <PhpForm
-          initial={site.phpSettings}
-          busy={busy === 'php'}
-          disabled={!write}
-          onSave={(phpSettings) => void act('php', () => api.patch(`/sites/${site.id}`, { phpSettings }), 'Ajustes de PHP aplicados')}
-        />
-      )}
+      {tab === 'php' && <PhpSitePanel siteId={site.id} onChanged={onChanged} />}
       {tab === 'logs' && <SiteLogs site={site} />}
       {tab === 'nginx' && (
         <div className="stack">
@@ -513,6 +464,7 @@ export function SitesPage() {
               <thead>
                 <tr>
                   <th>Dominio</th>
+                  <th>Clase</th>
                   <th>Tipo</th>
                   <th>Estado</th>
                   <th>SSL</th>
@@ -526,6 +478,9 @@ export function SitesPage() {
                     <td>
                       <strong>{s.domain}</strong>
                       {s.aliases.length > 0 && <div className="small faint">+{s.aliases.length} alias</div>}
+                    </td>
+                    <td>
+                      <Badge tone={s.kind === 'primary' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
                     </td>
                     <td>{SITE_TYPE_INFO[s.type].label}</td>
                     <td>
@@ -546,7 +501,7 @@ export function SitesPage() {
         )}
       </Card>
       {creating && <CreateSiteModal onClose={() => setCreating(false)} onCreated={() => void q.reload()} />}
-      {site && <SiteDetail key={site.id + site.updatedAt} site={site} onClose={() => setSelected(null)} onChanged={() => void q.reload()} />}
+      {site && <SiteDetail key={site.id} site={site} onClose={() => setSelected(null)} onChanged={() => void q.reload()} />}
     </div>
   );
 }
@@ -556,10 +511,10 @@ export function SitesPage() {
 const GUIDES: Record<string, string> = {
   node: 'Suba el código a app/ (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
   python: 'Cree un entorno virtual en app/venv e indique el comando (ej.: venv/bin/gunicorn -b 127.0.0.1:$PORT app:app → use el puerto configurado).',
-  react: 'Compile localmente (npm run build) y suba el contenido de dist/ a public/. Las rutas del SPA redirigen a index.html.',
-  php: 'Suba los archivos a public/. Cada sitio tiene su propio pool PHP-FPM con open_basedir.',
+  react: 'Compile localmente (npm run build) y suba el contenido de dist/ a public_html/. Las rutas del SPA redirigen a index.html.',
+  php: 'Suba los archivos a la carpeta pública del dominio. Cada sitio tiene su propio pool PHP-FPM con open_basedir.',
   laravel: 'Suba el proyecto a app/. El document root es app/public. Configure .env y ejecute las migraciones con una tarea cron puntual o por SSH.',
-  wordpress: 'Use «Instalar WordPress» para descargar la última versión verificada por checksum, y cree una BD MariaDB para completar el asistente.',
+  wordpress: 'Instale WordPress desde el Instalador de aplicaciones: crea la base de datos y el usuario administrador.',
 };
 
 function AppRow({ s }: { s: SiteDTO }) {
@@ -636,21 +591,9 @@ function AppRow({ s }: { s: SiteDTO }) {
         </div>
       )}
       {s.type === 'wordpress' && can('sites:write') && (
-        <Button
-          size="sm"
-          icon="download"
-          loading={busy === 'wp'}
-          onClick={() =>
-            void run('wp', async () => {
-              const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/wordpress`);
-              openConsole(taskId);
-              const t = await waitForTask(taskId);
-              if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
-            }, 'WordPress instalado en public/')
-          }
-        >
-          Instalar WordPress
-        </Button>
+        <Link className="btn btn--sm" to="/installer">
+          Ir al instalador de aplicaciones
+        </Link>
       )}
     </Card>
   );

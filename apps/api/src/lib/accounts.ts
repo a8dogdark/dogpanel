@@ -4,7 +4,7 @@ import type { Db } from '../db.js';
 import { HttpError, notFound } from './errors.js';
 
 /** Columnas de límites de un plan (alias p.). */
-export const PLAN_LIMIT_COLS = 'p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups, p.max_apps, p.app_memory_mb, p.cpu_percent, p.ram_mb, p.traffic_gb, p.disabled_features, p.php_versions, p.max_mailboxes';
+export const PLAN_LIMIT_COLS = 'p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups, p.max_apps, p.app_memory_mb, p.cpu_percent, p.ram_mb, p.traffic_gb, p.disabled_features, p.php_versions, p.max_mailboxes, p.max_upload_mb, p.disabled_extensions, p.disabled_apps';
 
 export interface PlanLimitRow {
   disk_mb: number | null;
@@ -22,6 +22,9 @@ export interface PlanLimitRow {
   disabled_features: PlanFeature[];
   php_versions: string[];
   max_mailboxes: number | null;
+  max_upload_mb: number;
+  disabled_extensions: string[];
+  disabled_apps: string[];
 }
 
 export const limitsDTO = (r: PlanLimitRow): PlanLimits => ({
@@ -40,6 +43,9 @@ export const limitsDTO = (r: PlanLimitRow): PlanLimits => ({
   disabledFeatures: r.disabled_features ?? [],
   phpVersions: r.php_versions ?? [],
   maxMailboxes: r.max_mailboxes,
+  maxUploadMb: r.max_upload_mb,
+  disabledExtensions: r.disabled_extensions ?? [],
+  disabledApps: r.disabled_apps ?? [],
 });
 
 export type LimitKind = 'sites' | 'subdomains' | 'databases' | 'sftp' | 'cron' | 'backups' | 'apps';
@@ -77,8 +83,9 @@ export async function accountUsage(db: Db, accountId: string): Promise<AccountUs
     usage_checked_at: Date | null;
     traffic_bytes: string | number;
   }>(
-    `SELECT (SELECT count(*) FROM sites WHERE account_id = a.id)::int AS sites,
-            (SELECT count(*) FROM domains d JOIN sites s ON s.id = d.site_id WHERE s.account_id = a.id)::int AS subdomains,
+    `SELECT (SELECT count(*) FROM sites WHERE account_id = a.id AND kind <> 'subdomain')::int AS sites,
+            ((SELECT count(*) FROM domains d JOIN sites s ON s.id = d.site_id WHERE s.account_id = a.id)
+              + (SELECT count(*) FROM sites WHERE account_id = a.id AND kind = 'subdomain'))::int AS subdomains,
             (SELECT count(*) FROM databases WHERE account_id = a.id)::int AS databases,
             (SELECT count(*) FROM sftp_accounts f JOIN sites s ON s.id = f.site_id WHERE s.account_id = a.id)::int AS sftp,
             (SELECT count(*) FROM cron_jobs c JOIN sites s ON s.id = c.site_id WHERE s.account_id = a.id)::int AS cron,

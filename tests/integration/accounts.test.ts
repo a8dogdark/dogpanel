@@ -158,11 +158,11 @@ describe('cliente: aislamiento entre cuentas', () => {
       ['GET', `/files/list?siteId=${b.siteId}&path=`],
       ['GET', `/files/read?siteId=${b.siteId}&path=index.html`],
       ['GET', `/files/download?siteId=${b.siteId}&path=index.html`],
-      ['PUT', '/files/write', { siteId: b.siteId, path: 'public/x.txt', content: 'hola' }],
-      ['POST', '/files/mkdir', { siteId: b.siteId, path: 'public/nueva' }],
-      ['POST', '/files/rename', { siteId: b.siteId, path: 'public/a', newName: 'b' }],
-      ['POST', '/files/delete', { siteId: b.siteId, path: 'public/a' }],
-      ['POST', '/files/chmod', { siteId: b.siteId, path: 'public/a', mode: '644' }],
+      ['PUT', '/files/write', { siteId: b.siteId, path: 'public_html/x.txt', content: 'hola' }],
+      ['POST', '/files/mkdir', { siteId: b.siteId, path: 'public_html/nueva' }],
+      ['POST', '/files/rename', { siteId: b.siteId, path: 'public_html/a', newName: 'b' }],
+      ['POST', '/files/delete', { siteId: b.siteId, path: 'public_html/a' }],
+      ['POST', '/files/chmod', { siteId: b.siteId, path: 'public_html/a', mode: '644' }],
       ['POST', '/databases', { engine: 'mariadb', name: 'robada', siteId: b.siteId }],
       ['DELETE', `/databases/${b.dbId}`, { confirm: 'bob_tienda' }],
       ['POST', `/databases/${b.dbId}/grants`, { userId: b.dbUserId, privileges: 'all' }],
@@ -215,7 +215,7 @@ describe('cliente: reglas de su cuenta y límites del plan', () => {
   });
 
   it('respeta el máximo de sitios del plan', async () => {
-    const r = await call(alice, 'POST', '/sites', { domain: 'otro.alice.test', type: 'static' });
+    const r = await call(alice, 'POST', '/sites', { domain: 'otro-alice.test', type: 'static' });
     expect(r.statusCode).toBe(403);
     expect(r.json().error.code).toBe('LIMIT_REACHED');
   });
@@ -275,9 +275,9 @@ describe('cuota de disco', () => {
     const carol = await login(ctx.app, 'carol', PW);
     const siteId = ((await ok(carol, 'GET', '/sites')) as Array<{ id: string }>)[0]!.id;
     const chunk = 'x'.repeat(700 * 1024);
-    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public/a.bin', content: chunk });
-    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public/b.bin', content: chunk });
-    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public/c.bin', content: 'más' });
+    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/a.bin', content: chunk });
+    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: chunk });
+    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/c.bin', content: 'más' });
     expect(r.statusCode).toBe(403);
     expect(r.json().error.code).toBe('QUOTA_EXCEEDED');
     const o = (await ok(carol, 'GET', '/my/overview')) as { usage: { diskBytes: number } };

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { effectivePostMb, type PhpSettings } from './php.js';
 
 /**
  * Ejecución aislada de cada sitio: grupo de recursos por cuenta (cgroups), PHP-FPM propio,
@@ -27,20 +28,6 @@ MemoryAccounting=true
 TasksAccounting=true
 ${a.cpuPercent ? `CPUQuota=${a.cpuPercent}%\n` : ''}${a.memoryMb ? `MemoryMax=${a.memoryMb}M\n` : ''}${a.tasks ? `TasksMax=${a.tasks}\n` : ''}`;
 }
-
-/** Parámetros de PHP que puede ajustar el cliente, con sus límites. */
-export const phpSettingsSchema = z
-  .object({
-    memoryLimitMb: z.number().int().min(32).max(1024),
-    uploadMaxMb: z.number().int().min(1).max(512),
-    maxExecutionSeconds: z.number().int().min(5).max(600),
-    maxInputVars: z.number().int().min(100).max(20000),
-    displayErrors: z.boolean(),
-    timezone: z.string().regex(/^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+){0,2}$/),
-  })
-  .partial()
-  .strict();
-export type PhpSettings = z.infer<typeof phpSettingsSchema>;
 
 /** Aislamiento común de las unidades que ejecutan código del cliente. */
 function sandbox(siteDir: string, readOnly: boolean, extraWritable: string[] = []): string {
@@ -71,6 +58,8 @@ export interface PhpRuntime {
   settings: PhpSettings;
   account: AccountLimits | null;
   readOnly: boolean;
+  /** Carpeta de .ini propia del sitio cuando tiene extensiones desactivadas. */
+  iniScanDir?: string | null;
 }
 
 export const PLAN_FEATURES = ['php', 'node', 'python', 'apache', 'ssl', 'databases', 'sftp', 'cron', 'backups', 'dns', 'mail'] as const;
@@ -98,7 +87,11 @@ export const phpSocket = (slug: string): string => `/run/dogpanel-php-${slug}/fp
 
 export function renderPhpConfig(o: PhpRuntime): string {
   const s = o.settings;
-  const set = (k: string, v: string | number, flag = false) => `php_admin_${flag ? 'flag' : 'value'}[${k}] = ${v}\n`;
+  const set = (k: string, v: string | number | boolean | undefined) => {
+    if (v === undefined || v === '') return '';
+    return typeof v === 'boolean' ? `php_admin_flag[${k}] = ${v ? 'on' : 'off'}\n` : `php_admin_value[${k}] = ${v}\n`;
+  };
+  const mb = (v: number | null | undefined) => (v === null || v === undefined ? undefined : `${v}M`);
   return `; Generado por DOGPANEL — PHP del sitio ${o.slug}
 [global]
 error_log = ${o.siteDir}/logs/php-error.log
@@ -113,7 +106,7 @@ pm.max_children = ${o.maxChildren}
 pm.process_idle_timeout = 30s
 pm.max_requests = 500
 chdir = ${o.siteDir}
-${set('open_basedir', `${o.siteDir}/:/tmp/`)}${set('upload_tmp_dir', `${o.siteDir}/tmp`)}${set('session.save_path', `${o.siteDir}/tmp`)}${set('sys_temp_dir', `${o.siteDir}/tmp`)}${set('error_log', `${o.siteDir}/logs/php-error.log`)}${set('log_errors', 'on', true)}${set('disable_functions', 'exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl,symlink,link')}${s.memoryLimitMb ? set('memory_limit', `${s.memoryLimitMb}M`) : ''}${s.uploadMaxMb ? set('upload_max_filesize', `${s.uploadMaxMb}M`) + set('post_max_size', `${s.uploadMaxMb}M`) : ''}${s.maxExecutionSeconds ? set('max_execution_time', s.maxExecutionSeconds) : ''}${s.maxInputVars ? set('max_input_vars', s.maxInputVars) : ''}${s.displayErrors !== undefined ? set('display_errors', s.displayErrors ? 'on' : 'off', true) : ''}${s.timezone ? set('date.timezone', s.timezone) : ''}security.limit_extensions = .php
+${set('open_basedir', `${o.siteDir}/:/tmp/`)}${set('upload_tmp_dir', `${o.siteDir}/tmp`)}${set('session.save_path', `${o.siteDir}/tmp`)}${set('sys_temp_dir', `${o.siteDir}/tmp`)}${set('error_log', `${o.siteDir}/logs/php-error.log`)}${set('log_errors', true)}${set('disable_functions', 'exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl,symlink,link')}${set('memory_limit', mb(s.memoryLimitMb))}${set('upload_max_filesize', mb(s.uploadMaxMb))}${set('post_max_size', mb(effectivePostMb(s)))}${set('max_execution_time', s.maxExecutionSeconds)}${set('max_input_time', s.maxInputSeconds)}${set('max_input_vars', s.maxInputVars)}${set('max_file_uploads', s.maxFileUploads)}${set('session.gc_maxlifetime', s.sessionLifetimeSeconds)}${set('display_errors', s.displayErrors)}${set('allow_url_fopen', s.allowUrlFopen)}${set('short_open_tag', s.shortOpenTag)}${set('date.timezone', s.timezone)}security.limit_extensions = .php
 `;
 }
 
@@ -129,8 +122,8 @@ User=${o.user}
 Group=${o.user}
 ${o.account ? `Slice=${o.account.slice}\n` : ''}RuntimeDirectory=dogpanel-php-${o.slug}
 RuntimeDirectoryMode=0750
-UMask=0007
-ExecStart=${o.binary} --nodaemonize --fpm-config ${o.configFile}
+UMask=0027
+${o.iniScanDir ? `Environment=PHP_INI_SCAN_DIR=${o.iniScanDir}\n` : ''}ExecStart=${o.binary} --nodaemonize --fpm-config ${o.configFile}
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 RestartSec=3
@@ -154,7 +147,7 @@ Type=oneshot
 User=${o.user}
 Group=${o.user}
 ${o.account ? `Slice=${o.account.slice}\n` : ''}ExecStart=/usr/lib/dogpanel/cron-wrapper ${o.id}
-UMask=0007
+UMask=0027
 TimeoutStartSec=3600
 TasksMax=128
 SocketBindDeny=tcp:10000-29999
@@ -210,6 +203,7 @@ export function renderApacheConfig(o: {
   modulesDir: string;
   phpSocket: string | null;
   mimeTypes: string;
+  maxBodyMb?: number;
 }): string {
   const mods = ['mpm_event', 'authz_core', 'authz_host', 'authn_core', 'authn_file', 'authz_user', 'auth_basic', 'access_compat', 'dir', 'mime', 'rewrite', 'headers', 'setenvif', 'alias', 'deflate', 'expires', 'filter', 'proxy', 'proxy_fcgi', 'remoteip'];
   const run = `/run/dogpanel-web-${o.slug}`;
@@ -236,6 +230,7 @@ MinSpareThreads 4
 MaxSpareThreads 16
 TypesConfig ${o.mimeTypes}
 DocumentRoot "${o.root}"
+LimitRequestBody ${(o.maxBodyMb ?? 64) * 1048576}
 RemoteIPHeader X-Forwarded-For
 RemoteIPInternalProxy 127.0.0.1
 SetEnvIf X-Forwarded-Proto https HTTPS=on
@@ -289,7 +284,7 @@ User=${o.user}
 Group=${o.user}
 ${o.account ? `Slice=${o.account.slice}\n` : ''}RuntimeDirectory=dogpanel-web-${o.slug}
 RuntimeDirectoryMode=0700
-UMask=0007
+UMask=0027
 ExecStart=${o.binary} -DFOREGROUND -f ${o.configFile}
 Restart=on-failure
 RestartSec=3

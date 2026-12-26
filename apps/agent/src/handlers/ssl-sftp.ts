@@ -107,7 +107,7 @@ export const SFTP_GROUP = 'dogpanel-sftp';
 const SSHD_DROPIN = `# Generado por DOGPANEL — cuentas SFTP enjauladas (chroot) en la carpeta del sitio.
 Match Group ${SFTP_GROUP}
     ChrootDirectory %h
-    ForceCommand internal-sftp -u 0007
+    ForceCommand internal-sftp -u 0027
     AllowTcpForwarding no
     AllowAgentForwarding no
     X11Forwarding no

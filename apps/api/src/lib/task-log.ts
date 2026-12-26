@@ -3,7 +3,7 @@ import type { OperationEvent } from '@dogpanel/shared';
 import { taskRow } from './services.js';
 
 /** Tareas cuyo progreso registra el agente (identificado por el id de la tarea). */
-export const LOGGED_TASKS = ['software.install', 'apps.dependencies', 'wordpress.install'];
+export const LOGGED_TASKS = ['software.install', 'apps.dependencies', 'webapps.install', 'webapps.update'];
 
 export interface TaskEvents {
   available: boolean;

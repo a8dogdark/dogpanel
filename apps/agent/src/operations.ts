@@ -37,6 +37,17 @@ export class Operation {
   /** Líneas de error vistas y último código de salida distinto de cero. */
   readonly errors: string[] = [];
   exitCode: number | null = null;
+  /** Valores que nunca deben quedar escritos, aunque un instalador los repita en su salida. */
+  private readonly secrets = new Set<string>();
+
+  hide(...values: string[]): void {
+    for (const v of values) if (v.length >= 4) this.secrets.add(v);
+  }
+
+  scrub(text: string): string {
+    for (const s of this.secrets) text = text.split(s).join('[oculto]');
+    return text;
+  }
 
   private constructor(
     private readonly file: string,
@@ -60,7 +71,7 @@ export class Operation {
       ts: new Date().toISOString(),
       level: extra.level ?? 'info',
       stage: this.stage,
-      message: sanitize(message),
+      message: sanitize(this.scrub(message)),
       percent: extra.percent ?? null,
       ...(extra.exitCode === undefined ? {} : { exitCode: extra.exitCode }),
     };

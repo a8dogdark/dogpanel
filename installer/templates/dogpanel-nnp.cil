@@ -1,3 +1,5 @@
 ; DOGPANEL — las unidades de PHP y Apache llevan NoNewPrivileges. Sin esta regla, en
 ; AlmaLinux 8 no pasan al dominio httpd_t y SELinux les niega sus propios archivos.
 (allow init_t httpd_t (process2 (nnp_transition nosuid_transition)))
+; logrotate necesita listar la carpeta de sitios para rotar sus registros.
+(allow logrotate_t httpd_sys_content_t (dir (getattr open read search)))

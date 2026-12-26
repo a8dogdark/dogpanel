@@ -54,7 +54,7 @@ describe('pool PHP-FPM y unidad systemd', () => {
     expect(c).toContain('open_basedir] = /var/www/dogpanel/x/');
     expect(c).toContain('disable_functions');
     expect(c).toContain('memory_limit] = 256M');
-    expect(c).toContain('post_max_size] = 32M');
+    expect(c).toContain('post_max_size] = 40M');
     const u = renderPhpUnit(o);
     expect(u).toContain('User=dp_x');
     expect(u).toContain(`Slice=${accountLimits.slice}`);

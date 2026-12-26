@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PathError, resolveInside } from './fsutil.js';
@@ -23,7 +24,13 @@ export type SiteFsOp =
   | { op: 'extract'; path: string }
   | { op: 'remove'; path: string }
   | { op: 'chmod'; path: string; mode: string }
-  | { op: 'ensureDocRoot'; path: string; placeholder: string | null };
+  | { op: 'ensureDocRoot'; path: string; placeholder: string | null }
+  | { op: 'fixPermissions'; path: string }
+  | { op: 'stage'; path: string }
+  | { op: 'deploy'; from: string; path: string; overwrite: boolean; skip: string[] }
+  | { op: 'hashTree'; path: string; skip: string[] }
+  | { op: 'purge'; path: string; keep: string[] }
+  | { op: 'emptiness'; path: string };
 
 export class SiteFsError extends Error {
   constructor(
@@ -34,7 +41,49 @@ export class SiteFsError extends Error {
   }
 }
 
-const PROTECTED_TOP = new Set(['', 'public', 'app', 'logs', 'tmp', 'acme', 'backups']);
+const PROTECTED_TOP = new Set(['', 'public', 'public_html', 'app', 'logs', 'tmp', 'acme', 'backups']);
+
+/** Marca de la página inicial que crea el panel: se puede reemplazar sin avisar. */
+export const PLACEHOLDER_MARK = 'Sitio creado con DOGPANEL';
+
+/**
+ * Permisos recomendados: el dueño (PHP, SFTP y panel comparten usuario) escribe; el grupo (el
+ * servidor web) solo lee; nadie más accede. El setgid hace que lo nuevo herede el grupo.
+ */
+export const DIR_MODE = 0o2750;
+export const FILE_MODE = 0o640;
+
+/** Aplica la política a un árbol sin seguir enlaces. Lo que ya es privado (600, 700) no se abre. */
+export async function normalizeTree(abs: string): Promise<number> {
+  const st = await fs.lstat(abs);
+  if (st.isSymbolicLink()) return 0;
+  const priv = (st.mode & 0o070) === 0;
+  if (st.isDirectory()) {
+    await fs.chmod(abs, priv ? 0o2700 : DIR_MODE);
+    let n = 1;
+    for (const name of await fs.readdir(abs)) n += await normalizeTree(path.join(abs, name));
+    return n;
+  }
+  if (!st.isFile()) return 0;
+  const exec = (st.mode & 0o100) !== 0;
+  await fs.chmod(abs, priv ? (exec ? 0o700 : 0o600) : exec ? 0o750 : FILE_MODE);
+  return 1;
+}
+
+/** Mueve el contenido de `from` dentro de `to`, sin atravesar enlaces del destino. */
+async function mergeTree(from: string, to: string, overwrite: boolean, skip: Set<string>, rel = ''): Promise<void> {
+  for (const name of await fs.readdir(from)) {
+    const r = rel ? `${rel}/${name}` : name;
+    const src = path.join(from, name);
+    const dst = path.join(to, name);
+    const s = await fs.lstat(src);
+    const d = await fs.lstat(dst).catch(() => null);
+    if (d && skip.has(r)) continue;
+    if (!d) await fs.rename(src, dst);
+    else if (s.isDirectory() && d.isDirectory()) await mergeTree(src, dst, overwrite, skip, r);
+    else if (overwrite && !d.isDirectory() && !s.isDirectory()) await fs.rename(src, dst);
+  }
+}
 
 export interface RawEntry {
   name: string;
@@ -130,12 +179,12 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
     }
     case 'mkdir': {
       const abs = await inside(q.path);
-      await fs.mkdir(abs, { mode: 0o2770 }).catch((e: NodeJS.ErrnoException) => {
+      await fs.mkdir(abs, { mode: DIR_MODE }).catch((e: NodeJS.ErrnoException) => {
         if (e.code === 'EEXIST') throw new SiteFsError('EXISTS', 'Ya existe');
         throw e;
       });
       // El umask recorta el modo de mkdir.
-      await fs.chmod(abs, 0o2770);
+      await fs.chmod(abs, DIR_MODE);
       return { created: true };
     }
     case 'rename': {
@@ -161,10 +210,20 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
     case 'extract': {
       const abs = await inside(q.path);
       const dir = path.dirname(abs);
-      // Se conservan los archivos existentes: nunca se sobrescribe al extraer.
-      if (/\.zip$/i.test(abs)) await run('unzip', ['-q', '-n', abs, '-d', dir]);
-      else if (/\.(tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(abs)) await run('tar', ['--skip-old-files', '--no-same-owner', '-xf', abs, '-C', dir]);
-      else throw new SiteFsError('UNSUPPORTED', 'Formato no admitido (zip, tar, tar.gz, tar.bz2, tar.xz)');
+      const zip = /\.zip$/i.test(abs);
+      if (!zip && !/\.(tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(abs)) throw new SiteFsError('UNSUPPORTED', 'Formato no admitido (zip, tar, tar.gz, tar.bz2, tar.xz)');
+      // Se extrae aparte para fijar los permisos (un .zip puede traer 775 o 777) y luego se
+      // incorpora conservando los archivos existentes: nunca se sobrescribe al extraer.
+      await fs.mkdir(path.join(root, 'tmp')).catch(() => {});
+      const stage = await fs.mkdtemp(path.join(await inside('tmp'), '.dp-extract-'));
+      try {
+        if (zip) await run('unzip', ['-q', '-n', abs, '-d', stage]);
+        else await run('tar', ['--no-same-owner', '--no-same-permissions', '-xf', abs, '-C', stage]);
+        for (const name of await fs.readdir(stage)) await normalizeTree(path.join(stage, name));
+        await mergeTree(stage, dir, false, new Set());
+      } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+      }
       return { extracted: true };
     }
     case 'remove': {
@@ -184,11 +243,67 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
     }
     case 'ensureDocRoot': {
       const abs = path.join(root, q.path);
-      await fs.mkdir(abs, { recursive: true, mode: 0o2770 });
+      await fs.mkdir(abs, { recursive: true, mode: DIR_MODE });
       if (q.placeholder !== null && (await fs.readdir(abs).catch(() => ['?'])).length === 0) {
-        await fs.writeFile(path.join(abs, 'index.html'), q.placeholder, { mode: 0o640, flag: 'wx' });
+        await fs.writeFile(path.join(abs, 'index.html'), q.placeholder, { mode: FILE_MODE, flag: 'wx' });
       }
       return { ok: true };
+    }
+    case 'fixPermissions': {
+      const abs = await inside(q.path);
+      if (abs === (await fs.realpath(root))) throw new SiteFsError('PROTECTED', 'Elija una carpeta dentro del sitio (p. ej. public_html)');
+      return { changed: await normalizeTree(abs) };
+    }
+    case 'stage': {
+      const abs = await inside(q.path);
+      await fs.rm(abs, { recursive: true, force: true });
+      await fs.mkdir(abs, { mode: DIR_MODE });
+      return { ok: true };
+    }
+    case 'deploy': {
+      const from = await inside(q.from);
+      const to = await inside(q.path);
+      await normalizeTree(from);
+      await fs.mkdir(to, { recursive: true, mode: DIR_MODE });
+      await mergeTree(from, to, q.overwrite, new Set(q.skip));
+      await fs.rm(from, { recursive: true, force: true });
+      return { ok: true };
+    }
+    case 'hashTree': {
+      const base = await inside(q.path);
+      const skip = new Set(q.skip);
+      const files: Record<string, string> = {};
+      const walk = async (rel: string) => {
+        for (const e of await fs.readdir(path.join(base, rel), { withFileTypes: true }).catch(() => [])) {
+          const r = rel ? `${rel}/${e.name}` : e.name;
+          if (skip.has(r)) continue;
+          if (e.isDirectory()) await walk(r);
+          else if (e.isFile()) files[r] = createHash('sha256').update(await fs.readFile(path.join(base, r))).digest('hex');
+        }
+      };
+      await walk('');
+      return { files };
+    }
+    case 'purge': {
+      // Vacía una carpeta (conservando `keep`): para desinstalar una aplicación de la raíz.
+      const abs = await inside(q.path);
+      if (abs === (await fs.realpath(root))) throw new SiteFsError('PROTECTED', 'Ruta protegida');
+      for (const name of await fs.readdir(abs).catch(() => [] as string[])) {
+        if (!q.keep.includes(name)) await fs.rm(path.join(abs, name), { recursive: true, force: true });
+      }
+      return { ok: true };
+    }
+    case 'emptiness': {
+      const abs = await inside(q.path);
+      const names = await fs.readdir(abs).catch((e: NodeJS.ErrnoException) => {
+        if (e.code === 'ENOENT') return [] as string[];
+        throw new SiteFsError('NOT_DIR', 'El destino no es una carpeta');
+      });
+      let placeholder = false;
+      if (names.length === 1 && names[0] === 'index.html') {
+        placeholder = (await fs.readFile(path.join(abs, 'index.html'), 'utf8').catch(() => '')).includes(PLACEHOLDER_MARK);
+      }
+      return { empty: names.length === 0 || placeholder, placeholder, entries: names.slice(0, 10) };
     }
   }
 }

@@ -1,4 +1,5 @@
-import type { PhpSettings, PlanFeature } from './runtime.js';
+import type { PhpSettings } from './php.js';
+import type { PlanFeature } from './runtime.js';
 import type { Permission, Role } from './rbac.js';
 import type { SiteType } from './sites.js';
 import type { ServiceStatus, SystemInfo, SystemMetrics } from './agent-protocol.js';
@@ -66,6 +67,9 @@ export interface SiteDTO {
   systemUser: string;
   rootPath: string;
   aliases: string[];
+  /** Dominio principal, dominio adicional o subdominio (los alias van en `aliases`). */
+  kind: 'primary' | 'addon' | 'subdomain';
+  parentId: string | null;
   createdAt: string;
   updatedAt: string;
   phpSettings: PhpSettings;
@@ -81,7 +85,7 @@ export interface DomainDTO {
   siteId: string;
   siteDomain: string;
   name: string;
-  kind: 'alias' | 'subdomain';
+  kind: 'alias';
   createdAt: string;
 }
 
@@ -258,6 +262,11 @@ export interface PlanLimits {
   /** Versiones de PHP permitidas; vacío = todas las instaladas. */
   phpVersions: string[];
   maxMailboxes: number | null;
+  /** Máximo de subida de PHP por sitio: 128, 256, 512 o 1024 MB. */
+  maxUploadMb: number;
+  /** Extensiones de PHP y aplicaciones que el plan no incluye. */
+  disabledExtensions: string[];
+  disabledApps: string[];
 }
 
 export type BillingPeriod = 'monthly' | 'yearly';
@@ -357,4 +366,84 @@ export interface MyOverviewDTO {
   plan: { id: string; name: string } & PlanLimits;
   usage: AccountUsage;
   sites: Array<{ id: string; domain: string; type: string; enabled: boolean; status: string; sslEnabled: boolean }>;
+}
+
+export interface PhpSiteDTO {
+  siteId: string;
+  version: string | null;
+  running: boolean;
+  /** Motivo por el que no se pudo consultar PHP. */
+  error: string | null;
+  settings: PhpSettings;
+  limits: { planMaxUploadMb: number | null; serverMaxUploadMb: number; maxUploadMb: number };
+  /** Valores que aplica realmente el servidor (preguntados a PHP y a Nginx). */
+  effective: {
+    ini: Record<string, string>;
+    nginxMaxBodyMb: number | null;
+    uploadMb: number | null;
+    diskFreeMb: number | null;
+  };
+  warnings: string[];
+  timezones: string[];
+  extensions: SiteExtensionDTO[];
+}
+
+export interface SiteExtensionDTO {
+  name: string;
+  label: string;
+  loaded: boolean;
+  version: string | null;
+  installed: boolean;
+  /** Se puede activar o desactivar en este sitio. */
+  toggleable: boolean;
+  /** Por qué no: 'builtin' (parte de PHP), 'plan', 'admin' o 'missing' (hay que instalarla). */
+  reason: 'builtin' | 'plan' | 'admin' | 'missing' | null;
+}
+
+export interface PhpAdminDTO {
+  serverMaxUploadMb: number;
+  versions: Array<{
+    version: string;
+    error: string | null;
+    modules: Array<{ name: string; label: string; packageVersion: string | null; disabled: boolean }>;
+    builtin: string[];
+    installable: Array<{ name: string; label: string }>;
+    sites: number;
+  }>;
+}
+
+export interface AppCardDTO {
+  id: string;
+  name: string;
+  mark: string;
+  color: string;
+  description: string;
+  homepage: string;
+  extensions: string[];
+  recommendedExtensions: string[];
+  minMemoryMb: number;
+  diskMb: number;
+  enabled: boolean;
+  recommended: boolean;
+  versions: Array<{ version: string; minPhp: string; belowPhp: string | null }>;
+  checkedAt: string | null;
+  sites: Array<{ id: string; domain: string; phpVersion: string | null; sslEnabled: boolean }>;
+}
+
+export interface AppInstallDTO {
+  id: string;
+  siteId: string;
+  siteDomain: string;
+  app: string;
+  appName: string;
+  path: string;
+  url: string;
+  version: string;
+  title: string;
+  databaseName: string | null;
+  createdDatabase: boolean;
+  status: 'installing' | 'installed' | 'updating' | 'failed';
+  error: string | null;
+  updateAvailable: string | null;
+  createdAt: string;
 }

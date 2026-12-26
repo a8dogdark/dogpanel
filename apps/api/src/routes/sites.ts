@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { checkPhpSettings } from './php.js';
 import { applySiteById, planFeatures, requireFeature, syncAllCron, syncDns, syncMail } from '../lib/hosting.js';
 import { z } from 'zod';
 import {
@@ -104,7 +105,7 @@ export async function siteRoutes(app: FastifyInstance) {
   type SiteCreateInput = z.infer<typeof siteCreate>;
 
   /** Registra el sitio (propiedad de `accountId`) y lo aplica en el servidor. */
-  async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null) {
+  async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null, parent: Parent | null = null) {
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso');
     // Sin sesión = registro público. El personal sí puede delegar subdominios entre cuentas.
@@ -114,7 +115,9 @@ export async function siteRoutes(app: FastifyInstance) {
     const rtCheck = SITE_TYPE_INFO[b.type].runtime;
     if (rtCheck === 'php') await requireFeature(db, accountId, 'php');
     if (b.type === 'node' || b.type === 'python') await requireFeature(db, accountId, b.type);
-    const phpVersion = rtCheck === 'php' ? await phpFor(accountId, b.phpVersion ?? null) : null;
+    // Un subdominio hereda la versión de PHP de su dominio.
+    const phpVersion = rtCheck === 'php' ? await phpFor(accountId, b.phpVersion ?? parent?.php_version ?? null) : null;
+    const kind = parent ? 'subdomain' : await domainKind(accountId);
     let apachePort: number | null = null;
     if (b.webServer === 'apache') {
       if (rtCheck === 'process' || rtCheck === 'proxy') throw new HttpError(422, 'VALIDATION', 'Apache solo se ofrece para sitios estáticos y PHP');
@@ -132,8 +135,8 @@ export async function siteRoutes(app: FastifyInstance) {
     let id: string;
     try {
       const res = await db.query<{ id: string }>(
-        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id, web_server, apache_port, node_version)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id, web_server, apache_port, node_version, kind, parent_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
         [
           b.domain,
           slug,
@@ -148,6 +151,8 @@ export async function siteRoutes(app: FastifyInstance) {
           apachePort ? 'apache' : 'nginx',
           apachePort,
           b.type === 'node' ? (b.nodeVersion ?? null) : null,
+          kind,
+          parent?.id ?? null,
         ],
       );
       id = res.rows[0]!.id;
@@ -166,6 +171,39 @@ export async function siteRoutes(app: FastifyInstance) {
     }
   }
 
+  type Parent = { id: string; domain: string; account_id: string | null; php_version: string | null };
+
+  /** Los sitios del servidor son "principales"; en una cuenta, solo el primero. */
+  async function domainKind(accountId: string | null): Promise<'primary' | 'addon'> {
+    if (!accountId) return 'primary';
+    const has = await db.query("SELECT 1 FROM sites WHERE account_id = $1 AND kind = 'primary'", [accountId]);
+    return has.rows.length ? 'addon' : 'primary';
+  }
+
+  /** Dominio de la misma cuenta del que `domain` es subdominio (el más específico). */
+  async function parentOf(domain: string, accountId: string | null): Promise<Parent | null> {
+    const rows = await db.query<Parent>(
+      'SELECT id, domain, account_id, php_version FROM sites WHERE account_id IS NOT DISTINCT FROM $1::uuid ORDER BY length(domain) DESC',
+      [accountId],
+    );
+    return rows.rows.find((s) => domain.endsWith(`.${s.domain}`)) ?? null;
+  }
+
+  /** Alta de un dominio por un cliente, con los límites de su plan según el tipo. */
+  function createForClient(req: FastifyRequest, b: SiteCreateInput, scope: string, parent: Parent | null) {
+    const rt = SITE_TYPE_INFO[b.type].runtime;
+    // Los proxies inversos permitirían a un cliente alcanzar servicios internos del servidor.
+    if (rt === 'proxy') throw new HttpError(403, 'NOT_ALLOWED', 'Los proxies inversos solo los crea el administrador');
+    return withAccountLock(scope, async () => {
+      if (b.type === 'node' || b.type === 'python') await requireFeature(db, scope, b.type);
+      await enforceLimit(db, scope, parent ? 'subdomains' : 'sites');
+      if (rt === 'process') await enforceLimit(db, scope, 'apps');
+      await ensureDiskAvailable(app, scope);
+      // El puerto lo asigna el servidor: un cliente no puede elegir el de otro servicio.
+      return createSite(req, rt === 'process' ? { ...b, appPort: await freeAppPort() } : b, scope, parent);
+    });
+  }
+
   /** Primer puerto libre para una aplicación (rango 10000-19999). */
   async function freeAppPort(): Promise<number> {
     const used = new Set((await db.query<{ app_port: number }>('SELECT app_port FROM sites WHERE app_port IS NOT NULL')).rows.map((x) => x.app_port));
@@ -177,22 +215,10 @@ export async function siteRoutes(app: FastifyInstance) {
     const b = parse(siteCreate, req.body);
     const scope = scopeOf(req);
     const rt = SITE_TYPE_INFO[b.type].runtime;
-    if (scope) {
-      // Los proxies inversos permitirían a un cliente alcanzar servicios internos del servidor.
-      if (rt === 'proxy') throw new HttpError(403, 'NOT_ALLOWED', 'Los proxies inversos solo los crea el administrador');
-      const site = await withAccountLock(scope, async () => {
-        if (b.type === 'node' || b.type === 'python') await requireFeature(db, scope, b.type);
-        await enforceLimit(db, scope, 'sites');
-        if (rt === 'process') await enforceLimit(db, scope, 'apps');
-        await ensureDiskAvailable(app, scope);
-        // El puerto lo asigna el servidor: un cliente no puede elegir el de otro servicio.
-        return createSite(req, rt === 'process' ? { ...b, appPort: await freeAppPort() } : b, scope);
-      });
-      return reply.status(201).send(site);
-    }
+    if (scope) return reply.status(201).send(await createForClient(req, b, scope, await parentOf(b.domain, scope)));
     if (rt === 'process' && !b.appPort) throw new HttpError(422, 'VALIDATION', 'appPort: Requerido para aplicaciones Node/Python');
     if (b.accountId && !(await db.query('SELECT 1 FROM accounts WHERE id = $1', [b.accountId])).rows.length) throw notFound('Cuenta');
-    return reply.status(201).send(await createSite(req, b, b.accountId ?? null));
+    return reply.status(201).send(await createSite(req, b, b.accountId ?? null, await parentOf(b.domain, b.accountId ?? null)));
   });
 
   r.patch('/sites/:id', 'sites:write', async (req) => {
@@ -201,6 +227,7 @@ export async function siteRoutes(app: FastifyInstance) {
     const s = await siteFor(db, req, id);
     const rt = SITE_TYPE_INFO[s.type].runtime;
     if (rt === 'php' && b.phpVersion !== undefined) b.phpVersion = await phpFor(s.account_id, b.phpVersion);
+    if (rt === 'php' && b.phpSettings) await checkPhpSettings(app, s, b.phpSettings);
     if (b.webServer === 'apache') {
       if (rt === 'process' || rt === 'proxy') throw new HttpError(422, 'VALIDATION', 'Apache solo se ofrece para sitios estáticos y PHP');
       await requireFeature(db, s.account_id, 'apache');
@@ -285,6 +312,10 @@ export async function siteRoutes(app: FastifyInstance) {
         [s.slug, s.account_id],
       );
     }
+    const children = await db.query<{ domain: string }>('SELECT domain FROM sites WHERE parent_id = $1 ORDER BY domain', [id]);
+    if (children.rows.length) {
+      throw conflict(`Elimine primero sus subdominios: ${children.rows.map((c) => c.domain).join(', ')}`);
+    }
     const sftp = await db.query<{ username: string }>('SELECT username FROM sftp_accounts WHERE site_id = $1', [id]);
     for (const a of sftp.rows) {
       await app.agent.call('sftp.delete', { username: a.username }, { actor: actor(req) }).catch(() => {});
@@ -297,6 +328,13 @@ export async function siteRoutes(app: FastifyInstance) {
     if (boxes.rows.length) await syncMail(app, actor(req)).catch(() => {});
     await publishDns(req).catch(() => {});
     await db.query('DELETE FROM sites WHERE id = $1', [id]);
+    // La cuenta se queda con un dominio principal.
+    if (s.kind === 'primary' && s.account_id) {
+      await db.query(
+        "UPDATE sites SET kind = 'primary' WHERE id = (SELECT id FROM sites WHERE account_id = $1 AND kind = 'addon' ORDER BY created_at LIMIT 1)",
+        [s.account_id],
+      );
+    }
     await syncCron(req).catch(() => {});
     await audit(db, req, 'sites.delete', s.domain, true, { deleteFiles: b.deleteFiles });
     return { ok: true };
@@ -340,16 +378,6 @@ export async function siteRoutes(app: FastifyInstance) {
     return { taskId };
   });
 
-  r.post('/sites/:id/wordpress', 'sites:write', async (req) => {
-    const s = await siteFor(db, req, uuidParam(req));
-    if (s.type !== 'wordpress') throw badRequest('El sitio no es de tipo WordPress');
-    await audit(db, req, 'apps.wordpress_install', s.domain);
-    const taskId = await runTask(db, { type: 'wordpress.install', title: `Instalar WordPress en ${s.domain}`, createdBy: actor(req) }, (operationId) =>
-      app.agent.call('apps.wordpressInstall', { slug: s.slug, operationId }, { timeoutMs: 600_000, actor: actor(req) }),
-    );
-    return { taskId };
-  });
-
   // ───────────── Servidor web ─────────────
 
   r.get('/webserver', 'webserver:read', async () => app.agent.call('nginx.status', {}));
@@ -370,11 +398,33 @@ export async function siteRoutes(app: FastifyInstance) {
     return res.rows.map((d) => ({ id: d.id, siteId: d.site_id, siteDomain: d.site_domain, name: d.name, kind: d.kind, createdAt: iso(d.created_at)! }));
   });
 
+  /**
+   * Alta de un dominio. `addon` y `subdomain` crean un sitio con su propia carpeta; `alias`
+   * solo añade un nombre al sitio elegido (comparten contenido).
+   */
   r.post('/domains', 'domains:write', async (req, reply) => {
-    const b = parse(z.object({ siteId: z.string().uuid(), name: domainSchema, kind: z.enum(['alias', 'subdomain']) }), req.body);
-    const s = await siteFor(db, req, b.siteId);
+    const b = parse(
+      z.object({
+        siteId: z.string().uuid().nullable().optional(),
+        name: domainSchema,
+        kind: z.enum(['addon', 'subdomain', 'alias']),
+        type: z.enum(['php', 'static', 'react', 'wordpress', 'laravel']).default('php'),
+        accountId: z.string().uuid().nullable().optional(),
+      }),
+      req.body,
+    );
     const scope = scopeOf(req);
-    if (b.kind === 'subdomain' && !b.name.endsWith(`.${s.domain}`)) throw badRequest(`Un subdominio debe terminar en .${s.domain}`);
+    const s = b.siteId ? await siteFor(db, req, b.siteId) : null;
+    if (b.kind !== 'addon' && !s) throw badRequest('Elija el dominio al que pertenece');
+    if (b.kind === 'subdomain' && !b.name.endsWith(`.${s!.domain}`)) throw badRequest(`Un subdominio debe terminar en .${s!.domain}`);
+    if (b.kind !== 'alias') {
+      const input = { domain: b.name, type: b.type };
+      const parent = b.kind === 'subdomain' ? s : null;
+      if (scope) return reply.status(201).send(await createForClient(req, input, scope, parent));
+      const accountId = parent ? parent.account_id : (b.accountId ?? null);
+      if (accountId && !(await db.query('SELECT 1 FROM accounts WHERE id = $1', [accountId])).rows.length) throw notFound('Cuenta');
+      return reply.status(201).send(await createSite(req, input, accountId, parent));
+    }
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1', [b.name]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso por otro sitio');
     await withAccountLock(scope, async () => {
@@ -383,18 +433,18 @@ export async function siteRoutes(app: FastifyInstance) {
         await ensureDomainNotForeign(db, b.name, scope, (await getSignupSettings(db)).freeDomainSuffix);
       }
       try {
-        await db.query('INSERT INTO domains (site_id, name, kind) VALUES ($1,$2,$3)', [b.siteId, b.name, b.kind]);
+        await db.query("INSERT INTO domains (site_id, name, kind) VALUES ($1,$2,'alias')", [s!.id, b.name]);
       } catch (e) {
         if (isUniqueViolation(e)) throw conflict('El dominio ya existe');
         throw e;
       }
     });
-    await audit(db, req, 'domains.create', b.name, true, { site: s.domain, kind: b.kind });
+    await audit(db, req, 'domains.create', b.name, true, { site: s!.domain, kind: b.kind });
     try {
-      await applySite(req, b.siteId);
+      await applySite(req, s!.id);
     } catch (e) {
       await db.query('DELETE FROM domains WHERE name = $1', [b.name]);
-      await applySite(req, b.siteId).catch(() => {});
+      await applySite(req, s!.id).catch(() => {});
       throw e;
     }
     return reply.status(201).send({ ok: true });

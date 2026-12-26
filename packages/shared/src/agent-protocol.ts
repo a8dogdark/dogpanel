@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
-import { siteSpecSchema } from './sites.js';
+import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
+import { extensionNameSchema } from './php.js';
+import { docRootSchema, siteSpecSchema } from './sites.js';
 import { dnsZoneSchema, mailboxSpecSchema } from './dnsmail.js';
 import {
   cronCommandSchema,
   dbIdentSchema,
+  PHP_VERSION_RE,
   fileModeSchema,
   fileNameSchema,
   ipOrCidrSchema,
@@ -45,6 +48,7 @@ export const LOG_LINES_MAX = 2000;
 
 /** Identificador de una operación larga: el agente registra su progreso bajo él. */
 const operationId = z.string().uuid().optional();
+const appVersionSchema = z.string().regex(/^\d{1,3}(\.\d{1,3}){1,3}$/);
 
 export const AGENT_ACTIONS = {
   'agent.ping': z.object({}).strict(),
@@ -71,7 +75,50 @@ export const AGENT_ACTIONS = {
 
   // Aplicaciones de proceso
   'apps.control': z.object({ slug: slugSchema, action: z.enum(['start', 'stop', 'restart', 'status']) }).strict(),
-  'apps.wordpressInstall': z.object({ slug: slugSchema, operationId }).strict(),
+  // Instalador de aplicaciones: la descarga, la verificación y la ejecución son del agente.
+  'webapps.install': z
+    .object({
+      operationId,
+      id: z.string().uuid(),
+      slug: slugSchema,
+      docRoot: docRootSchema,
+      path: appPathSchema,
+      app: z.enum(APP_IDS),
+      version: appVersionSchema,
+      phpVersion: z.string().regex(PHP_VERSION_RE),
+      title: z.string().min(1).max(100),
+      siteUrl: z.string().url().max(300),
+      adminUser: appAdminUserSchema,
+      adminPassword: appAdminPasswordSchema,
+      adminEmail: z.string().email().max(200),
+      db: z.object({ name: dbIdentSchema, username: dbIdentSchema, password: servicePasswordSchema }).strict(),
+      account: accountLimitsSchema.nullable().default(null),
+      memoryMb: z.number().int().min(32).max(1024),
+    })
+    .strict(),
+  'webapps.versions': z.object({ app: z.enum(APP_IDS) }).strict(),
+  'webapps.status': z.object({ slug: slugSchema, id: z.string().uuid(), docRoot: docRootSchema, path: appPathSchema, app: z.enum(APP_IDS) }).strict(),
+  'webapps.update': z
+    .object({
+      operationId,
+      id: z.string().uuid(),
+      slug: slugSchema,
+      docRoot: docRootSchema,
+      path: appPathSchema,
+      app: z.enum(APP_IDS),
+      version: appVersionSchema,
+      phpVersion: z.string().regex(PHP_VERSION_RE),
+      account: accountLimitsSchema.nullable().default(null),
+      overwriteModified: z.boolean().default(false),
+    })
+    .strict(),
+  'webapps.remove': z.object({ slug: slugSchema, id: z.string().uuid(), docRoot: docRootSchema, path: appPathSchema, app: z.enum(APP_IDS), deleteFiles: z.boolean() }).strict(),
+  // PHP: extensiones del servidor y valores que aplica realmente el PHP de un sitio.
+  'php.extensions': z.object({ version: z.string().regex(PHP_VERSION_RE) }).strict(),
+  'php.extensionInstall': z.object({ operationId, version: z.string().regex(PHP_VERSION_RE), extension: extensionNameSchema }).strict(),
+  'php.probe': z.object({ slug: slugSchema }).strict(),
+  'db.tableCount': z.object({ name: dbIdentSchema }).strict(),
+  'files.fixPermissions': z.object({ slug: slugSchema, path: relPathSchema }).strict(),
   'apps.install': z
     .object({
       operationId,
@@ -349,4 +396,29 @@ export interface LogSource {
   id: string;
   label: string;
   group: 'system' | 'panel' | 'nginx' | 'security' | 'app' | 'service';
+}
+
+export interface PhpModule {
+  name: string;
+  zend: boolean;
+  /** Versión del paquete del sistema que la trae. */
+  packageVersion: string | null;
+}
+
+export interface PhpExtensionsResult {
+  version: string;
+  modules: PhpModule[];
+  /** Compiladas dentro de PHP: siempre activas. */
+  builtin: string[];
+}
+
+export interface PhpProbe {
+  running: boolean;
+  error: string | null;
+  version: string | null;
+  ini: Record<string, string>;
+  extensions: Record<string, string>;
+  timezones: string[];
+  nginxMaxBodyMb: number | null;
+  diskFreeMb: number | null;
 }

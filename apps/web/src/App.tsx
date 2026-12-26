@@ -22,7 +22,9 @@ import { UsersPage } from './pages/Users';
 import { AccountsPage } from './pages/Accounts';
 import { PlansPage } from './pages/Plans';
 import { ClientHomePage } from './pages/ClientHome';
-import { CheckoutPage, PublicHome, SignupPage } from './pages/Public';
+import { CheckoutPage, PublicHome, SignupPage, SignupWithSession } from './pages/Public';
+import { InstallerPage } from './pages/Installer';
+import { PhpPage } from './pages/Php';
 import { SettingsPage, TasksPage } from './pages/Settings';
 
 function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
@@ -49,6 +51,8 @@ export function App() {
   // Sin superar el segundo factor no hay ninguna sección (la API también lo impide).
   if (me.mfa !== 'ok') return <MfaPage />;
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
+  // Con una sesión abierta no se puede registrar otra cuenta: se explica, sin redirigir en silencio.
+  if (pathname === '/registro') return <SignupWithSession />;
   // Un cliente con el pago pendiente puede completarlo desde su sesión.
   if (pathname.startsWith('/pago/')) {
     return (
@@ -65,6 +69,8 @@ export function App() {
     ['/sites', 'sites:read', <SitesPage />],
     ['/apps', 'apps:control', <AppsPage />],
     ['/domains', 'domains:read', <DomainsPage />],
+    ['/php', 'sites:read', <PhpPage />],
+    ['/installer', 'sites:read', <InstallerPage />],
     ['/ssl', 'ssl:read', <SslPage />],
     ['/files', 'files:read', <FilesPage />],
     ['/databases', 'databases:read', <DatabasesPage />],

@@ -53,7 +53,7 @@ export async function publicRoutes(app: FastifyInstance) {
   const signupBody = z.object({
     planId: z.string().uuid(),
     username: z.string().trim().toLowerCase(),
-    email: z.string().trim().toLowerCase().email().max(200),
+    email: z.string().trim().toLowerCase().email('Escriba un correo válido, por ejemplo nombre@ejemplo.com').max(200),
     domain: domainSchema.optional().or(z.literal('').transform(() => undefined)),
   });
 
@@ -64,6 +64,9 @@ export async function publicRoutes(app: FastifyInstance) {
       const settings = await getSignupSettings(db);
       if (!settings.enabled) throw new HttpError(403, 'SIGNUP_DISABLED', 'El registro de nuevas cuentas no está disponible por ahora');
       const b = parse(signupBody, req.body);
+      // El límite estricto es de cuentas creadas: corregir un dato mal escrito no lo consume.
+      const recent = await db.query("SELECT 1 FROM audit_log WHERE action = 'signup.create' AND ip = $1 AND created_at > now() - interval '1 hour' LIMIT 5", [req.ip]);
+      if (recent.rows.length >= 5) throw new HttpError(429, 'RATE_LIMITED', 'Se crearon demasiadas cuentas desde su conexión. Vuelva a probar en una hora.');
 
       if (!SIGNUP_USER_RE.test(b.username)) throw badRequest('Usuario inválido: 3 a 20 caracteres, minúsculas, números y guion, empezando con una letra');
       if (SIGNUP_RESERVED.has(b.username)) throw conflict('Ese nombre de usuario no está disponible');
@@ -136,7 +139,7 @@ export async function publicRoutes(app: FastifyInstance) {
         siteError,
       });
     },
-    { rateLimit: { max: 5, timeWindow: '1 hour' } },
+    { rateLimit: { max: 30, timeWindow: '1 hour' } },
   );
 
   async function loadOrder(token: string) {

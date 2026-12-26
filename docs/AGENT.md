@@ -47,7 +47,7 @@ Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama e
 ## Usuarios y permisos de los sitios
 
 - Cada sitio tiene un usuario/grupo `dp_<slug>` sin shell. El servidor web se añade a su grupo para leer los archivos.
-- `/var/www/dogpanel/<slug>` es de root (requisito del chroot SFTP); `public/`, `app/`, `tmp/`, `logs/` son del usuario del sitio (setgid).
+- `/var/www/dogpanel/<slug>` es de root (requisito del chroot SFTP); `public_html/`, `app/`, `tmp/`, `logs/` son del usuario del sitio. Permisos: carpetas 2750 (setgid), archivos 640, ejecutables 750, privados 600, `tmp/` 2770; el servidor web pertenece al grupo del sitio y solo lee.
 - PHP-FPM: un servicio propio por sitio (`dogpanel-php-<slug>`) que corre entero con ese usuario, `open_basedir` limitado a la carpeta del sitio y funciones de ejecución deshabilitadas.
 - Node/Python: unidad `dogpanel-app-<slug>.service` con `User=dp_<slug>`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`.
 

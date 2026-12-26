@@ -1361,3 +1361,43 @@ pre,
   border-radius: var(--radius-lg);
   user-select: all;
 }
+
+/* ---------- PHP, instalador de aplicaciones y pasos ---------- */
+.steps {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px 16px;
+}
+.app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.app-card__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  color: #fff;
+  font-size: 22px;
+  font-weight: 700;
+}
+.app-card p {
+  margin: 0;
+}
+.app-card .row:last-child {
+  margin-top: auto;
+}

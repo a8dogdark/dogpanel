@@ -1,15 +1,16 @@
 import { useState, type FormEvent } from 'react';
-import { PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type SignupSettings, type VersionsDTO } from '@dogpanel/shared';
+import { APP_IDS, APPS, EXTENSION_CATALOG, UPLOAD_SIZES_MB, PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type SignupSettings, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
 import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select } from '../components/ui';
 import { money } from './Public';
+import { sizeText } from './Php';
 
 const LIMIT_MIN: Partial<Record<string, number>> = { diskMb: 1, appMemoryMb: 64, cpuPercent: 5, ramMb: 64, trafficGb: 1 };
 const LIMIT_FIELDS = [
   ['diskMb', 'Espacio en disco (MB)'],
-  ['maxSites', 'Sitios web (dominios principales)'],
+  ['maxSites', 'Sitios web (dominio principal y adicionales)'],
   ['maxApps', 'Aplicaciones Node.js/Python (0 = ninguna)'],
   ['appMemoryMb', 'Memoria por aplicación (MB; vacío = predeterminada)'],
   ['maxSubdomains', 'Subdominios y alias'],
@@ -39,6 +40,9 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   const [disabled, setDisabled] = useState<PlanFeature[]>(plan?.disabledFeatures ?? []);
   const [phpVersions, setPhpVersions] = useState<string[]>(plan?.phpVersions ?? []);
   const versions = useQuery<VersionsDTO>('/versions');
+  const [maxUploadMb, setMaxUploadMb] = useState(plan?.maxUploadMb ?? 128);
+  const [extOff, setExtOff] = useState<string[]>(plan?.disabledExtensions ?? []);
+  const [appsOff, setAppsOff] = useState<string[]>(plan?.disabledApps ?? []);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -53,6 +57,9 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
       body.disabledFeatures = disabled;
       body.phpVersions = phpVersions;
+      body.maxUploadMb = maxUploadMb;
+      body.disabledExtensions = extOff;
+      body.disabledApps = appsOff;
       if (plan) await api.patch(`/plans/${plan.id}`, body);
       else await api.post('/plans', body);
       onDone();
@@ -114,6 +121,33 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
             </div>
           </fieldset>
         )}
+        <Field label="Máximo de subida de PHP por sitio" hint="Cada cliente elige un valor igual o menor. Máximo de DOGPANEL: 1 GB.">
+          {(id) => (
+            <Select id={id} value={maxUploadMb} onChange={(e) => setMaxUploadMb(Number(e.target.value))}>
+              {UPLOAD_SIZES_MB.map((n) => (
+                <option key={n} value={n}>
+                  {sizeText(n)}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <fieldset className="field">
+          <legend className="small muted">Extensiones de PHP incluidas</legend>
+          <div className="check-grid">
+            {Object.keys(EXTENSION_CATALOG).map((x) => (
+              <Checkbox key={x} label={x} checked={!extOff.includes(x)} onChange={(on) => setExtOff(on ? extOff.filter((y) => y !== x) : [...extOff, x])} />
+            ))}
+          </div>
+        </fieldset>
+        <fieldset className="field">
+          <legend className="small muted">Aplicaciones del instalador incluidas</legend>
+          <div className="row">
+            {APP_IDS.map((a) => (
+              <Checkbox key={a} label={APPS[a].name} checked={!appsOff.includes(a)} onChange={(on) => setAppsOff(on ? appsOff.filter((y) => y !== a) : [...appsOff, a])} />
+            ))}
+          </div>
+        </fieldset>
         {plan && plan.accounts > 0 && <Alert level="info">Los cambios se aplican de inmediato a las {plan.accounts} cuenta(s) que usan este plan.</Alert>}
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">

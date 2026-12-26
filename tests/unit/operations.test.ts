@@ -168,3 +168,16 @@ describe('resultado de una instalación', () => {
     expect(events.at(-1)).toMatchObject({ stage: 'failed', exitCode: 1 });
   });
 });
+
+describe('secretos de una operación', () => {
+  it('no quedan en el registro aunque un instalador los repita', async () => {
+    const id = ID();
+    const op = await Operation.create(dir, id);
+    op.hide('Secreta-123456!');
+    op.emit('Error: argumentos --admin-pass Secreta-123456! no válidos');
+    await op.flush();
+    const { events } = await readEvents(dir, id, 0);
+    expect(events[0]!.message).toContain('[oculto]');
+    expect(events[0]!.message).not.toContain('Secreta-123456!');
+  });
+});

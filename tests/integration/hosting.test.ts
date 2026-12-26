@@ -67,7 +67,7 @@ describe('recursos y funciones del plan', () => {
     const s = await site(ana, 'ana.test');
     await ok(ana, 'PATCH', `/sites/${s.id}`, { phpSettings: { memoryLimitMb: 128, uploadMaxMb: 100 } });
     expect(sandbox(`etc/dogpanel/php/${s.slug}.conf`)).toContain('memory_limit] = 128M');
-    expect(sandbox(`etc/nginx/dogpanel/sites/${s.slug}.conf`)).toContain('client_max_body_size 100m;');
+    expect(sandbox(`etc/nginx/dogpanel/sites/${s.slug}.conf`)).toContain('client_max_body_size 109m;');
     expect((await call(ana, 'PATCH', `/sites/${s.id}`, { phpSettings: { memoryLimitMb: 100000 } })).statusCode).toBe(422);
     expect((await call(ana, 'PATCH', `/sites/${s.id}`, { phpSettings: { auto_prepend_file: '/etc/passwd' } })).statusCode).toBe(422);
   });
@@ -75,12 +75,12 @@ describe('recursos y funciones del plan', () => {
   it('al superar el disco del plan el sitio queda en solo lectura, y se recupera', async () => {
     const s = await site(ana, 'ana.test');
     await ctx.app.db.query('UPDATE plans SET disk_mb = 1 WHERE id = $1', [planId]);
-    await ok(ana, 'PUT', '/files/write', { siteId: s.id, path: 'public/grande.txt', content: 'x'.repeat(1_500_000) });
+    await ok(ana, 'PUT', '/files/write', { siteId: s.id, path: 'public_html/grande.txt', content: 'x'.repeat(1_500_000) });
     await enforceUsage(ctx.app, () => {});
     expect((await site(ana, 'ana.test')).overQuota).toBe(true);
     expect((await site(beto, 'beto.test')).overQuota).toBe(false);
     expect(sandbox(`etc/systemd/system/dogpanel-php-${s.slug}.service`)).toContain(`/${s.slug}/tmp\n`);
-    await ok(ana, 'POST', '/files/delete', { siteId: s.id, path: 'public/grande.txt' });
+    await ok(ana, 'POST', '/files/delete', { siteId: s.id, path: 'public_html/grande.txt' });
     await ctx.app.db.query('UPDATE plans SET disk_mb = 2048 WHERE id = $1', [planId]);
     await enforceUsage(ctx.app, () => {});
     expect((await site(ana, 'ana.test')).overQuota).toBe(false);
@@ -98,7 +98,7 @@ describe('registros, bases y certificados ajenos', () => {
     expect((await call(ana, 'GET', `/sites/${mine.id}/logs/..%2f..`)).statusCode).toBeGreaterThanOrEqual(400);
     expect((await call(ana, 'POST', `/ssl/${theirs.id}/custom`, { certificate: pem, privateKey: pem })).statusCode).toBe(404);
     expect((await call(ana, 'POST', `/databases/${db}/export`, { siteId: mine.id })).statusCode).toBe(404);
-    expect((await call(ana, 'POST', `/databases/${db}/import`, { siteId: mine.id, path: 'public/a.sql' })).statusCode).toBe(404);
+    expect((await call(ana, 'POST', `/databases/${db}/import`, { siteId: mine.id, path: 'public_html/a.sql' })).statusCode).toBe(404);
     expect((await call(beto, 'POST', `/databases/${db}/export`, { siteId: mine.id })).statusCode).toBe(404);
     expect((await call(beto, 'POST', `/databases/${db}/import`, { siteId: theirs.id, path: '../x.sql' })).statusCode).toBeGreaterThanOrEqual(400);
   });

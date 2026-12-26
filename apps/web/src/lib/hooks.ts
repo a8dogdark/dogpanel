@@ -14,31 +14,32 @@ export function useQuery<T>(url: string | null, opts: { interval?: number } = {}
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(url));
-  const alive = useRef(true);
+  // Solo se acepta la respuesta de la última petición: una anterior más lenta no pisa a la nueva.
+  const latest = useRef(0);
 
   const reload = useCallback(async () => {
     if (!url) return;
+    const seq = ++latest.current;
     setLoading(true);
     try {
       const d = await api.get<T>(url);
-      if (alive.current) {
+      if (seq === latest.current) {
         setData(d);
         setError(null);
       }
     } catch (e) {
-      if (alive.current) setError(errorMessage(e));
+      if (seq === latest.current) setError(errorMessage(e));
     } finally {
-      if (alive.current) setLoading(false);
+      if (seq === latest.current) setLoading(false);
     }
   }, [url]);
 
   useEffect(() => {
-    alive.current = true;
     void reload();
     let t: ReturnType<typeof setInterval> | undefined;
     if (opts.interval) t = setInterval(() => void reload(), opts.interval);
     return () => {
-      alive.current = false;
+      latest.current++;
       if (t) clearInterval(t);
     };
   }, [reload, opts.interval]);

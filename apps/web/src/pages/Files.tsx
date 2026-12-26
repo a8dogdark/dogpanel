@@ -43,8 +43,11 @@ export function FilesPage() {
   const [params, setParams] = useSearchParams();
   const sites = useQuery<SiteDTO[]>('/sites');
   const siteId = params.get('site') ?? sites.data?.[0]?.id ?? '';
-  const [path, setPath] = useState('public');
-  const list = useQuery<{ entries: FileEntry[] }>(siteId ? `/files/list${qs({ siteId, path })}` : null);
+  // La carpeta pública del dominio elegido (public_html, o public en sitios anteriores).
+  const site = sites.data?.find((s) => s.id === siteId);
+  const home = site?.docRoot ?? '';
+  const [path, setPath] = useState(home);
+  const list = useQuery<{ entries: FileEntry[] }>(site && siteId ? `/files/list${qs({ siteId, path })}` : null);
   const [editing, setEditing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
   const [chmodding, setChmodding] = useState<FileEntry | null>(null);
@@ -61,7 +64,7 @@ export function FilesPage() {
   const toast = useToast();
   const write = can('files:write');
 
-  useEffect(() => setPath('public'), [siteId]);
+  useEffect(() => setPath(home), [siteId, home]);
 
   const crumbs = path ? path.split('/') : [];
 
@@ -89,12 +92,25 @@ export function FilesPage() {
         title="Administrador de archivos"
         subtitle="Acceso confinado a la carpeta de cada sitio. Los archivos creados pertenecen al usuario del sitio."
         actions={
-          <Select value={siteId} onChange={(e) => setParams({ site: e.target.value })} style={{ width: 240 }} aria-label="Sitio">
-            {sites.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.domain}
-              </option>
-            ))}
+          <Select value={siteId} onChange={(e) => setParams({ site: e.target.value })} style={{ width: 280 }} aria-label="Sitio">
+            {(
+              [
+                ['primary', 'Dominio principal'],
+                ['addon', 'Dominios adicionales'],
+                ['subdomain', 'Subdominios'],
+              ] as const
+            ).map(([kind, label]) => {
+              const list = sites.data?.filter((s) => s.kind === kind) ?? [];
+              return list.length ? (
+                <optgroup key={kind} label={label}>
+                  {list.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.domain}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null;
+            })}
           </Select>
         }
       />
@@ -124,6 +140,16 @@ export function FilesPage() {
               <Button size="sm" icon="refresh" onClick={() => void list.reload()} aria-label="Actualizar" />
               {write && (
                 <>
+                  <Button
+                    size="sm"
+                    icon="shield"
+                    disabled={!path}
+                    loading={busy === 'perm'}
+                    title="Carpetas 2750 y archivos 640: usted y su PHP escriben, el servidor web solo lee"
+                    onClick={() => void run('perm', () => api.post('/files/fix-permissions', { siteId, path }), 'Permisos recomendados aplicados').then(list.reload)}
+                  >
+                    Reparar permisos
+                  </Button>
                   <Button size="sm" icon="folder" onClick={() => (setNewName(''), setMkdir(true))}>
                     Carpeta
                   </Button>

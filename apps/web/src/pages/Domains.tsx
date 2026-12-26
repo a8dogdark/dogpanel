@@ -1,27 +1,45 @@
 import { useState, type FormEvent } from 'react';
-import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO, type VersionsDTO } from '@dogpanel/shared';
+import { Link } from 'react-router-dom';
+import { DOMAIN_KIND } from './Sites';
+import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO, type SiteType, type VersionsDTO, SITE_TYPE_INFO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Tabs, Textarea, useAction, useToast } from '../components/ui';
 
+type NewKind = 'addon' | 'subdomain' | 'alias';
+
+const KIND_HELP: Record<NewKind, string> = {
+  addon: 'Un dominio con su propio sitio: carpeta, PHP y certificado independientes.',
+  subdomain: 'Un sitio propio bajo un dominio suyo, con su carpeta public_html.',
+  alias: 'Otro nombre para un sitio existente: muestra el mismo contenido.',
+};
+
 function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose: () => void; onDone: () => void }) {
-  const [siteId, setSiteId] = useState(sites[0]?.id ?? '');
-  const [kind, setKind] = useState<'alias' | 'subdomain'>('alias');
+  const parents = sites.filter((s) => s.kind !== 'subdomain');
+  const [kind, setKind] = useState<NewKind>(sites.length ? 'subdomain' : 'addon');
+  const [siteId, setSiteId] = useState(parents[0]?.id ?? '');
+  const [type, setType] = useState<SiteType>('php');
   const [name, setName] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const site = sites.find((s) => s.id === siteId);
+  const targets = kind === 'alias' ? sites : parents;
+  const site = targets.find((s) => s.id === siteId) ?? targets[0];
+  const typed = name.trim().toLowerCase().replace(/\.$/, '');
+  // En un subdominio basta escribir la primera parte: "tienda" → tienda.midominio.cl.
+  const full = kind === 'subdomain' && site && typed && !typed.endsWith(`.${site.domain}`) ? `${typed}.${site.domain}` : typed;
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
     try {
-      await api.post('/domains', { siteId, name: name.trim().toLowerCase(), kind });
+      await api.post('/domains', { siteId: kind === 'addon' ? null : site?.id, name: full, kind, type });
       onDone();
       onClose();
     } catch (ex) {
       setErr(errorMessage(ex));
+      onDone();
     } finally {
       setBusy(false);
     }
@@ -29,28 +47,44 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
   return (
     <Modal title="Añadir dominio" onClose={onClose}>
       <form onSubmit={submit}>
-        <Field label="Sitio">
+        <Field label="Clase de dominio" hint={KIND_HELP[kind]}>
           {(id) => (
-            <Select id={id} value={siteId} onChange={(e) => setSiteId(e.target.value)}>
-              {sites.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.domain}
-                </option>
-              ))}
+            <Select id={id} value={kind} onChange={(e) => (setKind(e.target.value as NewKind), setName(''))}>
+              <option value="addon">{sites.length ? 'Dominio adicional' : 'Dominio principal'}</option>
+              {sites.length > 0 && <option value="subdomain">Subdominio</option>}
+              {sites.length > 0 && <option value="alias">Alias</option>}
             </Select>
           )}
         </Field>
-        <Field label="Tipo">
-          {(id) => (
-            <Select id={id} value={kind} onChange={(e) => setKind(e.target.value as 'alias')}>
-              <option value="alias">Alias (otro dominio que sirve el mismo sitio, ej. www)</option>
-              <option value="subdomain">Subdominio del sitio</option>
-            </Select>
-          )}
+        {kind !== 'addon' && (
+          <Field label={kind === 'alias' ? 'Comparte el contenido de' : 'Subdominio de'}>
+            {(id) => (
+              <Select id={id} value={site?.id ?? ''} onChange={(e) => setSiteId(e.target.value)}>
+                {targets.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.domain}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        )}
+        <Field label="Nombre" hint={kind === 'subdomain' && site ? `Se creará ${full || `nombre.${site.domain}`}` : 'Ej.: otrodominio.cl'}>
+          {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} required placeholder={kind === 'subdomain' ? 'tienda' : 'otrodominio.cl'} autoFocus />}
         </Field>
-        <Field label="Nombre" hint={kind === 'subdomain' && site ? `Debe terminar en .${site.domain}` : 'Ej.: www.ejemplo.com'}>
-          {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} required placeholder={site ? `www.${site.domain}` : ''} />}
-        </Field>
+        {kind !== 'alias' && (
+          <Field label="Contenido">
+            {(id) => (
+              <Select id={id} value={type} onChange={(e) => setType(e.target.value as SiteType)}>
+                {(['php', 'static', 'react', 'wordpress', 'laravel'] as const).map((t) => (
+                  <option key={t} value={t}>
+                    {SITE_TYPE_INFO[t].label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        )}
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
@@ -206,11 +240,11 @@ export function DomainsPage() {
     <div className="stack">
       <PageHead
         title={can('dns:read') ? 'Dominios y DNS' : 'Dominios'}
-        subtitle={can('dns:read') ? 'Dominios principales, alias, subdominios y registros DNS.' : 'Subdominios y alias de sus sitios.'}
+        subtitle={can('dns:read') ? 'Dominios principales, adicionales, subdominios, alias y registros DNS.' : 'Dominios, subdominios y alias.'}
         actions={
           tab === 'domains' &&
           can('domains:write') && (
-            <Button variant="primary" icon="plus" disabled={!sites.data?.length} onClick={() => setAdding(true)}>
+            <Button variant="primary" icon="plus" disabled={!sites.data} onClick={() => setAdding(true)}>
               Añadir dominio
             </Button>
           )
@@ -239,8 +273,8 @@ export function DomainsPage() {
                 <thead>
                   <tr>
                     <th>Dominio</th>
-                    <th>Tipo</th>
-                    <th>Sitio</th>
+                    <th>Clase</th>
+                    <th>Carpeta o sitio</th>
                     <th>SSL</th>
                     <th />
                   </tr>
@@ -252,18 +286,29 @@ export function DomainsPage() {
                         <strong>{s.domain}</strong>
                       </td>
                       <td>
-                        <Badge tone="brand">Principal</Badge>
+                        <Badge tone={s.kind === 'primary' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
                       </td>
-                      <td>{s.domain}</td>
+                      <td className="mono small">
+                        {s.slug}/{s.docRoot}
+                      </td>
                       <td>{s.sslEnabled ? <Badge tone="ok">Sí</Badge> : <Badge>No</Badge>}</td>
-                      <td />
+                      <td className="actions">
+                        {can('files:read') && (
+                          <Link className="btn btn--sm btn--ghost" to={`/files?site=${s.id}`}>
+                            Archivos
+                          </Link>
+                        )}
+                        <Link className="btn btn--sm btn--ghost" to="/sites">
+                          Administrar
+                        </Link>
+                      </td>
                     </tr>
                   ))}
                   {q.data.map((d) => (
                     <tr key={d.id}>
                       <td>{d.name}</td>
                       <td>
-                        <Badge tone="info">{d.kind === 'alias' ? 'Alias' : 'Subdominio'}</Badge>
+                        <Badge>Alias</Badge>
                       </td>
                       <td>{d.siteDomain}</td>
                       <td className="small muted">reemitir certificado para incluirlo</td>
@@ -276,7 +321,7 @@ export function DomainsPage() {
                     <tr>
                       <td colSpan={5}>
                         <Empty icon="globe" title="Sin dominios">
-                          Los dominios se crean junto con los sitios.
+                          Añada su primer dominio con el botón «Añadir dominio».
                         </Empty>
                       </td>
                     </tr>

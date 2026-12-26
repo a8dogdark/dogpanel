@@ -67,10 +67,12 @@ const INSTALLS: Partial<Record<AgentAction, (p: Record<string, unknown>) => stri
   'versions.phpInstall': (p) => `PHP ${String(p.version)}`,
   'versions.nodeInstall': (p) => `Node.js ${String(p.version)}`,
   'apps.install': (p) => `dependencias de ${String(p.slug)}`,
-  'apps.wordpressInstall': (p) => `WordPress en ${String(p.slug)}`,
+  'php.extensionInstall': (p) => `extensión ${String(p.extension)} de PHP ${String(p.version)}`,
+  'webapps.install': (p) => `${String(p.app)} ${String(p.version)}`,
+  'webapps.update': (p) => `actualización de ${String(p.app)} a ${String(p.version)}`,
 };
 /** Las que usan APT o DNF: van de una en una. */
-const PACKAGE_ACTIONS = new Set<AgentAction>(['software.install', 'versions.phpInstall']);
+const PACKAGE_ACTIONS = new Set<AgentAction>(['software.install', 'versions.phpInstall', 'php.extensionInstall']);
 
 /** Ejecuta una instalación anotando sistema, etapas y resultado. */
 export async function tracked<T>(ctx: Ctx, op: Operation, action: AgentAction, params: Record<string, unknown>, fn: () => Promise<T>): Promise<T> {

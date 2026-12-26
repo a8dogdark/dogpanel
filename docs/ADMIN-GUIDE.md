@@ -11,9 +11,9 @@
 
 | Tipo | Document root | Cómo desplegar |
 |---|---|---|
-| HTML estático | `public` | Suba los archivos a `public/` |
-| React / SPA | `public` | `npm run build` local y suba `dist/` a `public/` (las rutas caen en `index.html`) |
-| PHP | `public` | Suba a `public/`; pool PHP-FPM propio |
+| HTML estático | `public_html` | Suba los archivos a `public_html/` |
+| React / SPA | `public_html` | `npm run build` local y suba `dist/` a `public_html/` (las rutas caen en `index.html`) |
+| PHP | `public_html` | Suba a `public_html/`; pool PHP-FPM propio |
 | Laravel | `app/public` | Suba el proyecto a `app/`, configure `.env`; tarea cron `php artisan schedule:run` cada minuto |
 | WordPress | `public` | "Instalar WordPress" en Aplicaciones + BD MariaDB + usuario con permisos "todos" |
 | Node.js | `public` (estáticos opcionales) | Código en `app/`, escuchar en `127.0.0.1:$PORT`; Aplicaciones → Reiniciar |
@@ -38,7 +38,7 @@ Cree la base, cree un usuario (contraseña generada que se muestra **una vez**) 
 
 ## SFTP
 
-Cree una cuenta por persona. El usuario ve la carpeta de su sitio y puede escribir en `public/` y `app/`. Conexión: `sftp usuario@servidor` (puerto 22). Para bloquear temporalmente: "Bloquear".
+Cree una cuenta por persona. El usuario ve la carpeta de su sitio y puede escribir en `public_html/` y `app/`. Conexión: `sftp usuario@servidor` (puerto 22). Para bloquear temporalmente: "Bloquear".
 
 ## Cron
 
