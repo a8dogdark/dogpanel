@@ -238,15 +238,15 @@ Nginx atiende los puertos 80 y 443 como sitio predeterminado (`/etc/nginx/conf.d
 
 | Dirección | Contenido |
 |---|---|
-| `http://IP` o dominio sin sitio propio | Presentación y planes (solo consulta) |
-| `https://IP` | Igual, más registro y pago (certificado del panel) |
+| `http://IP` o dominio sin sitio propio | Portada institucional y estado del servicio |
+| `https://IP` | La misma portada, el inicio de sesión y el portal de clientes |
 | `https://IP:8443` | Panel de administración |
 
 - **Opciones:** `--public-site` (predeterminada; pregunta en modo interactivo) y `--no-public-site`.
-- **Planes:** en el panel, **Planes**: active el registro público y marque cada plan como público. Los pagos son simulados.
+- **Sin registro público:** la portada no muestra planes ni permite crear cuentas. Los clientes y sus servicios se crean en el panel, en **Clientes**.
 - **Debian / Ubuntu / Raspberry Pi:** el sitio «Welcome to nginx» también reclama el puerto 80. Se desactiva solo si está sin modificar, y se restaura al desinstalar. Si lo modificó, se respeta y la web pública no se publica (el instalador lo avisa).
 - **AlmaLinux:** no hace falta tocar `nginx.conf`; Nginx puede avisar `conflicting server name "_"`, sin efecto.
-- **Puerto ocupado:** si otro programa usa el 80, no se publica. Si usa el 443 (o el panel está en el 443), se publica solo por HTTP y el registro se abre en el puerto del panel.
+- **Puerto ocupado:** si otro programa usa el 80, no se publica. Si usa el 443 (o el panel está en el 443), se publica solo por HTTP e «Ingresar» lleva al puerto del panel.
 - **Si activa SSL en un sitio**, su dominio responde con su propio certificado; la web pública no interfiere.
 
 ## 11. Servidores instalados con una versión anterior

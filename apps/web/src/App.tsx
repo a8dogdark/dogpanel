@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from './lib/auth';
 import { Layout } from './components/Layout';
@@ -20,10 +20,10 @@ import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
 import { UpdatesPage } from './pages/Updates';
 import { SecurityPage } from './pages/Security';
 import { UsersPage } from './pages/Users';
-import { AccountsPage } from './pages/Accounts';
+import { ClientsPage } from './pages/Clients';
 import { PlansPage } from './pages/Plans';
 import { ClientHomePage } from './pages/ClientHome';
-import { OrderPage, PublicHome, SignupPage, SignupWithSession, TermsPage } from './pages/Public';
+import { LandingPage } from './pages/Landing';
 import { InstallerPage } from './pages/Installer';
 import { PhpPage } from './pages/Php';
 import { SettingsPage, TasksPage } from './pages/Settings';
@@ -36,38 +36,22 @@ function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
 
 export function App() {
   const { me, loading } = useAuth();
-  const { pathname } = useLocation();
   if (loading) return <Loading />;
-  // Visitantes sin sesión: página de planes, registro y pago; cualquier otra ruta pide iniciar sesión.
+  // Visitantes sin sesión: la portada y el inicio de sesión. Nada más.
   if (!me) {
     return (
       <Routes>
-        <Route path="/" element={<PublicHome />} />
-        <Route path="/registro" element={<SignupPage />} />
-        <Route path="/pago/:token" element={<OrderPage />} />
-        <Route path="/terminos" element={<TermsPage />} />
+        <Route path="/" element={<LandingPage />} />
         <Route path="*" element={<LoginPage />} />
       </Routes>
     );
   }
   // Sin superar el segundo factor no hay ninguna sección (la API también lo impide).
-  if (pathname === '/terminos') return <TermsPage />;
   if (me.mfa !== 'ok') return <MfaPage />;
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
-  // Con una sesión abierta no se puede registrar otra cuenta: se explica, sin redirigir en silencio.
-  if (pathname === '/registro') return <SignupWithSession />;
-  // Un cliente con el pago pendiente puede completarlo desde su sesión.
-  if (pathname.startsWith('/pago/')) {
-    return (
-      <Routes>
-        <Route path="/pago/:token" element={<OrderPage />} />
-      </Routes>
-    );
-  }
-
   const routes: Array<[string, Permission, ReactNode]> = [
     ['/', me.user.role === 'client' ? 'my:use' : 'dashboard:read', me.user.role === 'client' ? <ClientHomePage /> : <DashboardPage />],
-    ['/accounts', 'accounts:read', <AccountsPage />],
+    ['/clients', 'accounts:read', <ClientsPage />],
     ['/plans', 'plans:read', <PlansPage />],
     ['/sites', 'sites:read', <SitesPage />],
     ['/apps', 'apps:control', <AppsPage />],

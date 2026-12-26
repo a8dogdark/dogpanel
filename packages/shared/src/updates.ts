@@ -50,6 +50,8 @@ export interface UpdatePreview {
   services: string[];
   reboot: boolean;
   database: boolean;
+  /** Estado de las copias de las bases de los clientes; solo si se actualiza un motor. */
+  backups?: { databases: number; withoutRecent: string[] };
   /** Motivos por los que el panel no ejecutará esta transacción. */
   blocked: string[];
 }

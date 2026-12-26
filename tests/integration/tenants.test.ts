@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
 
 /** Dos clientes independientes: autonomía sobre lo propio, ningún acceso a lo ajeno y límites reales. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -38,6 +38,7 @@ beforeAll(async () => {
   planId = (await ok<{ id: string }>(admin, 'POST', '/plans', { name: 'Apps', ...limits, maxApps: 1, appMemoryMb: 192 })).id;
   await ok(admin, 'POST', '/accounts', { username: 'ana', password: PW, planId, domain: 'ana.test' });
   await ok(admin, 'POST', '/accounts', { username: 'beto', password: PW, planId, domain: 'beto.test' });
+  await passwordAccepted(ctx.app, 'ana', 'beto');
   ana = await login(ctx.app, 'ana', PW);
   beto = await login(ctx.app, 'beto', PW);
 }, 60_000);

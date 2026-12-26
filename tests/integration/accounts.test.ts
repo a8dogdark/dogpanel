@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
 
 let ctx: Awaited<ReturnType<typeof startApi>>;
 let admin: Session;
@@ -50,6 +50,7 @@ beforeAll(async () => {
   planA = ((await ok(admin, 'POST', '/plans', { name: 'Básico', diskMb: null, maxSites: 1, maxSubdomains: 1, maxDatabases: 1, maxSftp: 1, maxCron: 1, maxBackups: 2 })) as { id: string }).id;
   const a = (await ok(admin, 'POST', '/accounts', { username: 'alice', password: PW, planId: planA, domain: 'alice.test' })) as { account: { id: string }; siteError: string | null };
   const b = (await ok(admin, 'POST', '/accounts', { username: 'bob', password: PW, planId: planA, domain: 'bob.test' })) as { account: { id: string }; siteError: string | null };
+  await passwordAccepted(ctx.app, 'alice', 'bob');
   expect(a.siteError).toBeNull();
   expect(b.siteError).toBeNull();
   aliceAccount = a.account.id;
@@ -116,7 +117,7 @@ describe('cliente: denegación por defecto de las rutas de administración', () 
     ['GET', '/webserver'], ['POST', '/webserver/reload'],
     ['POST', '/ssl/renew'],
     ['GET', '/updates'], ['POST', '/updates/check'], ['POST', '/updates/preview', { packages: ['bash'] }], ['POST', '/updates/apply', { packages: ['bash'] }],
-    ['GET', '/orders'], ['GET', '/signup-settings'],
+    ['GET', '/orders'], ['GET', '/clients'],
   ];
   it.each(adminRoutes)('%s %s → 403', async (method, url, body) => {
     const r = await call(alice, method, url, body);
@@ -274,6 +275,7 @@ describe('cuota de disco', () => {
   it('bloquea nuevas escrituras al superar la cuota del plan', async () => {
     const small = ((await ok(admin, 'POST', '/plans', { name: 'Mini', diskMb: 1 })) as { id: string }).id;
     await ok(admin, 'POST', '/accounts', { username: 'carol', password: PW, planId: small, domain: 'carol.test' });
+    await passwordAccepted(ctx.app, 'carol');
     const carol = await login(ctx.app, 'carol', PW);
     const siteId = ((await ok(carol, 'GET', '/sites')) as Array<{ id: string }>)[0]!.id;
     const chunk = 'x'.repeat(700 * 1024);

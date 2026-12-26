@@ -15,12 +15,15 @@ import {
   type AppId,
   type AppInstallDTO,
   type AppVersion,
+  type ServiceStatus,
+  type VersionsDTO,
 } from '@dogpanel/shared';
 import { accountPrefix, enforceLimit, ensureDiskAvailable, withAccountLock } from '../lib/accounts.js';
 import { performBackup } from '../lib/backup-runner.js';
 import { badRequest, conflict, HttpError, notFound, parse } from '../lib/errors.js';
 import { applySiteById, requireFeature } from '../lib/hosting.js';
 import { randomServicePassword } from '../lib/password.js';
+import { getSystemInfo } from '../lib/sysinfo.js';
 import { audit, iso, runTask } from '../lib/services.js';
 import { actor, buildSpec, getSite, router, scopeOf, siteFor, uuidParam, type SiteRow } from './helpers.js';
 import { probeSite } from './php.js';
@@ -61,6 +64,21 @@ export function updateTarget(app: AppId, current: string, versions: AppVersion[]
       .filter((v) => (app === 'nextcloud' ? major(v.version) <= major(current) + 1 : app === 'joomla' ? major(v.version) === major(current) : true))
       .sort((a, b) => (newer(a.version, b.version) ? -1 : 1))[0] ?? null
   );
+}
+
+export interface ServerFacts {
+  php: string[];
+  mariadb: boolean;
+}
+
+/** Por qué este servidor no puede instalar la aplicación; null = puede. */
+export function unavailableReason(id: AppId, versions: AppVersion[], facts: ServerFacts | null): string | null {
+  if (!facts) return null;
+  if (!facts.php.length) return 'No hay PHP instalado en el servidor';
+  if (APPS[id].database && !facts.mariadb) return 'Necesita MariaDB, que no está instalado en el servidor';
+  if (!versions.length) return 'No se pudieron consultar las versiones en su fuente oficial';
+  if (!versions.some((v) => facts.php.some((p) => phpSupported(p, v)))) return `Necesita PHP ${versions.map((v) => v.minPhp).sort()[0]} o superior`;
+  return null;
 }
 
 export async function appRoutes(app: FastifyInstance) {
@@ -104,6 +122,25 @@ export async function appRoutes(app: FastifyInstance) {
 
   const minMemory = (id: AppId, row: CatalogRow | undefined) => row?.min_memory_mb ?? APPS[id].minMemoryMb;
 
+  let server: { at: number; php: string[]; mariadb: boolean } | null = null;
+  /** Qué PHP y qué motor de base de datos hay de verdad (como mucho cada minuto). */
+  async function serverFacts() {
+    // El agente de pruebas simula el sistema: no tiene servicios que consultar.
+    if ((await getSystemInfo(app))?.agentMode === 'sandbox') return null;
+    if (server && Date.now() - server.at < 60_000) return server;
+    try {
+      const [v, services] = await Promise.all([
+        app.agent.call<VersionsDTO>('versions.status', {}, { timeoutMs: 10_000 }),
+        app.agent.call<ServiceStatus[]>('services.list', {}, { timeoutMs: 10_000 }),
+      ]);
+      server = { at: Date.now(), php: v.php, mariadb: services.some((s) => /^(mariadb|mysqld?)(\.service)?$/.test(s.name) && s.installed) };
+    } catch {
+      // Sin respuesta del agente no se oculta nada: la instalación vuelve a comprobarlo todo.
+      return server;
+    }
+    return server;
+  }
+
   r.get('/apps', 'sites:read', async (req): Promise<AppCardDTO[]> => {
     const scope = scopeOf(req);
     const rows = await catalogRows();
@@ -113,6 +150,7 @@ export async function appRoutes(app: FastifyInstance) {
       [scope],
     );
     const php = sites.rows.filter((s) => SITE_TYPE_INFO[s.type].runtime === 'php');
+    const facts = await serverFacts();
     const out: AppCardDTO[] = [];
     for (const id of APP_IDS) {
       const row = rows.get(id);
@@ -120,7 +158,11 @@ export async function appRoutes(app: FastifyInstance) {
       if (scope && (!enabled || off.includes(id))) continue;
       const def = APPS[id];
       const { versions, checkedAt } = await versionsOf(id, row, actor(req));
+      const unavailable = unavailableReason(id, versions, facts);
+      // Al cliente no se le ofrece lo que el servidor no puede instalar.
+      if (scope && unavailable) continue;
       out.push({
+        unavailable,
         id,
         name: def.name,
         mark: def.mark,

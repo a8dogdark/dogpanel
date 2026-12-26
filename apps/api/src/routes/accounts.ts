@@ -12,14 +12,14 @@ import { APP_IDS, extensionNameSchema, UPLOAD_SIZES_MB,
   type MyServicesDTO,
   type OrderDTO,
   type ServiceDTO,
-  type SignupSettings,
+  type ClientDTO,
 } from '@dogpanel/shared';
 import { accountUsage, limitsDTO, PLAN_LIMIT_COLS, prefixFromUsername, refreshDisk, type PlanLimitRow } from '../lib/accounts.js';
 import { reapplyAccount, syncDns, syncMail } from '../lib/hosting.js';
-import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
+import { badRequest, conflict, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { hashPassword } from '../lib/password.js';
 import { audit, iso } from '../lib/services.js';
-import { activateAccount, createService, getSignupSettings, serviceDomain, saveSignupSettings } from '../lib/signup.js';
+import { activateAccount, temporaryPassword } from '../lib/clients.js';
 import { actor, router, uuidParam } from './helpers.js';
 
 const limit = z.number().int().min(0).max(1_000_000).nullable();
@@ -40,13 +40,12 @@ const uploadSize = z.coerce.number().int().refine((n) => (UPLOAD_SIZES_MB as rea
 const nameList = z.array(extensionNameSchema).max(100);
 
 const planCreate = z.object({
-  featured: z.boolean().default(false),
+  active: z.boolean().default(true),
   name: planName,
   description: planDesc.optional(),
   priceCents: priceCents.default(0),
   currency: currency.default('USD'),
   billingPeriod: period.default('monthly'),
-  public: z.boolean().default(false),
   diskMb: disk.default(null),
   maxSites: limit.default(null),
   maxSubdomains: limit.default(null),
@@ -68,13 +67,12 @@ const planCreate = z.object({
 });
 
 const planUpdate = z.object({
-  featured: z.boolean().optional(),
+  active: z.boolean().optional(),
   name: planName.optional(),
   description: planDesc.optional(),
   priceCents: priceCents.optional(),
   currency: currency.optional(),
   billingPeriod: period.optional(),
-  public: z.boolean().optional(),
   diskMb: disk.optional(),
   maxSites: limit.optional(),
   maxSubdomains: limit.optional(),
@@ -151,8 +149,7 @@ export async function accountRoutes(app: FastifyInstance) {
     priceCents: Number(p.price_cents ?? 0),
     currency: String(p.currency ?? 'USD'),
     billingPeriod: (p.billing_period as 'monthly' | 'yearly') ?? 'monthly',
-    public: Boolean(p.public),
-    featured: Boolean(p.featured),
+    active: Boolean(p.active),
     ...limitsDTO(p as unknown as PlanLimitRow),
     accounts: Number(p.accounts ?? 0),
     createdAt: iso(p.created_at)!,
@@ -176,11 +173,11 @@ export async function accountRoutes(app: FastifyInstance) {
     try {
       const res = await db.query<{ id: string }>(
         `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups,
-                            price_cents, currency, billing_period, public, max_apps, app_memory_mb,
+                            price_cents, currency, billing_period, active, max_apps, app_memory_mb,
                             cpu_percent, ram_mb, traffic_gb, disabled_features, php_versions, max_mailboxes,
-                            max_upload_mb, disabled_extensions, disabled_apps, featured)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
-        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps, b.featured],
+                            max_upload_mb, disabled_extensions, disabled_apps)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
+        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.active, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps],
       );
       await audit(db, req, 'plans.create', b.name);
       const p = await db.query(`${PLAN_SQL} WHERE p.id = $1`, [res.rows[0]!.id]);
@@ -197,7 +194,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const cols: Array<[string, unknown]> = [];
     if (b.name !== undefined) cols.push(['name', b.name]);
     if (b.description !== undefined) cols.push(['description', b.description]);
-    if (b.featured !== undefined) cols.push(['featured', b.featured]);
+    if (b.active !== undefined) cols.push(['active', b.active]);
     if (b.diskMb !== undefined) cols.push(['disk_mb', b.diskMb]);
     if (b.maxSites !== undefined) cols.push(['max_sites', b.maxSites]);
     if (b.maxSubdomains !== undefined) cols.push(['max_subdomains', b.maxSubdomains]);
@@ -219,7 +216,6 @@ export async function accountRoutes(app: FastifyInstance) {
     if (b.priceCents !== undefined) cols.push(['price_cents', b.priceCents]);
     if (b.currency !== undefined) cols.push(['currency', b.currency]);
     if (b.billingPeriod !== undefined) cols.push(['billing_period', b.billingPeriod]);
-    if (b.public !== undefined) cols.push(['public', b.public]);
     if (!cols.length) throw badRequest('No hay cambios que aplicar');
     try {
       const sets = cols.map(([c], i) => `${c} = $${i + 2}`).join(', ');
@@ -246,30 +242,6 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ───────────── Registro público (ajustes) ─────────────
-
-  r.get('/signup-settings', 'plans:read', async (): Promise<SignupSettings> => getSignupSettings(db));
-
-  r.put('/signup-settings', 'plans:write', async (req): Promise<SignupSettings> => {
-    const b = parse(
-      z.object({
-        enabled: z.boolean(),
-        terms: z.string().trim().min(20, 'Escriba los términos que acepta el cliente').max(20_000).optional(),
-        freeDomainSuffix: z
-          .string()
-          .trim()
-          .toLowerCase()
-          .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'Sufijo de dominio inválido (por ejemplo dogpanel.test)'),
-      }),
-      req.body,
-    );
-    const prev = await getSignupSettings(db);
-    const next: SignupSettings = { enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix, terms: b.terms ?? prev.terms };
-    await saveSignupSettings(db, next);
-    await audit(db, req, 'signup.settings', null, true, { enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix });
-    return next;
-  });
-
   // ───────────── Cuentas de hosting ─────────────
 
   async function loadAccount(id: string): Promise<AccountDTO> {
@@ -292,38 +264,71 @@ export async function accountRoutes(app: FastifyInstance) {
     return loadAccount(id);
   });
 
-  const accountCreate = z.object({
-    username: z.string().regex(PANEL_USER_RE, 'Usuario inválido (3-32, letras, números, . _ -)'),
-    email: z.string().email().max(200).nullable().optional(),
-    password: z.string().max(256),
-    planId: z.string().uuid(),
+  /** Un plan desactivado no admite servicios nuevos. */
+  async function assignablePlan(planId: string): Promise<void> {
+    const p = (await db.query<{ name: string; active: boolean }>('SELECT name, active FROM plans WHERE id = $1', [planId])).rows[0];
+    if (!p) throw notFound('Plan');
+    if (!p.active) throw conflict(`El plan ${p.name} está desactivado: actívelo o elija otro`);
+  }
+
+  async function assertDomainFree(domain: string | undefined): Promise<void> {
+    if (!domain) return;
+    const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [domain]);
+    if (taken.rows.length) throw conflict('El dominio ya está en uso');
+  }
+
+  async function freePrefix(username: string): Promise<string> {
+    let prefix = prefixFromUsername(username);
+    for (let i = 1; (await db.query('SELECT 1 FROM accounts WHERE prefix = $1', [prefix])).rows.length; i++) {
+      prefix = `${prefixFromUsername(username).slice(0, 8 - String(i).length)}${i}`;
+    }
+    return prefix;
+  }
+
+  /** Como en WHM, el dominio principal se crea junto con el servicio. Si falla, el servicio se conserva. */
+  async function firstSite(req: FastifyRequest, accountId: string, domain: string | undefined, type: (typeof SITE_TYPES_CLIENT)[number]): Promise<string | null> {
+    if (!domain) return null;
+    try {
+      await app.createSite(req, { domain, type }, accountId);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  const serviceFields = {
+    planId: z.string().uuid('Elija un plan'),
     domain: domainSchema.optional(),
     siteType: z.enum(SITE_TYPES_CLIENT).default('php'),
     notes: z.string().trim().max(500).nullable().optional(),
-    mustChangePassword: z.boolean().default(false),
+  };
+  const fullName = z.string().trim().max(100).regex(/^[^\x00-\x1f<>]*$/, 'El nombre contiene caracteres no permitidos').nullable();
+
+  const accountCreate = z.object({
+    ...serviceFields,
+    username: z.string().regex(PANEL_USER_RE, 'Usuario inválido (3-32, letras, números, . _ -)'),
+    fullName: fullName.optional(),
+    email: z.string().email().max(200).nullable().optional(),
+    /** Sin indicar, la genera el servidor y se muestra una sola vez. */
+    password: z.string().max(256).optional(),
   });
 
+  /** Alta de un cliente con su primer servicio. La contraseña inicial siempre es temporal. */
   r.post('/accounts', 'accounts:write', async (req, reply) => {
     const b = parse(accountCreate, req.body);
-    const policy = checkPasswordPolicy(b.password, b.username);
+    const password = b.password || temporaryPassword(b.username);
+    const policy = checkPasswordPolicy(password, b.username);
     if (!policy.ok) throw badRequest(policy.errors.join('. '));
-    if (!(await db.query('SELECT 1 FROM plans WHERE id = $1', [b.planId])).rows.length) throw notFound('Plan');
-    if (b.domain) {
-      const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
-      if (taken.rows.length) throw conflict('El dominio ya está en uso');
-    }
-
-    let prefix = prefixFromUsername(b.username);
-    for (let i = 1; (await db.query('SELECT 1 FROM accounts WHERE prefix = $1', [prefix])).rows.length; i++) {
-      prefix = `${prefixFromUsername(b.username).slice(0, 8 - String(i).length)}${i}`;
-    }
+    await assignablePlan(b.planId);
+    await assertDomainFree(b.domain);
+    const prefix = await freePrefix(b.username);
 
     let accountId: string;
     try {
       accountId = await db.transaction(async (tx) => {
         const u = await tx.query<{ id: string }>(
-          "INSERT INTO users (username, email, role, password_hash, must_change_password) VALUES ($1,$2,'client',$3,$4) RETURNING id",
-          [b.username, b.email ?? null, await hashPassword(b.password), b.mustChangePassword],
+          "INSERT INTO users (username, email, role, password_hash, must_change_password, full_name) VALUES ($1,$2,'client',$3,true,$4) RETURNING id",
+          [b.username, b.email ?? null, await hashPassword(password), b.fullName || null],
         );
         const a = await tx.query<{ id: string }>('INSERT INTO accounts (user_id, plan_id, prefix, notes) VALUES ($1,$2,$3,$4) RETURNING id', [
           u.rows[0]!.id,
@@ -338,17 +343,94 @@ export async function accountRoutes(app: FastifyInstance) {
       throw e;
     }
     await audit(db, req, 'accounts.create', b.username, true, { plan: b.planId, domain: b.domain ?? null });
+    const siteError = await firstSite(req, accountId, b.domain, b.siteType);
+    return reply.status(201).send({ account: await loadAccount(accountId), siteError, temporaryPassword: b.password ? null : password });
+  });
 
-    // Como en WHM, el dominio principal se crea junto con la cuenta. Si falla, la cuenta se conserva.
-    let siteError: string | null = null;
-    if (b.domain) {
-      try {
-        await app.createSite(req, { domain: b.domain, type: b.siteType }, accountId);
-      } catch (e) {
-        siteError = e instanceof Error ? e.message : String(e);
-      }
-    }
+  // ───────────── Clientes ─────────────
+
+  const client = async (id: string) => {
+    const u = (await db.query<{ id: string; username: string; is_active: boolean }>("SELECT id, username, is_active FROM users WHERE id = $1 AND role = 'client'", [id])).rows[0];
+    if (!u) throw notFound('Cliente');
+    return u;
+  };
+
+  r.get('/clients', 'accounts:read', async (): Promise<ClientDTO[]> => {
+    const res = await db.query<{
+      id: string; username: string; full_name: string | null; email: string | null; is_active: boolean; must_change_password: boolean;
+      mfa: boolean; created_at: Date; last_login_at: Date | null; sessions: number;
+    }>(
+      `SELECT u.id, u.username, u.full_name, u.email, u.is_active, u.must_change_password, u.totp_enabled_at IS NOT NULL AS mfa, u.created_at, u.last_login_at,
+              (SELECT count(*)::int FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now()) AS sessions
+         FROM users u WHERE u.role = 'client' ORDER BY lower(u.username)`,
+    );
+    return res.rows.map((u) => ({
+      id: u.id, username: u.username, fullName: u.full_name, email: u.email, active: u.is_active, mustChangePassword: u.must_change_password,
+      mfaEnabled: u.mfa, createdAt: iso(u.created_at)!, lastLoginAt: iso(u.last_login_at), sessions: u.sessions,
+    }));
+  });
+
+  r.patch('/clients/:id', 'accounts:write', async (req) => {
+    const u = await client(uuidParam(req));
+    const b = parse(z.object({ fullName: fullName.optional(), email: z.string().email().max(200).nullable().optional() }).strict(), req.body);
+    await db.query(
+      `UPDATE users SET full_name = CASE WHEN $2::boolean THEN $3::text ELSE full_name END,
+         email = CASE WHEN $4::boolean THEN $5::text ELSE email END, updated_at = now() WHERE id = $1`,
+      [u.id, b.fullName !== undefined, b.fullName || null, b.email !== undefined, b.email || null],
+    );
+    await audit(db, req, 'clients.update', u.username, true, b);
+    return { ok: true };
+  });
+
+  r.post('/clients/:id/services', 'accounts:write', async (req, reply) => {
+    const u = await client(uuidParam(req));
+    const b = parse(z.object(serviceFields).strict(), req.body);
+    await assignablePlan(b.planId);
+    await assertDomainFree(b.domain);
+    const a = await db.query<{ id: string }>('INSERT INTO accounts (user_id, plan_id, prefix, notes) VALUES ($1,$2,$3,$4) RETURNING id', [u.id, b.planId, await freePrefix(u.username), b.notes ?? null]);
+    const accountId = a.rows[0]!.id;
+    await audit(db, req, 'services.assign', u.username, true, { plan: b.planId, domain: b.domain ?? null });
+    const siteError = await firstSite(req, accountId, b.domain, b.siteType);
     return reply.status(201).send({ account: await loadAccount(accountId), siteError });
+  });
+
+  /** Contraseña temporal nueva: cierra las sesiones y obliga a cambiarla al entrar. */
+  r.post('/clients/:id/password', 'accounts:write', async (req) => {
+    const u = await client(uuidParam(req));
+    const b = parse(z.object({ password: z.string().max(256).optional() }).strict(), req.body ?? {});
+    const password = b.password || temporaryPassword(u.username);
+    const policy = checkPasswordPolicy(password, u.username);
+    if (!policy.ok) throw badRequest(policy.errors.join('. '));
+    await db.query('UPDATE users SET password_hash = $2, must_change_password = true, failed_attempts = 0, locked_until = NULL, updated_at = now() WHERE id = $1', [u.id, await hashPassword(password)]);
+    await db.query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+    await audit(db, req, 'clients.password_reset', u.username);
+    return { temporaryPassword: b.password ? null : password };
+  });
+
+  r.del('/clients/:id/sessions', 'accounts:write', async (req) => {
+    const u = await client(uuidParam(req));
+    await db.query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+    await audit(db, req, 'clients.sessions_revoked', u.username);
+    return { ok: true };
+  });
+
+  /**
+   * Bloquea o devuelve el acceso de un cliente (portal y SFTP). Con «stopSites» suspende además sus
+   * servicios, que se reactivan uno a uno.
+   */
+  r.post('/clients/:id/access', 'accounts:write', async (req) => {
+    const u = await client(uuidParam(req));
+    const b = parse(z.object({ active: z.boolean(), stopSites: z.boolean().default(false), reason: z.string().trim().max(200).nullable().optional() }).strict(), req.body);
+    await db.query('UPDATE users SET is_active = $2, failed_attempts = 0, locked_until = NULL, updated_at = now() WHERE id = $1', [u.id, b.active]);
+    if (!b.active) await db.query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+    const services = await db.query<{ id: string; status: string }>('SELECT id, status FROM accounts WHERE user_id = $1', [u.id]);
+    const warnings: string[] = [];
+    for (const s of services.rows) {
+      if (!b.active && b.stopSites && s.status === 'active') await suspend(req, s.id, b.reason ?? null, warnings);
+      else if (s.status === 'active') await setAccountAccess(req, s.id, b.active, warnings);
+    }
+    await audit(db, req, b.active ? 'clients.enable' : 'clients.block', u.username, warnings.length === 0, { stopSites: b.stopSites, reason: b.reason ?? null });
+    return { ok: true, warnings };
   });
 
   r.patch('/accounts/:id', 'accounts:write', async (req) => {
@@ -365,7 +447,8 @@ export async function accountRoutes(app: FastifyInstance) {
     );
     const cur = (await db.query<{ user_id: string; username: string }>('SELECT a.user_id, u.username FROM accounts a JOIN users u ON u.id = a.user_id WHERE a.id = $1', [id])).rows[0];
     if (!cur) throw notFound('Cuenta');
-    if (b.planId && !(await db.query('SELECT 1 FROM plans WHERE id = $1', [b.planId])).rows.length) throw notFound('Plan');
+    // Conservar el plan que ya tiene está permitido aunque se haya desactivado.
+    if (b.planId && !(await db.query('SELECT 1 FROM accounts WHERE id = $1 AND plan_id = $2', [id, b.planId])).rows.length) await assignablePlan(b.planId);
     let hash: string | null = null;
     if (b.password) {
       const policy = checkPasswordPolicy(b.password, cur.username);
@@ -408,7 +491,9 @@ export async function accountRoutes(app: FastifyInstance) {
   });
 
   /** La suspensión también corta lo que no pasa por el panel: SFTP y tareas cron. */
-  async function setAccountAccess(req: FastifyRequest, id: string, enabled: boolean, failed: string[]): Promise<void> {
+  async function setAccountAccess(req: FastifyRequest, id: string, wanted: boolean, failed: string[]): Promise<void> {
+    // Un cliente bloqueado no recupera el SFTP al reactivar uno de sus servicios.
+    const enabled = wanted && (await db.query('SELECT 1 FROM accounts a JOIN users u ON u.id = a.user_id WHERE a.id = $1 AND u.is_active', [id])).rows.length > 0;
     const sftp = await db.query<{ username: string }>(
       'SELECT f.username FROM sftp_accounts f JOIN sites s ON s.id = f.site_id WHERE s.account_id = $1 AND f.enabled',
       [id],
@@ -418,18 +503,22 @@ export async function accountRoutes(app: FastifyInstance) {
     await app.syncCron(req).catch(fail);
   }
 
+  async function suspend(req: FastifyRequest, id: string, reason: string | null, failed: string[]): Promise<void> {
+    await db.query("UPDATE accounts SET status = 'suspended', suspended_reason = $2, updated_at = now() WHERE id = $1", [id, reason]);
+    // Los sitios activos se desactivan y se marcan para reactivarlos al levantar la suspensión.
+    const sites = await db.query<{ id: string }>('UPDATE sites SET suspended = true, enabled = false WHERE account_id = $1 AND enabled RETURNING id', [id]);
+    for (const s of sites.rows) await app.applySite(req, s.id).catch((e: unknown) => failed.push(e instanceof Error ? e.message : String(e)));
+    await setAccountAccess(req, id, false, failed);
+  }
+
   r.post('/accounts/:id/suspend', 'accounts:write', async (req) => {
     const id = uuidParam(req);
     const b = parse(z.object({ reason: z.string().trim().max(200).nullable().optional() }), req.body ?? {});
     const acc = await loadAccount(id);
     if (acc.status === 'suspended') throw conflict('La cuenta ya está suspendida');
     if (acc.status === 'pending_payment') throw conflict('La cuenta aún no está activa (pago pendiente)');
-    await db.query("UPDATE accounts SET status = 'suspended', suspended_reason = $2, updated_at = now() WHERE id = $1", [id, b.reason ?? null]);
-    // Los sitios activos se desactivan y se marcan para reactivarlos al levantar la suspensión.
-    const sites = await db.query<{ id: string }>('UPDATE sites SET suspended = true, enabled = false WHERE account_id = $1 AND enabled RETURNING id', [id]);
     const failed: string[] = [];
-    for (const s of sites.rows) await app.applySite(req, s.id).catch((e: unknown) => failed.push(e instanceof Error ? e.message : String(e)));
-    await setAccountAccess(req, id, false, failed);
+    await suspend(req, id, b.reason ?? null, failed);
     await audit(db, req, 'accounts.suspend', acc.username, failed.length === 0, { reason: b.reason ?? null });
     return { ...(await loadAccount(id)), warnings: failed };
   });
@@ -490,7 +579,7 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ───────────── Solicitudes de contratación ─────────────
+  // ───────────── Solicitudes pendientes del antiguo registro público ─────────────
 
   r.get('/orders', 'accounts:read', async (): Promise<OrderDTO[]> => {
     const res = await db.query<{
@@ -535,7 +624,7 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ───────────── Servicios contratados por el cliente ─────────────
+  // ───────────── Servicios del cliente ─────────────
 
   r.get('/my/services', 'my:use', async (req): Promise<MyServicesDTO> => {
     const u = (await db.query<{ username: string; full_name: string | null; email: string | null; created_at: Date }>('SELECT username, full_name, email, created_at FROM users WHERE id = $1', [req.user!.id])).rows[0]!;
@@ -570,33 +659,6 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  r.post(
-    '/my/services',
-    'my:use',
-    async (req, reply) => {
-      const b = parse(z.object({ planId: z.string().uuid(), domain: domainSchema.optional().or(z.literal('').transform(() => undefined)) }).strict(), req.body);
-      if (!(await getSignupSettings(db)).enabled) throw new HttpError(403, 'SIGNUP_DISABLED', 'La contratación en línea no está disponible por ahora');
-      const plan = (await db.query<{ id: string; name: string; price_cents: number; currency: string }>('SELECT id, name, price_cents, currency FROM plans WHERE public AND id = $1', [b.planId])).rows[0];
-      if (!plan) throw notFound('Plan');
-      const mine = (await db.query<{ plan_id: string; status: string; price_cents: number }>('SELECT a.plan_id, a.status, p.price_cents FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.user_id = $1', [req.user!.id])).rows;
-      if (plan.price_cents === 0 && mine.some((m) => m.plan_id === plan.id)) throw conflict('Ya tiene un servicio con ese plan gratuito');
-      if (mine.filter((m) => m.status === 'pending_payment').length >= 3) throw conflict('Tiene demasiadas solicitudes pendientes; espere a que se resuelvan');
-      const domain = await serviceDomain(db, req.user!.username.toLowerCase().replace(/[^a-z0-9-]/g, '-'), b.domain);
-      const service = await createService(db, req.user!.id, req.user!.username, plan, domain);
-      await audit(db, req, 'services.contract', req.user!.username, true, { plan: plan.name, domain });
-      let siteError: string | null = null;
-      if (service.free) {
-        try {
-          await app.createSite(req, { domain, type: 'php' }, service.accountId);
-        } catch (e) {
-          siteError = e instanceof Error ? e.message : String(e);
-        }
-      }
-      return reply.status(201).send({ id: service.accountId, status: service.free ? 'active' : 'pending_payment', domain, siteError });
-    },
-    { rateLimit: { max: 10, timeWindow: '1 hour' } },
-  );
-
   // ───────────── Resumen para el titular de la cuenta (estilo cPanel) ─────────────
 
   r.get('/my/overview', 'my:use', async (req): Promise<MyOverviewDTO> => {
@@ -607,12 +669,8 @@ export async function accountRoutes(app: FastifyInstance) {
       'SELECT id, domain, type, enabled, status, ssl_enabled FROM sites WHERE account_id = $1 ORDER BY domain',
       [id],
     );
-    const pending = (
-      await db.query<{ token: string }>("SELECT token FROM orders WHERE account_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 1", [id])
-    ).rows[0];
     return {
       account: { id: acc.id, username: acc.username, email: acc.email, prefix: acc.prefix, status: acc.status, suspendedReason: acc.suspendedReason },
-      pendingOrderToken: pending?.token ?? null,
       plan: acc.plan,
       usage: acc.usage,
       sites: sites.rows.map((s) => ({ id: s.id, domain: s.domain, type: s.type, enabled: s.enabled, status: s.status, sslEnabled: s.ssl_enabled })),

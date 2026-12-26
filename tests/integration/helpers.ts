@@ -63,7 +63,6 @@ export async function startApi() {
     cookieSecure: false,
     schedulerEnabled: false,
     mfaKey: randomBytes(32),
-    signupMinFillMs: 0,
   });
   await migrate(db, config.migrationsDir);
   await db.query("INSERT INTO users (username, role, password_hash) VALUES ('admin', 'admin', $1)", [await hashPassword(ADMIN_PW)]);
@@ -144,4 +143,9 @@ export async function login(app: App, username: string, password: string): Promi
 
 export function authed(s: Session) {
   return { cookie: s.cookie, 'x-csrf-token': s.csrf };
+}
+
+/** La contraseña inicial de un cliente es temporal: estas pruebas no tratan de ese paso. */
+export async function passwordAccepted(app: App, ...usernames: string[]): Promise<void> {
+  for (const u of usernames) await app.db.query('UPDATE users SET must_change_password = false WHERE username = $1', [u]);
 }

@@ -24,7 +24,7 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
   {
     group: 'Hosting de clientes',
     items: [
-      { to: '/accounts', label: 'Cuentas', icon: 'users', perm: 'accounts:read' },
+      { to: '/clients', label: 'Clientes', icon: 'users', perm: 'accounts:read' },
       { to: '/plans', label: 'Planes', icon: 'package', perm: 'plans:read' },
     ],
   },

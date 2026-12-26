@@ -64,13 +64,8 @@ export function LoginPage() {
           Iniciar sesión
         </Button>
         <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
-          ¿No tienes una cuenta? <Link to="/registro">Regístrate</Link>
+          <Link to="/">Volver a la portada</Link>
         </p>
-        {portal && (
-          <p className="small muted" style={{ textAlign: 'center', margin: '6px 0 0' }}>
-            <Link to="/">Ver planes</Link>
-          </p>
-        )}
       </form>
     </div>
   );

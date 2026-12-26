@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { APP_IDS, APPS, EXTENSION_CATALOG, UPLOAD_SIZES_MB, PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type SignupSettings, type VersionsDTO } from '@dogpanel/shared';
+import { APP_IDS, APPS, EXTENSION_CATALOG, UPLOAD_SIZES_MB, PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
 import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select } from '../components/ui';
-import { money } from './Public';
+import { money } from '../lib/format';
 import { sizeText } from './Php';
 
 const LIMIT_MIN: Partial<Record<string, number>> = { diskMb: 1, appMemoryMb: 64, cpuPercent: 5, ramMb: 64, trafficGb: 1 };
@@ -33,8 +33,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   const [price, setPrice] = useState(plan ? String(plan.priceCents / 100) : '0');
   const [currency, setCurrency] = useState(plan?.currency ?? 'USD');
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>(plan?.billingPeriod ?? 'monthly');
-  const [isPublic, setIsPublic] = useState(plan?.public ?? true);
-  const [featured, setFeatured] = useState(plan?.featured ?? false);
+  const [active, setActive] = useState(plan?.active ?? true);
   const [limits, setLimits] = useState<Record<LimitKey, string>>(() =>
     Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null ? '' : plan?.[k] === undefined ? (k === 'maxApps' ? '0' : '') : String(plan[k])])) as Record<LimitKey, string>,
   );
@@ -54,7 +53,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
     try {
       const cents = Math.round(Number(price.replace(',', '.')) * 100);
       if (!Number.isFinite(cents) || cents < 0) throw new Error('Precio inválido');
-      const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, public: isPublic, featured };
+      const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, active };
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
       body.disabledFeatures = disabled;
       body.phpVersions = phpVersions;
@@ -90,8 +89,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
           </Field>
         </div>
         <div className="field">
-          <Checkbox label="Mostrar este plan en la página pública de registro" checked={isPublic} onChange={setIsPublic} />
-          <Checkbox label="Destacar este plan en la página pública" checked={featured} onChange={setFeatured} />
+          <Checkbox label="Plan activo (se puede asignar a clientes)" checked={active} onChange={setActive} />
         </div>
         <div className="grid grid--2">
           {LIMIT_FIELDS.map(([k, label]) => (
@@ -163,59 +161,6 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   );
 }
 
-function SignupCard() {
-  const { can } = useAuth();
-  const q = useQuery<SignupSettings>('/signup-settings');
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [suffix, setSuffix] = useState<string | null>(null);
-  const [terms, setTerms] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  if (!q.data) return q.error ? <ErrorBox error={q.error} onRetry={q.reload} /> : <Loading />;
-  const en = enabled ?? q.data.enabled;
-  const suf = suffix ?? q.data.freeDomainSuffix;
-  const text = terms ?? q.data.terms;
-  const write = can('plans:write');
-
-  async function save() {
-    setBusy(true);
-    setMsg(null);
-    try {
-      await api.put('/signup-settings', { enabled: en, freeDomainSuffix: suf, terms: text });
-      await q.reload();
-      setMsg({ ok: true, text: 'Guardado' });
-    } catch (ex) {
-      setMsg({ ok: false, text: errorMessage(ex) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Card title="Registro público" icon="globe">
-      <p className="small muted">
-        La portada pública muestra siempre los planes marcados como públicos. Con el registro activo, además, el visitante puede contratarlos: los gratuitos se activan al instante y los de pago quedan pendientes de su aprobación.
-      </p>
-      <div className="field">
-        <Checkbox label="Permitir que los visitantes se registren" checked={en} onChange={write ? setEnabled : () => undefined} />
-      </div>
-      <Field label="Dominio de prueba para quien se registra sin dominio" hint={`Se asigna usuario.${suf}. Solo para pruebas: ese dominio no existe en internet.`}>
-        {(id) => <Input id={id} value={suf} onChange={(e) => setSuffix(e.target.value)} disabled={!write} />}
-      </Field>
-      <Field label="Términos y condiciones" hint="Es el texto que el cliente acepta al registrarse. Revíselo antes de abrir el registro.">
-        {(id) => <textarea id={id} className="input" rows={8} value={text} onChange={(e) => setTerms(e.target.value)} disabled={!write} />}
-      </Field>
-      <Alert level="info">No hay pasarela de pago: las solicitudes de planes de pago quedan pendientes hasta que las apruebe en «Cuentas».</Alert>
-      {msg && <Alert level={msg.ok ? 'info' : 'error'}>{msg.text}</Alert>}
-      {write && (
-        <Button variant="primary" loading={busy} onClick={() => void save()}>
-          Guardar
-        </Button>
-      )}
-    </Card>
-  );
-}
-
 export function PlansPage() {
   const { can } = useAuth();
   const q = useQuery<PlanDTO[]>('/plans');
@@ -236,7 +181,6 @@ export function PlansPage() {
           )
         }
       />
-      <SignupCard />
       <Card flush>
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data ? (
@@ -273,7 +217,7 @@ export function PlansPage() {
                     <td>
                       {money(p.priceCents, p.currency)}
                       {p.priceCents > 0 && <span className="small faint"> /{p.billingPeriod === 'yearly' ? 'año' : 'mes'}</span>}
-                      <div>{p.public ? <Badge tone="ok" plain>público</Badge> : <Badge plain>oculto</Badge>}</div>
+                      <div>{p.active ? <Badge tone="ok" plain>activo</Badge> : <Badge tone="warn" plain>desactivado</Badge>}</div>
                     </td>
                     <td>{limitText(p.diskMb, ' MB')}</td>
                     <td>

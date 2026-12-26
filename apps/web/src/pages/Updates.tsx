@@ -52,6 +52,15 @@ function ConfirmUpdate({ packages, onClose, onStarted }: { packages: string[]; o
           {plan.database && (
             <>
               <Alert level="warning">Se actualiza un motor de base de datos. Antes, asegúrese de tener copias de seguridad válidas de todas las bases (sección «Backups»).</Alert>
+              {plan.backups && plan.backups.withoutRecent.length > 0 ? (
+                <Alert level="error">
+                  Sin copia completada en las últimas 24 horas: {plan.backups.withoutRecent.slice(0, 20).join(', ')}
+                  {plan.backups.withoutRecent.length > 20 && ` y ${plan.backups.withoutRecent.length - 20} más`}.
+                </Alert>
+              ) : (
+                plan.backups && <p className="small muted">{plan.backups.databases === 0 ? 'No hay bases de datos de clientes.' : `Las ${plan.backups.databases} bases de datos de clientes tienen una copia de las últimas 24 horas.`}</p>
+              )}
+              <p className="small muted">Las copias del panel no incluyen la base propia de DOGPANEL.</p>
               <Checkbox label="Tengo copias de seguridad válidas de las bases de datos" checked={backup} onChange={setBackup} />
             </>
           )}

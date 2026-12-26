@@ -17,6 +17,18 @@ export async function updateRoutes(app: FastifyInstance) {
     if (await running()) throw conflict('Ya hay una búsqueda o actualización en curso');
   };
 
+  /** Qué bases de datos del panel no tienen una copia completada en las últimas 24 horas. */
+  async function backupState() {
+    const res = await db.query<{ engine: string; name: string; covered: boolean }>(
+      `SELECT d.engine, d.name, EXISTS (
+           SELECT 1 FROM backups b, jsonb_array_elements(b.databases) x
+            WHERE b.status = 'completed' AND b.created_at > now() - interval '24 hours' AND x->>'name' = d.name AND x->>'engine' = d.engine
+         ) AS covered
+         FROM databases d ORDER BY d.engine, d.name`,
+    );
+    return { databases: res.rows.length, withoutRecent: res.rows.filter((x) => !x.covered).map((x) => `${x.name} (${x.engine})`) };
+  }
+
   r.get('/updates', 'software:read', async (): Promise<UpdatesDTO> => {
     const last = (await db.query<{ result: UpdateCheck }>("SELECT result FROM tasks WHERE type = 'updates.check' AND status = 'succeeded' ORDER BY created_at DESC LIMIT 1")).rows[0];
     const newest = (await db.query<{ status: string; error: string | null }>("SELECT status, error FROM tasks WHERE type = 'updates.check' ORDER BY created_at DESC LIMIT 1")).rows[0];
@@ -60,7 +72,8 @@ export async function updateRoutes(app: FastifyInstance) {
   r.post('/updates/preview', 'software:write', async (req) => {
     const b = parse(z.object({ packages: packageListSchema }).strict(), req.body);
     await idle();
-    return app.agent.call<UpdatePreview>('updates.preview', b, { timeoutMs: 900_000, actor: actor(req) });
+    const plan = await app.agent.call<UpdatePreview>('updates.preview', b, { timeoutMs: 900_000, actor: actor(req) });
+    return plan.database ? { ...plan, backups: await backupState() } : plan;
   });
 
   r.post('/updates/apply', 'software:write', async (req, reply) => {
@@ -72,7 +85,8 @@ export async function updateRoutes(app: FastifyInstance) {
     if (plan.database && !b.backupConfirmed) throw new HttpError(409, 'BACKUP_REQUIRED', 'La actualización incluye un motor de base de datos: confirme que tiene copias de seguridad válidas');
     await idle();
     const record = (await db.query<{ id: string }>('INSERT INTO system_updates (username, requested) VALUES ($1,$2::jsonb) RETURNING id', [who, JSON.stringify(b.packages)])).rows[0]!.id;
-    await audit(db, req, 'updates.apply', `${b.packages.length} paquete(s)`, true, { packages: b.packages.slice(0, 200) });
+    const without = plan.database ? (await backupState()).withoutRecent : [];
+    await audit(db, req, 'updates.apply', `${b.packages.length} paquete(s)`, true, { packages: b.packages.slice(0, 200), ...(without.length ? { databasesWithoutRecentBackup: without } : {}) });
     const taskId = await runTask(
       db,
       { type: 'updates.apply', title: `Actualizar ${b.packages.length} paquete(s) del sistema`, createdBy: who },

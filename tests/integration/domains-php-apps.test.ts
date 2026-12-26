@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { APP_IDS } from '@dogpanel/shared';
-import { ADMIN_PW, authed, login, startApi, type Session } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
 
 /** Tipos de dominio, límites de PHP por plan y servidor, y permisos del instalador. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -33,6 +33,7 @@ beforeAll(async () => {
   ).id;
   await ok(admin, 'POST', '/accounts', { username: 'ana', password: PW, planId, domain: 'ana.test' });
   await ok(admin, 'POST', '/accounts', { username: 'beto', password: PW, planId, domain: 'beto.test' });
+  await passwordAccepted(ctx.app, 'ana', 'beto');
   ana = await login(ctx.app, 'ana', PW);
   beto = await login(ctx.app, 'beto', PW);
 }, 60_000);
@@ -158,23 +159,5 @@ describe('instalador de aplicaciones', () => {
     expect((await call(ana, 'POST', '/apps/installs', { ...body, path: '../fuera' })).statusCode).toBe(422);
     expect((await call(ana, 'POST', '/apps/installs', { ...body, adminPassword: 'corta' })).statusCode).toBe(422);
     expect((await call(ana, 'POST', '/apps/installs', { ...body, app: 'nextcloud' })).statusCode).toBe(403);
-  });
-});
-
-describe('registro público', () => {
-  it('crea la cuenta con su dominio principal y explica los errores', async () => {
-    await ok(admin, 'PUT', '/signup-settings', { enabled: true, freeDomainSuffix: 'prueba.test' });
-    const planId = (await ok<{ id: string }>(admin, 'POST', '/plans', { name: 'Gratis', public: true, maxSites: 1 })).id;
-    const formToken = (await ctx.app.inject({ method: 'GET', url: '/api/public/config' })).json().formToken;
-    const full = { fullName: 'Nina Pruebas', password: PW, passwordConfirm: PW, acceptTerms: true, formToken };
-    const signup = (body: object) => ctx.app.inject({ method: 'POST', url: '/api/public/signup', payload: { ...full, ...body }, remoteAddress: '10.9.9.9' });
-    // Los datos mal escritos no consumen el cupo de cuentas por hora.
-    for (let i = 0; i < 6; i++) expect((await signup({ planId, username: 'nina', email: 'mal' })).statusCode).toBe(422);
-    const r = await signup({ planId, username: 'nina', email: 'nina@prueba.test', role: 'admin' });
-    expect(r.statusCode, r.body).toBe(201);
-    const u = await ctx.app.db.query<{ role: string; kind: string }>("SELECT u.role, s.kind FROM users u JOIN accounts a ON a.user_id = u.id JOIN sites s ON s.account_id = a.id WHERE u.username = 'nina'");
-    expect(u.rows).toEqual([{ role: 'client', kind: 'primary' }]);
-    const dup = await signup({ planId, username: 'nina', email: 'otra@prueba.test' });
-    expect(dup.json().error.message).toContain('ya está en uso');
   });
 });

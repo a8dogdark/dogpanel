@@ -1,11 +1,11 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { formatBytes, type MyOverviewDTO, type MyServicesDTO, type PublicPlanDTO } from '@dogpanel/shared';
-import { api, errorMessage } from '../lib/api';
+import { formatBytes, type MyOverviewDTO, type MyServicesDTO } from '@dogpanel/shared';
+import { api } from '../lib/api';
 import { fmtDate, useQuery } from '../lib/hooks';
-import { money, periodText } from './Public';
+import { money, periodText } from '../lib/format';
 import { Icon, type IconName } from '../components/Icon';
-import { Alert, Badge, Button, Card, ErrorBox, Field, Input, Loading, Meter, Modal, Select } from '../components/ui';
+import { Alert, Badge, Button, Card, ErrorBox, Input, Loading, Meter } from '../components/ui';
 
 interface Tile {
   to: string;
@@ -66,7 +66,6 @@ function Stat({ label, used, max, text }: { label: string; used: number; max: nu
 }
 
 const SERVICE_STATUS = { active: ['ok', 'Activo'], pending_payment: ['warn', 'Pendiente de confirmación'], suspended: ['danger', 'Suspendido'] } as const;
-const ORDER_TEXT = { pending: 'pendiente', paid: 'aprobada', cancelled: 'rechazada' } as const;
 
 /** Cambiar de servicio recarga todo el portal: ninguna pantalla debe conservar datos del anterior. */
 async function manage(id: string) {
@@ -74,72 +73,14 @@ async function manage(id: string) {
   window.location.assign('/');
 }
 
-function ContractModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const plans = useQuery<PublicPlanDTO[]>('/public/plans');
-  const [planId, setPlanId] = useState('');
-  const [domain, setDomain] = useState('');
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const plan = plans.data?.find((p) => p.id === planId);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setErr(null);
-    setBusy(true);
-    try {
-      await api.post('/my/services', { planId, domain: domain.trim().toLowerCase() || undefined });
-      onDone();
-      onClose();
-    } catch (ex) {
-      setErr(errorMessage(ex));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal title="Contratar otro servicio" onClose={onClose}>
-      <form onSubmit={submit}>
-        {plans.error && <ErrorBox error={plans.error} onRetry={plans.reload} />}
-        <Field label="Plan">
-          {(id) => (
-            <Select id={id} value={planId} onChange={(e) => setPlanId(e.target.value)} required>
-              <option value="" disabled>
-                Elija un plan…
-              </option>
-              {plans.data?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} — {money(p.priceCents, p.currency)}
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
-        <Field label="Dominio (opcional)" hint="Sin dominio se asigna uno de prueba.">
-          {(id) => <Input id={id} value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="mi-otro-sitio.com" />}
-        </Field>
-        {plan && plan.priceCents > 0 && <Alert level="info">No se cobra nada ahora: el servicio quedará pendiente hasta que la administración lo confirme.</Alert>}
-        {err && <Alert level="error">{err}</Alert>}
-        <div className="form-actions">
-          <Button onClick={onClose}>Cancelar</Button>
-          <Button type="submit" variant="primary" loading={busy}>
-            {plan && plan.priceCents > 0 ? 'Enviar solicitud' : 'Contratar'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
 function Services() {
   const q = useQuery<MyServicesDTO>('/my/services', { interval: 60_000 });
-  const [contracting, setContracting] = useState(false);
   if (q.error) return <ErrorBox error={q.error} onRetry={q.reload} />;
   if (!q.data) return <Loading />;
   const { account, services } = q.data;
   return (
     <>
-      <Card title="Mis servicios" icon="package" flush actions={<Button size="sm" icon="plus" onClick={() => setContracting(true)}>Contratar otro servicio</Button>}>
+      <Card title="Mis servicios" icon="package" flush>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -147,9 +88,8 @@ function Services() {
                 <th>Plan</th>
                 <th>Dominios</th>
                 <th>Estado</th>
-                <th>Contratado</th>
+                <th>Alta</th>
                 <th>Vence</th>
-                <th>Solicitud</th>
                 <th />
               </tr>
             </thead>
@@ -166,7 +106,6 @@ function Services() {
                   </td>
                   <td className="small">{fmtDate(s.contractedAt)}</td>
                   <td className="small">{s.expiresAt ? fmtDate(s.expiresAt) : 'Sin vencimiento'}</td>
-                  <td className="small">{s.order && s.order.amountCents > 0 ? `${ORDER_TEXT[s.order.status]} (${fmtDate(s.order.createdAt)})` : '—'}</td>
                   <td className="actions">
                     {s.current ? <Badge tone="info">administrando</Badge> : <Button size="sm" onClick={() => void manage(s.id)}>Administrar</Button>}
                   </td>
@@ -188,7 +127,6 @@ function Services() {
           <dd>{fmtDate(account.createdAt)}</dd>
         </dl>
       </Card>
-      {contracting && <ContractModal onClose={() => setContracting(false)} onDone={() => void q.reload()} />}
     </>
   );
 }
@@ -209,7 +147,7 @@ export function ClientHomePage() {
 
   if (q.error) return <ErrorBox error={q.error} onRetry={q.reload} />;
   if (!q.data) return <Loading />;
-  const { account, plan, usage, sites, pendingOrderToken } = q.data;
+  const { account, plan, usage, sites } = q.data;
   const diskMax = plan.diskMb === null ? null : plan.diskMb * 1048576;
 
   return (
@@ -235,7 +173,7 @@ export function ClientHomePage() {
 
       {account.status === 'pending_payment' && (
         <Alert level="warning" title="Servicio pendiente de confirmación">
-          Las herramientas se habilitan cuando la administración apruebe la solicitud. {pendingOrderToken && <Link to={`/pago/${pendingOrderToken}`}>Consultar la solicitud</Link>}
+          Las herramientas se habilitan cuando la administración apruebe la solicitud.
         </Alert>
       )}
 

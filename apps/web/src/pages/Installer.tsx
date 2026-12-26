@@ -139,6 +139,7 @@ function AppTile({ app, write, admin, onInstall, reload }: { app: AppCardDTO; wr
         {!app.enabled && <Badge tone="warn">Deshabilitada</Badge>}
       </div>
       <p className="muted small">{app.description}</p>
+      {app.unavailable && <Alert level="warning">{app.unavailable}</Alert>}
       <p className="small">
         <strong>Requisitos:</strong> {app.versions[0] ? phpRange(app.versions[0]) : '—'}, {app.database ? 'MariaDB' : 'sin base de datos'}, {app.minMemoryMb} MB de memoria PHP, unos {app.diskMb} MB de disco y las extensiones{' '}
         {app.extensions.join(', ')}.
@@ -167,7 +168,7 @@ function AppTile({ app, write, admin, onInstall, reload }: { app: AppCardDTO; wr
       )}
       <div className="row">
         {write && (
-          <Button variant="primary" icon="download" disabled={!app.sites.length || !app.versions.length || !app.enabled} onClick={onInstall}>
+          <Button variant="primary" icon="download" disabled={!app.sites.length || !app.versions.length || !app.enabled || Boolean(app.unavailable)} onClick={onInstall}>
             Instalar
           </Button>
         )}

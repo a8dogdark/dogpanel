@@ -282,66 +282,42 @@ export interface PlanDTO extends PlanLimits {
   priceCents: number;
   currency: string;
   billingPeriod: BillingPeriod;
-  /** Visible en la página pública de registro. */
-  public: boolean;
-  /** Se resalta en la página pública. */
-  featured: boolean;
+  /** false = no se puede asignar a servicios nuevos. */
+  active: boolean;
   accounts: number;
   createdAt: string;
 }
 
-/** Lo que ve un visitante sin sesión en la página de planes. */
-export interface PublicPlanDTO extends PlanLimits {
+/** Estado que ve cualquiera en la portada: nada más que si el servicio responde. */
+export interface PublicStatusDTO {
+  online: boolean;
+}
+
+export interface ClientDTO {
   id: string;
-  name: string;
-  description: string | null;
-  priceCents: number;
-  currency: string;
-  billingPeriod: BillingPeriod;
-  featured: boolean;
-  /** Versiones de PHP que podrá usar (las del plan que estén instaladas). */
-  phpAvailable: string[];
-  /** Aplicaciones del instalador incluidas. */
-  apps: string[];
-  mailAvailable: boolean;
-}
-
-export interface SignupSettings {
-  /** Texto que se acepta al registrarse. */
-  terms: string;
-  enabled: boolean;
-  /** Sufijo del dominio de prueba que se asigna a quien se registra sin dominio (usuario.sufijo). */
-  freeDomainSuffix: string;
-}
-
-export interface PublicConfigDTO extends SignupSettings {
-  signupEnabled: boolean;
-}
-
-export interface SignupResultDTO {
   username: string;
-  domain: string;
-  status: AccountStatus;
-  /** Solicitud pendiente de que la administración la confirme (planes de pago). */
-  order: { token: string; amountCents: number; currency: string } | null;
-  siteError: string | null;
+  fullName: string | null;
+  email: string | null;
+  /** false = acceso bloqueado por la administración. */
+  active: boolean;
+  mustChangePassword: boolean;
+  mfaEnabled: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  sessions: number;
 }
 
+/** Solicitud que quedó del antiguo registro público. */
 export type OrderStatus = 'pending' | 'paid' | 'cancelled';
 
-export interface PublicOrderDTO {
-  token: string;
+export interface OrderDTO {
   status: OrderStatus;
   planName: string;
   amountCents: number;
   currency: string;
-  billingPeriod: BillingPeriod;
+  billingPeriod: 'monthly' | 'yearly';
   username: string;
   domain: string | null;
-}
-
-/** Solicitud de contratación, tal como la gestiona la administración. */
-export interface OrderDTO extends Omit<PublicOrderDTO, 'token'> {
   id: string;
   accountId: string;
   fullName: string | null;
@@ -408,8 +384,6 @@ export interface AccountDTO {
 
 export interface MyOverviewDTO {
   account: Pick<AccountDTO, 'id' | 'username' | 'email' | 'prefix' | 'status' | 'suspendedReason'>;
-  /** Token del pedido pendiente de pago (si la cuenta aún no está activa por falta de pago). */
-  pendingOrderToken: string | null;
   plan: { id: string; name: string } & PlanLimits;
   usage: AccountUsage;
   sites: Array<{ id: string; domain: string; type: string; enabled: boolean; status: string; sslEnabled: boolean }>;
@@ -473,6 +447,8 @@ export interface AppCardDTO {
   database: boolean;
   updatable: boolean;
   enabled: boolean;
+  /** Motivo por el que este servidor no puede instalarla; null = disponible. */
+  unavailable: string | null;
   recommended: boolean;
   versions: Array<{ version: string; minPhp: string; belowPhp: string | null }>;
   checkedAt: string | null;

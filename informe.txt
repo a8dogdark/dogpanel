@@ -1,3 +1,123 @@
+INFORME - DOGPANEL: PLATAFORMA PRIVADA (PORTADA, CLIENTES, APLICACIONES Y ACTUALIZACIONES)
+Fecha: 2026-12-26. Nada publicado en GitHub. No se modificó ningún otro proyecto.
+Este encargo sustituye la web comercial y el registro público del anterior. Los informes
+anteriores se conservan más abajo como historial.
+
+1. PROBLEMAS ENCONTRADOS Y CAUSAS
+---------------------------------
+- La portada vendía planes y permitía registrarse: era el diseño pedido en el encargo
+  anterior.
+- No había gestión de clientes: solo una lista de cuentas de hosting. No se podía dar un
+  segundo servicio a un cliente desde administración, ni bloquearlo, ni editar su nombre.
+- La contraseña inicial solo se exigía cambiar si se marcaba una casilla.
+- Los planes no se podían desactivar.
+- El instalador ofrecía aplicaciones aunque el servidor no pudiera instalarlas.
+- Al actualizar un motor de base de datos se pedía «tener copias» sin comprobar ninguna.
+
+2. CORRECCIONES Y FUNCIONES IMPLEMENTADAS
+-----------------------------------------
+Portada
+- Institucional: logotipo, presentación, «Ingresar» y estado del servicio. El estado se
+  consulta cada 30 s a /api/public/status, que solo responde sí o no (base de datos y
+  agente). Si la API no contesta, muestra «Servicio no disponible». Sin planes ni precios.
+Registro público eliminado
+- Borradas las rutas de registro, planes públicos, pedidos y contratación desde el portal, y
+  sus pantallas. En /login no hay enlace de registro.
+- Las cuentas, contraseñas y solicitudes existentes no se tocan. Las solicitudes que estaban
+  pendientes aparecen en «Clientes» para aprobarlas o rechazarlas.
+Clientes (nueva sección, sustituye a «Cuentas»)
+- Alta con contraseña temporal generada por el servidor (se muestra una vez, nunca se guarda
+  en claro) o escrita por el administrador; en ambos casos hay que cambiarla al entrar, tras
+  configurar el doble factor.
+- Datos, varios servicios por cliente, plan, vencimiento y notas, nueva contraseña temporal,
+  cierre de sesiones, suspender (portal y SFTP, y los sitios si se pide) y activar.
+- Planes: activo o desactivado. Uno desactivado no se asigna a servicios nuevos.
+Instalador
+- Añadidas Serendipity 2.6 y Backdrop CMS 1.35: 11 en total. Las dos verifican el SHA-256
+  que publica GitHub y no se actualizan desde el panel.
+- Ghost sigue excluido: es Node.js y solo admite MySQL 8, no MariaDB.
+- Si falta PHP, MariaDB o la versión de PHP necesaria, el cliente no ve la aplicación y el
+  administrador ve el motivo.
+Actualizaciones del servidor
+- Ya existía. Ahora, si se toca un motor de base de datos, lista las bases de clientes sin
+  copia de las últimas 24 horas y lo anota en la auditoría. La confirmación sigue siendo
+  obligatoria.
+
+3. CAMBIOS EN LA BASE DE DATOS
+------------------------------
+Migración 009_private_platform.sql: plans.active. No se borra nada (las columnas del antiguo
+registro se conservan sin uso).
+
+4. ARCHIVOS MODIFICADOS
+-----------------------
+Nuevos:
+  database/migrations/009_private_platform.sql
+  apps/api/src/lib/clients.ts
+  apps/web/src/lib/format.ts
+  apps/web/src/pages/{Clients,Landing}.tsx
+  tests/integration/private-platform.test.ts, tests/unit/app-availability.test.ts
+Eliminados:
+  apps/api/src/lib/signup.ts
+  apps/web/src/pages/{Accounts,Public}.tsx
+  tests/integration/signup.test.ts
+Modificados:
+  apps/agent/src/handlers/webapps.ts
+  apps/api/src: config.ts, routes/{accounts,apps,public,sites,updates}.ts
+  apps/web: public.html, src/{App.tsx,public-main.tsx,styles.css}, src/lib/publicSite.ts,
+    src/components/Layout.tsx, src/pages/{Auth,ClientHome,Installer,Plans,Updates}.tsx
+  packages/shared/src: api-types.ts, apps.ts, updates.ts
+  installer/templates/{nginx-portal,nginx-public}.conf (solo comentarios)
+  docs/INSTALLATION.md
+  tests: e2e/panel.spec.ts, integration/{accounts,domains-php-apps,hosting,tenants}.test.ts,
+    integration/helpers.ts
+
+5. PRUEBAS EN LA MÁQUINA DE DESARROLLO (sin servidor real)
+----------------------------------------------------------
+276 pruebas (unitarias e integración) correctas, 141 del instalador, 8 de extremo a extremo
+en modo de pruebas; tipos, lint y ShellCheck sin errores.
+
+6. PRUEBAS REALES EN MÁQUINAS VIRTUALES (VirtualBox, navegador Chromium)
+------------------------------------------------------------------------
+AlmaLinux 10.3 (actualización desde la versión anterior con datos) y Ubuntu 26.04.1
+(instalación limpia). Recorrido completo en ambas, con este resultado en las dos:
+- Portada en 80 y 443, también en móvil: «Servidor online»; con el agente y la API parados,
+  «Servicio no disponible»; vuelve sola al arrancarlos. Sin planes ni registro.
+- «Ingresar» abre el inicio de sesión. Registro por la API sin sesión: rechazado.
+- Alta de dos clientes y de un segundo servicio por la interfaz; primer acceso con doble
+  factor y cambio obligatorio de contraseña; portal y 11 secciones sin errores.
+- Cliente: 403 en la administración; 404 en todo lo de otro cliente; el administrador es
+  rechazado en el 443. Suspender, activar, nueva contraseña y plan desactivado correctos.
+- Aplicaciones: las 11 instaladas y con inicio de sesión de administrador comprobado; plan
+  que excluye una (403); actualización real de WordPress y ClassicPress con copia previa.
+  En AlmaLinux, Nextcloud necesita que el administrador instale antes la extensión posix.
+- Actualizaciones: AlmaLinux (DNF) 55 disponibles, 50 de seguridad, aplicada dbus-common;
+  Ubuntu (APT) 49, 41 de seguridad, aplicado curl con sus bibliotecas. Detectados PHP,
+  Nginx, MariaDB, PostgreSQL y sus servicios.
+Solo en AlmaLinux (actualización): cuentas, planes, dominios y contraseñas intactos; la
+solicitud pendiente antigua se aprueba desde administración.
+Durante las pruebas se corrigieron dos fallos de las aplicaciones nuevas (el instalador de
+Serendipity y las rutas de Backdrop) y se volvieron a probar en ambas.
+
+7. NO PROBADO
+-------------
+- Aviso de copias al actualizar MariaDB o PostgreSQL: no había actualización pendiente de un
+  motor; probado solo con el gestor de paquetes simulado.
+- Detección de Node.js del sistema, Certbot y Redis: no estaban instalados.
+- «Actualizar todos» (solo simulado), actualizaciones de PHP o de bases de datos y reinicio.
+- Actualización desde el panel de Joomla, Nextcloud, WooCommerce y Grav.
+- Dominio real en Internet con certificado Let's Encrypt.
+
+8. PENDIENTE Y LIMITACIONES
+---------------------------
+- La contraseña temporal se entrega a mano: el panel no envía correo transaccional.
+- La fecha de vencimiento es informativa: no suspende el servicio.
+- El panel no reinicia el servidor; si el sistema lo pide, hay que hacerlo a mano.
+- Las copias del panel no incluyen su propia base de datos.
+
+===============================================================================
+INFORMES ANTERIORES
+===============================================================================
+
 INFORME - DOGPANEL: WEB PÚBLICA, REGISTRO, PORTAL DE CLIENTES, APLICACIONES Y ACTUALIZACIONES
 Fecha: 2026-12-26. Nada publicado en GitHub. No se modificó ningún otro proyecto.
 (El informe del encargo anterior se conserva más abajo, después de este.)

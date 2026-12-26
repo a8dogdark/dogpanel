@@ -25,7 +25,7 @@ import {
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask } from '../lib/services.js';
 import { enforceLimit, ensureDiskAvailable, ensureDomainNotForeign, withAccountLock } from '../lib/accounts.js';
-import { getSignupSettings } from '../lib/signup.js';
+import { freeDomainSuffix } from '../lib/clients.js';
 import { actor, buildSpec, getSite, router, scopeOf, siteFor, SITE_COLS, siteDTO, uuidParam, type SiteRow } from './helpers.js';
 
 const siteCreate = z
@@ -108,9 +108,9 @@ export async function siteRoutes(app: FastifyInstance) {
   async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null, parent: Parent | null = null) {
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso');
-    // Sin sesión = registro público. El personal sí puede delegar subdominios entre cuentas.
+    // Sin sesión de personal (cliente o tarea interna) se aplica la regla. El personal sí puede delegar subdominios entre cuentas.
     if (accountId && (!req.user || req.user.role === 'client')) {
-      await ensureDomainNotForeign(db, b.domain, accountId, (await getSignupSettings(db)).freeDomainSuffix);
+      await ensureDomainNotForeign(db, b.domain, accountId, await freeDomainSuffix(db));
     }
     const rtCheck = SITE_TYPE_INFO[b.type].runtime;
     if (rtCheck === 'php') await requireFeature(db, accountId, 'php');
@@ -430,7 +430,7 @@ export async function siteRoutes(app: FastifyInstance) {
     await withAccountLock(scope, async () => {
       if (scope) {
         await enforceLimit(db, scope, 'subdomains');
-        await ensureDomainNotForeign(db, b.name, scope, (await getSignupSettings(db)).freeDomainSuffix);
+        await ensureDomainNotForeign(db, b.name, scope, await freeDomainSuffix(db));
       }
       try {
         await db.query("INSERT INTO domains (site_id, name, kind) VALUES ($1,$2,'alias')", [s!.id, b.name]);

@@ -5,7 +5,7 @@ import { z } from 'zod';
  * principio a fin desde su fuente oficial y con verificación de integridad.
  */
 
-export const APP_IDS = ['wordpress', 'classicpress', 'woocommerce', 'joomla', 'drupal', 'prestashop', 'opencart', 'grav', 'nextcloud'] as const;
+export const APP_IDS = ['wordpress', 'classicpress', 'woocommerce', 'joomla', 'drupal', 'prestashop', 'opencart', 'grav', 'serendipity', 'backdrop', 'nextcloud'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 export interface AppVersion {
@@ -149,6 +149,36 @@ export const APPS: Record<AppId, AppDefinition> = {
     updatable: true,
     adminPath: 'admin',
   },
+  serendipity: {
+    id: 'serendipity',
+    name: 'Serendipity',
+    mark: 'S',
+    color: '#4f7a28',
+    description: 'Motor de blogs clásico, ligero y con muchos complementos.',
+    homepage: 'https://s9y.org',
+    extensions: ['intl', 'mysqli', 'xml'],
+    recommendedExtensions: ['curl', 'gd', 'mbstring', 'zip'],
+    minMemoryMb: 128,
+    diskMb: 100,
+    database: true,
+    updatable: false,
+    adminPath: 'serendipity_admin.php',
+  },
+  backdrop: {
+    id: 'backdrop',
+    name: 'Backdrop CMS',
+    mark: 'B',
+    color: '#1b6b8f',
+    description: 'Gestor de contenidos para organizaciones pequeñas, derivado de Drupal 7.',
+    homepage: 'https://backdropcms.org',
+    extensions: ['dom', 'gd', 'mbstring', 'pdo_mysql', 'xml'],
+    recommendedExtensions: ['curl', 'intl', 'zip'],
+    minMemoryMb: 128,
+    diskMb: 100,
+    database: true,
+    updatable: false,
+    adminPath: 'user/login',
+  },
   joomla: {
     id: 'joomla',
     name: 'Joomla',
@@ -254,6 +284,10 @@ const BLOCKED: Record<Exclude<AppId, 'nextcloud'>, (base: string) => string> = {
     deny(`^${base}.*\\.(engine|inc|install|make|module|profile|po|sh|sql|theme|twig|yml|yaml)$`),
   prestashop: (base) => `${deny(`^${base}(app|classes|config|download|img|src|upload|var|vendor)/.*\\.(php|yml|yaml|xml|log|twig|tpl)$`)}${prestashopImages(base)}`,
   opencart: (base) => deny(`^${base}(system/|config(-dist)?\\.php$|admin/config(-dist)?\\.php$|image/.*\\.php$)`),
+  serendipity: (base) =>
+    deny(`^${base}(serendipity_config_local\\.inc\\.php$|(uploads|archives|templates_c)/.*\\.php$)`) + deny(`^${base}(sql|docs|deployment)/|^${base}.*\\.(tpl|sql|db)$`),
+  backdrop: (base) =>
+    deny(`^${base}(settings(\\.local)?\\.php$|files/config_|files/.*\\.php$)`) + deny(`^${base}.*\\.(engine|inc|install|module|profile|po|sh|sql|theme|tpl\\.php|info|json)$`),
   grav: (base) =>
     deny(`^${base}(cache|bin|logs|backup|tests|tmp)/`) +
     deny(`^${base}(system|vendor|user)/.*\\.(txt|xml|md|html|yaml|yml|php|pl|py|cgi|twig|sh|bat|json|lock)$`) +

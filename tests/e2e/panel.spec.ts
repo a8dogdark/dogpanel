@@ -24,7 +24,7 @@ function scanQr(dataUri: string): string {
 const recovery: string[] = [];
 
 async function passwordStep(page: Page) {
-  await page.goto('/');
+  await page.goto('/login');
   await page.getByLabel('Usuario').fill('admin');
   await page.getByLabel('Contraseña').fill(PW);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
@@ -61,7 +61,7 @@ test('sin registrar el autenticador no se llega a ninguna sección', async ({ pa
 });
 
 test('rechaza credenciales incorrectas', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/login');
   await page.getByLabel('Usuario').fill('admin');
   await page.getByLabel('Contraseña').fill('incorrecta');
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();

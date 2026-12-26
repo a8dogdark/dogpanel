@@ -41,6 +41,8 @@ const GITHUB: Partial<Record<AppId, { repo: string; major?: number; count: numbe
   classicpress: { repo: 'ClassicPress/ClassicPress-release', count: 2 },
   opencart: { repo: 'opencart/opencart', major: 4, count: 1, asset: (v) => `opencart-${v}.zip` },
   grav: { repo: 'getgrav/grav', major: 2, count: 1, asset: (v) => `grav-admin-v${v}.zip` },
+  serendipity: { repo: 's9y/Serendipity', major: 2, count: 1, asset: (v) => `serendipity-${v}.zip` },
+  backdrop: { repo: 'backdrop/backdrop', major: 1, count: 1, asset: () => 'backdrop.zip' },
 };
 
 interface PrestashopRelease {
@@ -107,6 +109,10 @@ function sourceOf(app: AppId, version: string, extra: { url?: string; belowPhp?:
       return make(`https://github.com/opencart/opencart/releases/download/${version}/opencart-${version}.zip`, sha256, '8.0');
     case 'grav':
       return make(`https://github.com/getgrav/grav/releases/download/${version}/grav-admin-v${version}.zip`, sha256, '8.3');
+    case 'serendipity':
+      return make(`https://github.com/s9y/Serendipity/releases/download/${version}/serendipity-${version}.zip`, sha256, '8.0');
+    case 'backdrop':
+      return make(`https://github.com/backdrop/backdrop/releases/download/${version}/backdrop.zip`, sha256, '8.0');
     case 'nextcloud': {
       const url = `https://download.nextcloud.com/server/releases/nextcloud-${version}.tar.bz2`;
       return make(url, { algorithm: 'sha256', value: null, url: `${url}.sha256` }, major >= 35 ? '8.3' : '8.2', '8.6');
@@ -182,7 +188,7 @@ async function packageOf(ctx: Ctx, app: AppId, version: string): Promise<{ v: Ap
   } else if (app === 'drupal') {
     sum = (await drupalReleases(ctx)).find((r) => r.version === version)?.md5;
   } else if (gh?.asset) {
-    const tag = app === 'joomla' || app === 'opencart' || app === 'grav' ? version : `v${version}`;
+    const tag = app === 'nextcloud' || app === 'classicpress' ? `v${version}` : version;
     const rel = JSON.parse(await fetchText(ctx, `https://api.github.com/repos/${gh.repo}/releases/tags/${tag}`)) as GithubRelease;
     sum = rel.assets?.find((a) => a.name === gh.asset!(version))?.digest?.replace(/^sha256:/, '');
   } else {
@@ -275,6 +281,8 @@ async function fetchInto(ctx: Ctx, slug: string, app: AppId, version: string, st
     await extract(ctx, slug, file, abs(stage), app === 'wordpress' || app === 'classicpress' || app === 'drupal' || app === 'nextcloud');
     if (v.checksum.files) await verifyFiles(ctx, slug, app, stage, v);
     if (app === 'grav') return `${stage}/grav-admin`;
+    // Sus paquetes traen una carpeta raíz propia.
+    if (app === 'serendipity' || app === 'backdrop') return `${stage}/${app}`;
     if (app === 'opencart') return `${stage}/upload`;
     if (app === 'prestashop') {
       // El paquete oficial contiene otro zip con la tienda.
@@ -411,6 +419,43 @@ if (count($found) !== 1) { fwrite(STDERR, "No se identifica la carpeta de admini
 if (!rename($found[0], $p['adminDir'])) { fwrite(STDERR, "No se pudo renombrar la carpeta de administración\\n"); exit(1); }
 `;
 
+/** Serendipity solo trae instalador web: se le entrega el mismo formulario, sin navegador. */
+const SERENDIPITY_INSTALL = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+chdir($p['dir']);
+$url = parse_url($p['siteUrl']);
+$base = rtrim($url['path'] ?? '', '/') . '/';
+$_SERVER['HTTP_HOST'] = $_SERVER['SERVER_NAME'] = $url['host'];
+$_SERVER['SERVER_PORT'] = $url['scheme'] === 'https' ? 443 : 80;
+if ($url['scheme'] === 'https') $_SERVER['HTTPS'] = 'on';
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+$_SERVER['DOCUMENT_ROOT'] = $p['dir'];
+$_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = $base . 'serendipity_admin.php';
+$_SERVER['REQUEST_URI'] = $base . 'serendipity_admin.php?serendipity[step]=3';
+$_SERVER['SCRIPT_FILENAME'] = $p['dir'] . '/serendipity_admin.php';
+$_GET = ['serendipity' => ['step' => '3']];
+$_POST = [
+  'dbType' => 'mysqli', 'dbHost' => 'localhost', 'dbUser' => $p['db']['username'], 'dbPass' => $p['db']['password'],
+  'dbName' => $p['db']['name'], 'dbPrefix' => 'serendipity_', 'dbPersistent' => 'false', 'dbCharset' => 'utf8mb4',
+  'user' => $p['adminUser'], 'pass' => $p['adminPassword'], 'pass2' => $p['adminPassword'], 'realname' => $p['adminUser'], 'email' => $p['adminEmail'],
+  'blogTitle' => $p['title'], 'blogDescription' => '', 'lang' => 'en', 'rewrite' => 'none',
+  'serendipityPath' => $p['dir'] . '/', 'serendipityHTTPPath' => $base, 'baseURL' => rtrim($p['siteUrl'], '/') . '/', 'indexFile' => 'index.php',
+];
+$_COOKIE = [];
+$_REQUEST = array_merge($_GET, $_POST);
+ob_start();
+require $p['dir'] . '/serendipity_admin.php';
+$out = ob_get_clean();
+if (!is_file($p['dir'] . '/serendipity_config_local.inc.php') || filesize($p['dir'] . '/serendipity_config_local.inc.php') === 0) {
+  preg_match_all('/<span class="msg_error">(.*?)<\\/span>/s', $out, $found);
+  $why = $found[1] ? implode(' · ', array_map('strip_tags', $found[1])) : substr(trim(preg_replace('/\\s+/', ' ', strip_tags($out))), -600);
+  fwrite(STDERR, "Serendipity no completó la instalación: $why\\n"); exit(1);
+}
+chmod($p['dir'] . '/serendipity_config_local.inc.php', 0600);
+echo "Serendipity instalado\\n";
+`;
+
 const GRAV_TITLE = `<?php
 $p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
 $file = $p['dir'] . '/user/config/site.yaml';
@@ -510,6 +555,8 @@ const MARKERS: Record<AppId, { page: string; test: RegExp }> = {
   prestashop: { page: '', test: /prestashop/i },
   opencart: { page: '', test: /route=|catalog\/view\// },
   grav: { page: '', test: /Grav|user\/themes\// },
+  serendipity: { page: '', test: /Serendipity|serendipity_/i },
+  backdrop: { page: '', test: /Backdrop|core\/themes\// },
   joomla: { page: '', test: /Joomla|com_content|media\/(system|vendor|templates)\//i },
   nextcloud: { page: 'status.php', test: /"installed":true/ },
 };
@@ -548,6 +595,8 @@ const MUTABLE: Record<AppId, string[]> = {
   prestashop: ['app/config', 'config', 'download', 'img', 'mails', 'modules', 'themes', 'translations', 'upload', 'var'],
   opencart: ['config.php', 'admin/config.php', 'image', 'system/storage', 'extension'],
   grav: ['user', 'cache', 'logs', 'tmp', 'backup', 'images', 'assets', '.htaccess', 'robots.txt'],
+  serendipity: ['serendipity_config_local.inc.php', 'archives', 'uploads', 'templates_c', 'plugins', '.htaccess'],
+  backdrop: ['settings.php', 'files', 'modules', 'themes', 'layouts', 'sites'],
   joomla: ['configuration.php', 'images', 'installation', 'tmp', 'cache', 'logs', 'administrator/logs', 'administrator/cache', 'robots.txt', 'htaccess.txt'],
   nextcloud: ['config', 'data', '.htaccess', '.user.ini'],
 };
@@ -628,6 +677,19 @@ async function runInstaller(ctx: Ctx, run: PhpRun, p: InstallParams, dest: strin
     case 'drupal':
       await runPhp(ctx, run, DRUPAL_INSTALL, site, label, secrets);
       return;
+    case 'serendipity':
+      await runPhp(ctx, run, SERENDIPITY_INSTALL, site, label, secrets);
+      return;
+    case 'backdrop': {
+      // Los argumentos van separados del nombre: su guion corta en «=» los de la forma --clave=valor.
+      const dbUrl = `mysql://${encodeURIComponent(db.username)}:${encodeURIComponent(db.password)}@localhost/${db.name}`;
+      await cli(ctx, run, dir, path.join(dir, 'core/scripts/install.sh'), [
+        '--root', dir, '--db-url', dbUrl, '--account-name', p.adminUser, '--account-pass', p.adminPassword,
+        '--account-mail', p.adminEmail, '--site-mail', p.adminEmail, '--site-name', p.title, '--url', p.siteUrl,
+      ], label, [...secrets, encodeURIComponent(db.password)]);
+      await protect('settings.php');
+      return;
+    }
     case 'prestashop': {
       const base = url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;
       await cli(ctx, run, path.join(dir, 'install'), path.join(dir, 'install/index_cli.php'), [
@@ -743,6 +805,8 @@ const VERSION_FILES: Record<AppId, { file: string; read: (s: string) => string |
   prestashop: match('src/Core/Version.php', /const VERSION = '([\d.]+)'/),
   opencart: match('index.php', /define\('VERSION',\s*'([\d.]+)'\)/),
   grav: match('system/defines.php', /define\(['"]GRAV_VERSION['"],\s*['"]([\d.]+)['"]\)/),
+  serendipity: match('serendipity_config.inc.php', /\$serendipity\['version'\]\s*=\s*'([\d.]+)'/),
+  backdrop: match('core/includes/bootstrap.inc', /define\('BACKDROP_VERSION',\s*'([\d.]+)'\)/),
   joomla: {
     file: 'libraries/src/Version.php',
     read: (s) => {
