@@ -1,3 +1,4 @@
+import { mfaRoutes } from './mfa.js';
 import type { FastifyInstance } from 'fastify';
 import { authRoutes } from './auth-users.js';
 import { siteRoutes } from './sites.js';
@@ -12,6 +13,7 @@ import { mailRoutes } from './mail.js';
 export async function registerRoutes(app: FastifyInstance) {
   await systemRoutes(app);
   await authRoutes(app);
+  await mfaRoutes(app);
   await siteRoutes(app);
   await dataRoutes(app);
   await opsRoutes(app);

@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react';
 import { NODE_VERSIONS, PHP_EXTRA_VERSIONS, type ServiceStatus, type SoftwareComponent, type SoftwareRuntime, type VersionsDTO } from '@dogpanel/shared';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useInstallConsole } from '../components/InstallConsole';
 import { useQuery, waitForTask } from '../lib/hooks';
 import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Loading, Modal, PageHead, Select, SoftwareBadge, useAction, useToast } from '../components/ui';
 
@@ -185,9 +186,9 @@ export function ServicesPage() {
 function VersionsCard({ onChange }: { onChange: () => Promise<unknown> }) {
   const { can } = useAuth();
   const q = useQuery<VersionsDTO>('/versions');
-  const toast = useToast();
   const [node, setNode] = useState<string>(NODE_VERSIONS[1]);
   const [php, setPhp] = useState<string>(PHP_EXTRA_VERSIONS[3]);
+  const openConsole = useInstallConsole();
   const { run, busy } = useAction();
   if (!q.data) return q.error ? <ErrorBox error={q.error} /> : <Loading />;
   const install = (kind: 'node' | 'php', version: string) =>
@@ -195,7 +196,7 @@ function VersionsCard({ onChange }: { onChange: () => Promise<unknown> }) {
       kind,
       async () => {
         const { taskId } = await api.post<{ taskId: string }>(`/versions/${kind}`, kind === 'php' ? { version, extensions: ['curl', 'gd', 'intl', 'mbstring', 'mysql', 'pgsql', 'xml', 'zip'] } : { version });
-        toast.info('Instalando; puede tardar varios minutos (ver Tareas)');
+        openConsole(taskId);
         const t = await waitForTask(taskId);
         // Se refresca también si falló: puede haber quedado instalado a medias.
         await Promise.all([q.reload(), onChange()]);
@@ -249,6 +250,7 @@ export function SoftwarePage() {
   const q = useQuery<{ components: SoftwareComponent[]; runtimes: SoftwareRuntime[]; phpVersions: string[]; packageManager: string }>('/software', { interval: 30_000 });
   const [confirm, setConfirm] = useState<SoftwareComponent | null>(null);
   const toast = useToast();
+  const openConsole = useInstallConsole();
 
   return (
     <div className="stack">
@@ -307,7 +309,7 @@ export function SoftwarePage() {
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
             const { taskId } = await api.post<{ taskId: string }>('/software/install', { component: confirm.id });
-            toast.info(`Instalando ${confirm.label}… (puede ver el progreso en Tareas)`);
+            openConsole(taskId);
             void waitForTask(taskId).then((t) => {
               if (t.status === 'failed') toast.error(`${confirm.label}: ${t.error}`);
               else toast.success(`${confirm.label} instalado`);

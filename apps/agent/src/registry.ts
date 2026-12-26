@@ -13,6 +13,7 @@ import * as ss from './handlers/ssl-sftp.js';
 import * as backups from './handlers/backups.js';
 import * as cl from './handlers/cron-logs.js';
 import * as sec from './handlers/security-software.js';
+import { readEvents } from './operations.js';
 
 type Handler<A extends AgentAction> = (ctx: Ctx, params: AgentParsedParams<A>) => Promise<unknown>;
 type Registry = { [A in AgentAction]: Handler<A> };
@@ -90,6 +91,7 @@ export const HANDLERS: Registry = {
   'security.ports': (ctx) => sec.ports(ctx),
   'security.fail2ban': (ctx) => sec.fail2ban(ctx),
   'software.detect': (ctx) => sec.softwareDetect(ctx),
+  'ops.read': (ctx, p) => readEvents(ctx.config.stateDir, p.operationId, p.after),
   'software.install': (ctx, p) => sec.softwareInstall(ctx, p),
 };
 
@@ -98,5 +100,5 @@ export const READ_ONLY_ACTIONS = new Set<AgentAction>([
   'agent.ping', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
-  'security.fail2ban', 'software.detect',
+  'security.fail2ban', 'software.detect', 'ops.read',
 ]);

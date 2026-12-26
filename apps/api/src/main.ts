@@ -3,6 +3,7 @@ import { createDb, migrate } from './db.js';
 import { createAgentClient } from './lib/agent-client.js';
 import { buildApp } from './app.js';
 import { enforceUsage, upgradeSites } from './lib/hosting.js';
+import { reconcileTasks } from './lib/task-log.js';
 import { startScheduler } from './scheduler.js';
 
 async function main() {
@@ -28,6 +29,7 @@ async function main() {
     for (let i = 0; i < 30; i++) {
       try {
         await agent.call('agent.ping', {});
+        await reconcileTasks(app, (m) => app.log.info(m));
         await upgradeSites(app, (m) => app.log.info(m));
         return;
       } catch (e) {

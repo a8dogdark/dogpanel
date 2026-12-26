@@ -162,11 +162,11 @@ component_mail() {
   else
     pkg_install epel-release
     pkg_install postfix dovecot
-    if ! run dnf install -y -q rspamd; then
+    if ! run dnf install -y "${DNF_QUIET[@]}" rspamd; then
       info "rspamd no está en EPEL para esta versión: se usa el repositorio oficial de rspamd.com"
       run curl -fsSL --proto '=https' -o /etc/yum.repos.d/rspamd.repo "https://rspamd.com/rpm-stable/centos-$(alma_major)/rspamd.repo" ||
         die "No se pudo añadir el repositorio de rspamd"
-      run dnf install -y -q rspamd || die "No se pudo instalar rspamd (ver $DP_LOG_FILE)"
+      run dnf install -y "${DNF_QUIET[@]}" rspamd || die "No se pudo instalar rspamd (ver $DP_LOG_FILE)"
     fi
   fi
   rspamd_group=_rspamd

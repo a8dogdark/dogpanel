@@ -334,8 +334,8 @@ export async function siteRoutes(app: FastifyInstance) {
     const scope = scopeOf(req);
     if (scope) await ensureDiskAvailable(app, scope);
     await audit(db, req, 'apps.dependencies', s.domain);
-    const taskId = await runTask(db, { type: 'apps.dependencies', title: `Instalar dependencias de ${s.domain}`, createdBy: actor(req) }, () =>
-      app.agent.call('apps.install', { slug: s.slug, runtime, memoryMb: s.app_memory_mb, nodeVersion: buildSpec(s).nodeVersion as never ?? null, account: buildSpec(s).account ?? null }, { timeoutMs: 1_000_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'apps.dependencies', title: `Instalar dependencias de ${s.domain}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('apps.install', { operationId, slug: s.slug, runtime, memoryMb: s.app_memory_mb, nodeVersion: buildSpec(s).nodeVersion as never ?? null, account: buildSpec(s).account ?? null }, { timeoutMs: 1_000_000, actor: actor(req) }),
     );
     return { taskId };
   });
@@ -344,8 +344,8 @@ export async function siteRoutes(app: FastifyInstance) {
     const s = await siteFor(db, req, uuidParam(req));
     if (s.type !== 'wordpress') throw badRequest('El sitio no es de tipo WordPress');
     await audit(db, req, 'apps.wordpress_install', s.domain);
-    const taskId = await runTask(db, { type: 'wordpress.install', title: `Instalar WordPress en ${s.domain}`, createdBy: actor(req) }, () =>
-      app.agent.call('apps.wordpressInstall', { slug: s.slug }, { timeoutMs: 600_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'wordpress.install', title: `Instalar WordPress en ${s.domain}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('apps.wordpressInstall', { slug: s.slug, operationId }, { timeoutMs: 600_000, actor: actor(req) }),
     );
     return { taskId };
   });

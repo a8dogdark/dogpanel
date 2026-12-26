@@ -5,6 +5,7 @@ import { useAuth } from './lib/auth';
 import { Layout } from './components/Layout';
 import { Empty, Loading } from './components/ui';
 import { ChangePasswordPage, LoginPage } from './pages/Auth';
+import { MfaPage } from './pages/Mfa';
 import { DashboardPage } from './pages/Dashboard';
 import { AppsPage, SitesPage } from './pages/Sites';
 import { DomainsPage, SslPage } from './pages/Domains';
@@ -45,6 +46,8 @@ export function App() {
       </Routes>
     );
   }
+  // Sin superar el segundo factor no hay ninguna sección (la API también lo impide).
+  if (me.mfa !== 'ok') return <MfaPage />;
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
   // Un cliente con el pago pendiente puede completarlo desde su sesión.
   if (pathname.startsWith('/pago/')) {

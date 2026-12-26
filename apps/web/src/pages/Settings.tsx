@@ -1,11 +1,14 @@
+import { useState } from 'react';
+import { LOGGED_TASKS, useInstallConsole } from '../components/InstallConsole';
 import type { SessionDTO, SystemInfo, TaskDTO } from '@dogpanel/shared';
 import { formatBytes } from '@dogpanel/shared';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, timeAgo, useQuery } from '../lib/hooks';
 import { useTheme } from '../components/Layout';
-import { Badge, Button, Card, Empty, ErrorBox, Loading, PageHead, StatusBadge, useAction } from '../components/ui';
+import { Badge, Button, Card, Empty, ErrorBox, Loading, PageHead, StatusBadge, Tabs, useAction } from '../components/ui';
 import { PasswordForm } from './Auth';
+import { MfaSettings } from './Mfa';
 
 interface PanelSettings {
   version: string;
@@ -31,6 +34,7 @@ export function SettingsPage() {
         <Card title="Cambiar contraseña" icon="lock">
           <PasswordForm />
         </Card>
+        <MfaSettings />
         <div className="stack">
           <Card title="Preferencias" icon="cog">
             <div className="row row--between">
@@ -134,14 +138,25 @@ export function SettingsPage() {
 
 export function TasksPage() {
   const q = useQuery<TaskDTO[]>('/tasks', { interval: 5000 });
+  const openConsole = useInstallConsole();
+  const [only, setOnly] = useState<'all' | 'installs'>('all');
+  const rows = (q.data ?? []).filter((t) => only === 'all' || LOGGED_TASKS.includes(t.type));
   return (
     <div className="stack">
       <PageHead title="Tareas" subtitle="Operaciones largas en segundo plano: backups, certificados, instalaciones." />
+      <Tabs
+        tabs={[
+          { id: 'all', label: 'Todas' },
+          { id: 'installs', label: 'Historial de instalaciones' },
+        ]}
+        value={only}
+        onChange={setOnly}
+      />
       <Card flush>
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data ? (
           <Loading />
-        ) : q.data.length === 0 ? (
+        ) : rows.length === 0 ? (
           <Empty icon="tasks" title="Sin tareas recientes" />
         ) : (
           <div className="table-wrap">
@@ -154,10 +169,11 @@ export function TasksPage() {
                   <th>Inicio</th>
                   <th>Fin</th>
                   <th>Detalle</th>
+                  <th>Registro</th>
                 </tr>
               </thead>
               <tbody>
-                {q.data.map((t) => (
+                {rows.map((t) => (
                   <tr key={t.id}>
                     <td>
                       <strong>{t.title}</strong>
@@ -171,6 +187,13 @@ export function TasksPage() {
                     <td className="small">{fmtDate(t.finishedAt)}</td>
                     <td className="small truncate" title={t.error ?? JSON.stringify(t.result)}>
                       {t.error ?? (t.result ? JSON.stringify(t.result).slice(0, 120) : '')}
+                    </td>
+                    <td>
+                      {LOGGED_TASKS.includes(t.type) && (
+                        <Button size="sm" onClick={() => openConsole(t.id)}>
+                          Ver consola
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 ))}

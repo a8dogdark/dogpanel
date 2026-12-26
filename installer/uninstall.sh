@@ -50,7 +50,7 @@ title "Se ELIMINARÁ (DOGPANEL ${VERSION})"
 cat <<EOF
   • Servicios dogpanel-api y dogpanel-agent (detenidos y retirados)
   • Programa: ${DP_PREFIX} (incluye el Node.js privado si existe)
-  • Configuración del panel: ${DP_ENV}, ${DP_ETC}/agent.key, ${DP_CONF}
+  • Configuración del panel: ${DP_ENV}, ${DP_ETC}/agent.key, ${DP_ETC}/mfa.key, ${DP_CONF}
   • Nginx: ${DP_NGINX_PANEL} (acceso al panel en el puerto ${PANEL_PORT})
   • Utilidades: ${DP_CLI}, /etc/logrotate.d/dogpanel, jail de fail2ban del panel
   • Regla de firewall del puerto ${PANEL_PORT} añadida por el instalador${FW_APPLIED:+ (${FW_APPLIED})}
@@ -148,7 +148,7 @@ rm -f "$DP_CLI" /etc/logrotate.d/dogpanel
 # Enlace creado solo en AlmaLinux.
 if [[ -L /usr/sbin/dogpanel && "$(readlink /usr/sbin/dogpanel)" == "$DP_CLI" ]]; then rm -f /usr/sbin/dogpanel; fi
 rm -rf "$DP_PREFIX"
-rm -f "$DP_ENV" "${DP_ETC}/agent.key" "${DP_ETC}/nginx-panel-custom.conf"
+rm -f "$DP_ENV" "${DP_ETC}/agent.key" "${DP_ETC}/mfa.key" "${DP_ETC}/nginx-panel-custom.conf"
 ok "Programa y configuración del panel eliminados"
 
 if [[ "$OPT_PURGE" == 1 ]]; then

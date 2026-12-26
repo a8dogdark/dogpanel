@@ -32,6 +32,7 @@ Uso: dogpanel <comando>
   doctor                 Diagnóstico rápido (servicios, nginx, salud)
   reset-password <user>  Restablece la contraseña de un usuario del panel (pide la nueva)
   create-admin           Crea un administrador adicional (interactivo)
+  mfa-reset <user>       Último recurso: quita el doble factor de un usuario (pide confirmación)
   component list|add X   Componentes opcionales (apache, mariadb, dbadmin, dns, mail)
   migrate                Aplica migraciones de base de datos pendientes
   update <bundle_dir>    Actualiza desde un paquete de versión descomprimido
@@ -64,6 +65,13 @@ case "${1:-}" in
     need_root "$@"
     pw="$(read_pw)"
     printf '%s\n' "$pw" | cli reset-password "$2"
+    ;;
+  mfa-reset)
+    [[ -n "${2:-}" ]] || { usage; exit 1; }
+    need_root "$@"
+    echo "Esto quita el doble factor de «$2» y cierra sus sesiones. Verifique antes que quien lo pide es esa persona."
+    read -r -p "Escriba el nombre de usuario para confirmar: " c </dev/tty
+    printf '%s\n' "$c" | cli mfa-reset "$2"
     ;;
   create-admin)
     need_root "$@"

@@ -1,6 +1,7 @@
 import { checkPasswordPolicy, PANEL_USER_RE } from '@dogpanel/shared';
 import { loadConfig } from './config.js';
 import { createDb, migrate } from './db.js';
+import { notify, resetMfa } from './lib/mfa.js';
 import { hashPassword, randomServicePassword } from './lib/password.js';
 
 /**
@@ -8,6 +9,7 @@ import { hashPassword, randomServicePassword } from './lib/password.js';
  *   migrate                 Aplica migraciones pendientes.
  *   create-admin            Crea el administrador. Lee de stdin: usuario\ncontraseña\nemail(opcional)
  *   reset-password <user>   Restablece la contraseña. Lee la nueva contraseña de stdin.
+ *   mfa-reset <user>        Quita el doble factor. Lee de stdin el nombre del usuario como confirmación.
  *   seed-dev                (Solo desarrollo) crea un admin de prueba.
  *   check                   Verifica la conexión con la base de datos.
  *
@@ -27,7 +29,7 @@ function fail(msg: string): never {
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
-  const config = loadConfig({ agentSecret: 'x'.repeat(32) });
+  const config = loadConfig({ agentSecret: 'x'.repeat(32), mfaKey: Buffer.alloc(32) });
   const db = await createDb(config.databaseUrl);
   try {
     switch (cmd) {
@@ -74,6 +76,20 @@ async function main() {
         console.log(`Contraseña de "${username}" restablecida y sesiones cerradas.`);
         break;
       }
+      // Último recurso (perdido el teléfono y los códigos): solo root en el propio servidor. No
+      // abre ningún acceso: el usuario sigue necesitando su contraseña y registrar otro autenticador.
+      case 'mfa-reset': {
+        const username = args[0] ?? '';
+        const [confirm = ''] = await readStdin();
+        const u = (await db.query<{ id: string; username: string }>('SELECT id, username FROM users WHERE lower(username) = lower($1)', [username])).rows[0];
+        if (!u) fail(`El usuario "${username}" no existe`);
+        if (confirm !== u.username) fail('Confirmación incorrecta: no se ha cambiado nada');
+        await resetMfa(db, u.id);
+        await notify(db, u.id, `El doble factor se restableció desde la consola del servidor el ${new Date().toLocaleString('es')}.`);
+        await db.query("INSERT INTO audit_log (username, action, target) VALUES ('cli', 'mfa.cli_reset', $1)", [u.username]);
+        console.log(`Doble factor de "${u.username}" restablecido y sesiones cerradas. Inicie sesión ahora para registrar el nuevo autenticador.`);
+        break;
+      }
       case 'seed-dev': {
         if (config.env === 'production') fail('seed-dev no está permitido en producción');
         await migrate(db, config.migrationsDir);
@@ -89,7 +105,7 @@ async function main() {
         break;
       }
       default:
-        console.log('Uso: dogpanel-cli <migrate|check|create-admin|reset-password <usuario>|seed-dev>');
+        console.log('Uso: dogpanel-cli <migrate|check|create-admin|reset-password <usuario>|mfa-reset <usuario>|seed-dev>');
         process.exitCode = cmd ? 1 : 0;
     }
   } finally {

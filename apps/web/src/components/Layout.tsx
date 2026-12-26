@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from '../lib/auth';
+import { SecurityNotices } from '../pages/Mfa';
 import { Icon, Logo, type IconName } from './Icon';
 import { Button } from './ui';
 
@@ -137,7 +138,10 @@ export function Layout({ children }: { children: ReactNode }) {
           </span>
           <Button variant="ghost" icon="logout" aria-label="Cerrar sesión" title="Cerrar sesión" onClick={() => void logout()} />
         </header>
-        <main className="content">{children}</main>
+        <main className="content">
+          <SecurityNotices />
+          {children}
+        </main>
       </div>
     </div>
   );

@@ -252,3 +252,19 @@ Nginx atiende los puertos 80 y 443 como sitio predeterminado (`/etc/nginx/conf.d
 ## 11. Servidores instalados con una versión anterior
 
 `sudo ./installer/update.sh` (desde el paquete nuevo) repara los sitios existentes: las aplicaciones Node.js y Python vuelven a poder escribir en su carpeta y en `logs/app.log`, `logs/` pasa a ser de `root` y Nginx deja de seguir enlaces simbólicos hacia archivos de otro propietario. No publica la web pública; para eso ejecute `sudo ./installer/install.sh --public-site`.
+
+## Doble factor (2FA) obligatorio
+
+Todos los usuarios (administradores, operadores, lectores y clientes) necesitan un autenticador TOTP (Google Authenticator, Microsoft Authenticator, Aegis…). En el primer acceso tras la contraseña, el panel muestra un QR, pide el código de 6 dígitos y entrega **10 códigos de recuperación** que solo se ven una vez. Hasta entonces no se puede usar ninguna sección. La hora del servidor y la del teléfono deben estar sincronizadas (tolerancia: ±30 s).
+
+Al actualizar desde una versión anterior se cierran todas las sesiones y cada usuario registra su autenticador al volver a entrar.
+
+**Copie `/etc/dogpanel/mfa.key` junto a sus copias de seguridad.** Cifra los secretos y no está en la base de datos: si se pierde, los autenticadores dejan de validar (quedan los códigos de recuperación y `mfa-reset`).
+
+| Situación | Solución |
+|---|---|
+| Perdió el teléfono | En la pantalla del código, «usar un código de recuperación»; después, Ajustes → Revocar mi autenticador |
+| Sin teléfono ni códigos (usuario) | Un administrador: Usuarios → Doble factor de los usuarios → Restablecer (pide su contraseña, su código y el motivo) |
+| Sin teléfono ni códigos (único administrador) | En el servidor, como root: `sudo dogpanel mfa-reset <usuario>` (pide confirmación, queda auditado) |
+
+Tras un restablecimiento, **inicie sesión enseguida**: el primero que entre con la contraseña registra el autenticador. Si sospecha que la contraseña se conoce, cámbiela antes con `sudo dogpanel reset-password <usuario>`.

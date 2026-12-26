@@ -1,3 +1,44 @@
+INFORME - DOGPANEL: DETECCIÓN DE SOFTWARE Y CONSOLA DE INSTALACIÓN
+Fecha: 2026-12-25. Nada publicado en GitHub.
+
+A. DETECCIÓN DE SOFTWARE Y AVISOS DE NGINX
+------------------------------------------
+Causas raíz:
+- "MariaDB: No instalado": el agente memorizaba que un programa no existía hasta reiniciarse;
+  además miraba solo el cliente, no el paquete ni el servicio, e ignoraba fallos posteriores.
+- Avisos de Nginx: sintaxis "listen ... http2" antigua y server_name "_" duplicado con el bloque
+  de ejemplo de nginx.conf en AlmaLinux.
+Correcciones: inventario único (apps/agent/src/software.ts) con paquetes, programas, unidades,
+validadores de configuración y respuesta real; ocho estados; "http2 on;" según versión de Nginx;
+web pública con nombre propio. Se revisaron nginx, PHP (versiones y extensiones), Node.js,
+Python, MariaDB, PostgreSQL, Apache, phpMyAdmin, DNS, correo, certbot, Fail2ban, OpenSSL, SFTP,
+cron, netguard, ufw y firewalld. Fallos hallados en las VM y corregidos: detección que caía por
+"named" no autorizado, phpMyAdmin no detectado, Postfix sin arrancar en AlmaLinux 10 (SELinux),
+PHP adicional imposible en Ubuntu (/root de solo lectura) y Fail2ban dado por fallido nada más
+arrancar.
+Pruebas en VM (ciclo instalar/detectar/detener/iniciar/romper/desinstalar): AlmaLinux 10 59/59,
+AlmaLinux 9 59/59, Debian 13 58/58, Ubuntu 24.04 58/58, AlmaLinux 8 58/59 (el fallo de
+Fail2ban se corrigió después y no se repitió allí). Los 6 avisos de Nginx desaparecieron.
+El error de scripts de PHP ya estaba corregido (informe inferior): en un servidor afectado,
+"sudo bash installer/update.sh" y reinstalar PHP desde el panel.
+
+B. CONSOLA DE INSTALACIÓN EN DIRECTO
+------------------------------------
+El agente anota cada operación en /var/lib/dogpanel/operations; la API la transmite por SSE
+(/api/tasks/:id/stream) con reconexión sin repetidos; la web muestra consola, etapas, errores,
+paquetes parciales e historial (Tareas). Porcentajes solo de APT. Archivos: agent/src/
+operations.ts, output.ts, tracking.ts, transient.ts, server.ts; api/src/lib/task-log.ts;
+web/src/components/InstallConsole.tsx; installer/lib/common.sh y packages.sh; pruebas en
+tests/unit/operations.test.ts y tests/integration/operations.test.ts.
+Pruebas automáticas: 243 Vitest, 7 de navegador (sandbox), 138 del instalador, ShellCheck.
+Pruebas en VM (descarga fallida, configuración rota, puerto ocupado, simultáneas, reconexión,
+reinicio de la API, historial): AlmaLinux 10 29/29, Debian 13 30/30. AlmaLinux 8 se detuvo sin
+terminar al limitar usted las pruebas a AlmaLinux 10 y Ubuntu 26.04.
+Pendiente: no hay desinstalación desde el panel; si se reinicia el agente a media instalación
+se pierde el seguimiento (la tarea queda fallida); Raspberry Pi y ARM sin probar.
+
+==============================================================================================
+
 INFORME - DOGPANEL: INSTALACIÓN DE PHP 8.4 EN ALMALINUX
 Fecha: 2026-12-25
 

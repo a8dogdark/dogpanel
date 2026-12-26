@@ -19,7 +19,22 @@ export interface SessionInfo {
   id: string;
   csrfToken: string;
   user: SessionUser;
+  /** Ha superado el segundo factor. Sin esto la sesión solo sirve para completarlo. */
+  mfaOk: boolean;
+  /** El usuario ya tiene un autenticador registrado. */
+  enrolled: boolean;
 }
+
+/** Vida de la sesión que solo ha pasado la contraseña. */
+const PENDING_MINUTES = 10;
+
+export const sessionCookie = (cfg: { cookieSecure: boolean; sessionTtlHours: number }) => ({
+  httpOnly: true,
+  secure: cfg.cookieSecure,
+  sameSite: 'strict' as const,
+  path: '/',
+  maxAge: cfg.sessionTtlHours * 3600,
+});
 
 export const SESSION_COOKIE = 'dp_session';
 
@@ -33,13 +48,14 @@ export async function createSession(
   ip: string | null,
   userAgent: string | null,
   ttlHours: number,
+  mfaOk = false,
 ): Promise<{ token: string; csrfToken: string }> {
   const token = randomBytes(32).toString('base64url');
   const csrfToken = randomBytes(24).toString('base64url');
   await db.query(
-    `INSERT INTO sessions (id, user_id, csrf_token, ip, user_agent, expires_at)
-     VALUES ($1, $2, $3, $4, $5, now() + ($6::text || ' hours')::interval)`,
-    [hashToken(token), userId, csrfToken, ip, userAgent?.slice(0, 300) ?? null, String(ttlHours)],
+    `INSERT INTO sessions (id, user_id, csrf_token, ip, user_agent, expires_at, mfa_ok)
+     VALUES ($1, $2, $3, $4, $5, now() + ($6::text || ' minutes')::interval, $7)`,
+    [hashToken(token), userId, csrfToken, ip, userAgent?.slice(0, 300) ?? null, String(mfaOk ? ttlHours * 60 : PENDING_MINUTES), mfaOk],
   );
   return { token, csrfToken };
 }
@@ -59,8 +75,10 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
     account_status: string | null;
     last_seen_at: Date;
     expires_at: Date;
+    mfa_ok: boolean;
+    enrolled: boolean;
   }>(
-    `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active,
+    `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, s.mfa_ok, u.totp_enabled_at IS NOT NULL AS enrolled, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active,
             a.id AS account_id, a.status AS account_status
        FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN accounts a ON a.user_id = u.id WHERE s.id = $1`,
     [id],
@@ -79,6 +97,8 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
   return {
     id: s.id,
     csrfToken: s.csrf_token,
+    mfaOk: s.mfa_ok && s.enrolled,
+    enrolled: s.enrolled,
     user: {
       id: s.user_id,
       username: s.username,
@@ -122,7 +142,8 @@ export async function audit(
 export async function runTask(
   db: Db,
   opts: { type: string; title: string; createdBy: string | null },
-  fn: () => Promise<unknown>,
+  /** Recibe el id de la tarea: es también el identificador de la operación en el agente. */
+  fn: (taskId: string) => Promise<unknown>,
   onDone?: (ok: boolean, result: unknown) => Promise<void>,
 ): Promise<string> {
   const r = await db.query<{ id: string }>("INSERT INTO tasks (type, title, status, created_by) VALUES ($1,$2,'running',$3) RETURNING id", [
@@ -133,7 +154,7 @@ export async function runTask(
   const id = r.rows[0]!.id;
   void (async () => {
     try {
-      const result = await fn();
+      const result = await fn(id);
       await db.query("UPDATE tasks SET status='succeeded', result=$2, finished_at=now() WHERE id=$1", [id, JSON.stringify(result ?? null)]);
       await onDone?.(true, result);
     } catch (e) {

@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { AuthProvider } from './lib/auth';
 import { ToastProvider } from './components/ui';
+import { InstallConsoleProvider } from './components/InstallConsole';
 import './styles.css';
 
 createRoot(document.getElementById('root')!).render(
@@ -11,7 +12,9 @@ createRoot(document.getElementById('root')!).render(
     <BrowserRouter>
       <ToastProvider>
         <AuthProvider>
-          <App />
+          <InstallConsoleProvider>
+            <App />
+          </InstallConsoleProvider>
         </AuthProvider>
       </ToastProvider>
     </BrowserRouter>

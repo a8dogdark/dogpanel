@@ -171,6 +171,12 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | Método y ruta | Cuerpo |
 |---|---|
 | `GET /software` | `{components[], runtimes[]}`, cada uno con `state` (`not_installed`, `installed`, `stopped`, `running`, `incomplete`, `config_error`, `failed`, `not_applicable`) y `detail` |
+| `GET /tasks/:id/events?after=N` | `{task, available, events[]}`: registro de una instalación desde el evento N |
+| `GET /tasks/:id/stream` | Lo mismo en directo (Server-Sent Events); al reconectar, `Last-Event-ID` evita repetidos |
+| `POST /auth/login` | Solo contraseña: sesión provisional de 10 min, `{mfa: "setup"\|"verify", csrfToken}` |
+| `POST /auth/mfa/setup` · `enable` · `verify` | QR (PNG), activación y verificación (`{code}` o `{recoveryCode}`) |
+| `GET /auth/mfa/status` · `POST /auth/mfa/recovery-codes` · `revoke` | Gestión propia (contraseña y código) |
+| `GET /mfa/users` · `POST /mfa/users/:id/reset` | Administración del 2FA |
 | `GET /versions` | versiones de PHP/Node instaladas y componentes (el cliente ve las de su plan) |
 | `POST /versions/php` · `POST /versions/node` | `{version, extensions?}` → `{taskId}` (software:write) |
 | `GET /sites/:id/logs/:kind` | `access` \| `error` \| `app` \| `php-error` \| `apache-error` |

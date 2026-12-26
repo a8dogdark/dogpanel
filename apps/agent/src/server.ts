@@ -19,7 +19,9 @@ import type { AgentConfig } from './config.js';
 import { AgentError, createCtx } from './context.js';
 import { ExecError, type Executor } from './exec.js';
 import type { Platform } from './platform.js';
+import { Operation } from './operations.js';
 import { HANDLERS, READ_ONLY_ACTIONS } from './registry.js';
+import { tracked } from './tracking.js';
 
 const SENSITIVE_KEYS = new Set(['password', 'contentBase64', 'secret', 'token']);
 
@@ -150,7 +152,10 @@ export function createAgentServer(deps: AgentServerDeps): http.Server {
       const params = AGENT_ACTIONS[action].parse(body.params ?? {});
       const ctx = createCtx(config, deps.exec, deps.platform, actor);
       const handler = HANDLERS[action] as (c: typeof ctx, p: unknown) => Promise<unknown>;
-      const data = await handler(ctx, params);
+      const operationId = action === 'ops.read' ? undefined : (params as { operationId?: string }).operationId;
+      const data = operationId
+        ? await tracked(ctx, await Operation.create(config.stateDir, operationId), action, params as Record<string, unknown>, () => handler(ctx, params))
+        : await handler(ctx, params);
       if (!READ_ONLY_ACTIONS.has(action)) {
         await audit({ event: 'action', action, actor, requestId, ok: true, ms: Date.now() - started, params: redact(params), dryRun: config.mode === 'sandbox' });
       }

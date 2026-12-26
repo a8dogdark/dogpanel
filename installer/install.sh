@@ -1105,6 +1105,7 @@ print_result() {
     Orígenes permitidos: ${ALLOWED_SOURCES}
     Web pública:         $( [[ "${PUBLIC_ACTIVE:-0}" == 1 ]] && echo "http://${ACCESS_IP_URL}" || echo "no publicada" )
     Administrador:       ${ADMIN_USER:-(existente)}
+    Doble factor:        obligatorio; en el primer acceso registrará su aplicación autenticadora (QR)
 
   Certificado
     Certificado:         ${DP_ETC}/tls/panel.crt
@@ -1394,6 +1395,7 @@ main() {
   step "Configurar variables de entorno y secretos"
 
   ensure_agent_key
+  ensure_mfa_key
   write_env_file
 
   step "Instalar frontend"
@@ -1451,7 +1453,7 @@ main() {
 
   chown -R root:root "${DP_PREFIX}/releases"
 
-  chmod 0640 "$DP_ENV" "${DP_ETC}/agent.key"
+  chmod 0640 "$DP_ENV" "${DP_ETC}/agent.key" "${DP_ETC}/mfa.key"
   chmod 0600 "${DP_ETC}/tls/panel.key"
 
   repair_sites

@@ -10,6 +10,21 @@ export interface MeDTO {
   permissions: Permission[];
   csrfToken: string;
   sandbox: boolean;
+  /** 'ok' si superó el segundo factor; si no, qué le falta. */
+  mfa: 'ok' | 'setup' | 'verify';
+  notices: Array<{ id: string; message: string; createdAt: string }>;
+}
+
+export interface MfaStatusDTO {
+  enabledAt: string | null;
+  recoveryRemaining: number;
+}
+
+export interface MfaUserDTO extends MfaStatusDTO {
+  id: string;
+  username: string;
+  role: Role;
+  isActive: boolean;
 }
 
 export interface UserDTO {

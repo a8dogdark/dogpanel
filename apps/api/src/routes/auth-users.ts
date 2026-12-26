@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { checkPasswordPolicy, PANEL_USER_RE, permissionsFor, STAFF_ROLES, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { dummyVerify, hashPassword, verifyPassword } from '../lib/password.js';
-import { audit, createSession, iso, SESSION_COOKIE } from '../lib/services.js';
+import { audit, createSession, iso, SESSION_COOKIE, sessionCookie } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
 import { router, uuidParam } from './helpers.js';
 
@@ -38,21 +38,13 @@ export async function authRoutes(app: FastifyInstance) {
   const r = router(app);
   const db = app.db;
 
-  const cookieOpts = () => ({
-    httpOnly: true,
-    secure: app.cfg.cookieSecure,
-    sameSite: 'strict' as const,
-    path: '/',
-    maxAge: app.cfg.sessionTtlHours * 3600,
-  });
-
   r.post(
     '/auth/login',
     'public',
     async (req, reply) => {
       const body = parse(z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) }), req.body);
-      const res = await db.query<UserRow & { password_hash: string; failed_attempts: number; locked_until: Date | null }>(
-        `SELECT ${USER_COLS}, password_hash, failed_attempts, locked_until FROM users WHERE lower(username) = lower($1)`,
+      const res = await db.query<UserRow & { password_hash: string; failed_attempts: number; locked_until: Date | null; totp_enabled_at: Date | null }>(
+        `SELECT ${USER_COLS}, password_hash, failed_attempts, locked_until, totp_enabled_at FROM users WHERE lower(username) = lower($1)`,
         [body.username],
       );
       const u = res.rows[0];
@@ -79,12 +71,13 @@ export async function authRoutes(app: FastifyInstance) {
         }
         return fail(ok ? 'cuenta desactivada' : 'contraseña incorrecta');
       }
-      await db.query('UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = now() WHERE id = $1', [u.id]);
-      const { token } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
-      reply.setCookie(SESSION_COOKIE, token, cookieOpts());
+      // La contraseña no basta: la sesión es provisional y los contadores solo se reinician al
+      // completar el segundo factor.
+      const { token, csrfToken } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
+      reply.setCookie(SESSION_COOKIE, token, sessionCookie(app.cfg));
       req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountStatus: null };
-      await audit(db, req, 'auth.login', u.username, true);
-      return { ok: true, mustChangePassword: u.must_change_password };
+      await audit(db, req, 'auth.login', u.username, true, { step: 'contraseña' });
+      return { ok: true, mfa: u.totp_enabled_at ? 'verify' : 'setup', csrfToken, mustChangePassword: u.must_change_password };
     },
     { rateLimit: { max: 10, timeWindow: '1 minute' } },
   );
@@ -98,7 +91,7 @@ export async function authRoutes(app: FastifyInstance) {
       await audit(db, req, 'auth.logout', req.user!.username);
       return { ok: true };
     },
-    { allowPasswordChange: true },
+    { allowPasswordChange: true, mfaStep: true },
   );
 
   r.get(
@@ -106,14 +99,22 @@ export async function authRoutes(app: FastifyInstance) {
     'authenticated',
     async (req): Promise<MeDTO> => {
       const res = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1`, [req.user!.id]);
+      const mfa = req.session!.mfaOk ? 'ok' : req.session!.enrolled ? 'verify' : 'setup';
+      const notices =
+        mfa === 'ok'
+          ? (await db.query<{ id: string; message: string; created_at: Date }>('SELECT id, message, created_at FROM user_notices WHERE user_id = $1 AND read_at IS NULL ORDER BY created_at DESC LIMIT 10', [req.user!.id])).rows
+          : [];
       return {
         user: userDTO(res.rows[0]!),
-        permissions: permissionsFor(req.user!.role),
+        mfa,
+        notices: notices.map((n) => ({ id: n.id, message: n.message, createdAt: iso(n.created_at)! })),
+        // Sin el segundo factor no hay ningún permiso.
+        permissions: mfa === 'ok' ? permissionsFor(req.user!.role) : [],
         csrfToken: req.session!.csrfToken,
         sandbox: (await getSystemInfo(app))?.agentMode === 'sandbox',
       };
     },
-    { allowPasswordChange: true },
+    { allowPasswordChange: true, mfaStep: true },
   );
 
   r.post(
@@ -143,7 +144,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   r.get('/auth/sessions', 'authenticated', async (req): Promise<SessionDTO[]> => {
     const res = await db.query<{ id: string; ip: string; user_agent: string; created_at: Date; last_seen_at: Date }>(
-      'SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC',
+      'SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = $1 AND mfa_ok AND expires_at > now() ORDER BY last_seen_at DESC',
       [req.user!.id],
     );
     return res.rows.map((s) => ({

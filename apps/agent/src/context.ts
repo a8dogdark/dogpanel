@@ -26,6 +26,8 @@ export interface Ctx {
   siteDir(slug: string): string;
   siteUser(slug: string): string;
   actor: string;
+  /** Instalación en curso cuyo progreso se está registrando. */
+  operation?: import('./operations.js').Operation;
 }
 
 export function createCtx(config: AgentConfig, exec: Executor, platform: Platform, actor = 'api'): Ctx {

@@ -146,7 +146,14 @@ export async function softwareDetect(ctx: Ctx) {
 
 /** Instalar no basta: se comprueba lo que quedó en el equipo y un problema es un error de la tarea. */
 async function verifyInstalled(ctx: Ctx, id: string): Promise<void> {
-  const c = await inspectById(ctx, id);
+  ctx.operation?.emit('Comprobando que la instalación ha quedado operativa', { stage: 'verifying' });
+  let c = await inspectById(ctx, id);
+  // Recién arrancado, un servicio puede estar "activo" unos segundos antes de responder (Fail2ban).
+  for (let i = 0; i < 10 && c?.state === 'failed' && !ctx.exec.isSandbox; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    c = await inspectById(ctx, id);
+  }
+  if (c) ctx.operation?.emit(`Estado detectado de ${c.label}: ${c.state}${c.version ? ` (versión ${c.version})` : ''}${c.detail ? ` — ${c.detail}` : ''}`);
   if (c && ['not_installed', 'incomplete', 'config_error', 'failed', 'stopped'].includes(c.state)) {
     const why = c.detail ?? 'no se detecta tras la instalación';
     throw new AgentError('VERIFY_FAILED', `${c.label} se instaló pero no quedó operativo: ${why}`);
@@ -191,7 +198,9 @@ async function bindMariadbLocal(): Promise<void> {
 export async function softwareInstall(ctx: Ctx, p: { component: string }) {
   if (OPTIONAL.includes(p.component)) {
     const script = `${process.env.DOGPANEL_INSTALLER_DIR ?? '/opt/dogpanel/current/installer'}/component.sh`;
-    const r = await runTransient(ctx, [], ['/usr/bin/env', 'bash', script, 'add', p.component], 1_800_000);
+    // DP_PROGRESS: el instalador muestra también la salida de APT/DNF, no solo su resumen.
+    const env = ctx.operation ? ['--setenv=DP_PROGRESS=1', '--setenv=PYTHONUNBUFFERED=1'] : [];
+    const r = await runTransient(ctx, env, ['/usr/bin/env', 'bash', script, 'add', p.component], 1_800_000);
     if (r.code !== 0) throw new AgentError('EXEC_FAILED', (r.stdout + r.stderr).trim().split('\n').slice(-6).join('\n'));
     if (!r.dryRun) await verifyInstalled(ctx, p.component);
     return { installed: p.component, packages: [], dryRun: r.dryRun };

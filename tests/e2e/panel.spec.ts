@@ -1,14 +1,64 @@
+import { inflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+import jsQR from 'jsqr';
+import { stepAt, totpAt } from '../../apps/api/src/lib/totp';
 
 const PW = 'E2e-Prueba-Segura-1!';
 
-async function login(page: Page) {
+/** Lee el QR de la pantalla como lo haría la cámara de un teléfono. */
+function scanQr(dataUri: string): string {
+  const png = Buffer.from(dataUri.split(',')[1]!, 'base64');
+  const width = png.readUInt32BE(16);
+  const raw = inflateSync(png.subarray(png.indexOf('IDAT') + 4, png.indexOf('IEND') - 8));
+  const rgba = new Uint8ClampedArray(width * width * 4);
+  for (let y = 0; y < width; y++) {
+    for (let x = 0; x < width; x++) {
+      const v = raw[y * (width + 1) + 1 + x]!;
+      rgba.set([v, v, v, 255], (y * width + x) * 4);
+    }
+  }
+  return jsQR(rgba, width, width)!.data;
+}
+
+/** Códigos de recuperación guardados al registrar el autenticador: uno por cada acceso posterior. */
+const recovery: string[] = [];
+
+async function passwordStep(page: Page) {
   await page.goto('/');
   await page.getByLabel('Usuario').fill('admin');
   await page.getByLabel('Contraseña').fill(PW);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+}
+
+async function login(page: Page) {
+  await passwordStep(page);
+  if (recovery.length === 0) {
+    const qr = page.getByRole('img', { name: /Código QR/ });
+    const uri = new URL(scanQr((await qr.getAttribute('src'))!));
+    await page.getByLabel('Código de 6 dígitos').fill(totpAt(uri.searchParams.get('secret')!, stepAt(Date.now())));
+    await page.getByRole('button', { name: 'Activar doble factor' }).click();
+    const codes = await page.getByLabel('Códigos de recuperación').innerText();
+    recovery.push(...codes.trim().split('\n'));
+    expect(recovery).toHaveLength(10);
+    await page.getByLabel('He guardado los códigos en un lugar seguro').check();
+    await page.getByRole('button', { name: 'Continuar' }).click();
+  } else {
+    await page.getByRole('button', { name: /código de recuperación/ }).click();
+    await page.getByLabel('Código de recuperación').fill(recovery.pop()!);
+    await page.getByRole('button', { name: 'Verificar' }).click();
+  }
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 }
+
+test('sin registrar el autenticador no se llega a ninguna sección', async ({ page }) => {
+  await passwordStep(page);
+  await expect(page.getByRole('img', { name: /Código QR/ })).toBeVisible();
+  for (const url of ['/users', '/files', '/software']) {
+    await page.goto(url);
+    await expect(page.getByRole('img', { name: /Código QR/ })).toBeVisible();
+    await expect(page.getByRole('navigation')).toHaveCount(0);
+  }
+});
 
 test('rechaza credenciales incorrectas', async ({ page }) => {
   await page.goto('/');
@@ -96,4 +146,21 @@ test('diseño responsive: menú lateral en móvil', async ({ page }) => {
   await page.getByRole('button', { name: 'Abrir menú' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Backups' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Backups' })).toBeVisible();
+});
+
+test('consola de instalación: progreso, cerrar, recargar e historial', async ({ page }) => {
+  await login(page);
+  await page.getByRole('link', { name: 'Software' }).click();
+  await page.getByRole('button', { name: 'Instalar Node.js' }).click();
+  const consola = page.getByRole('dialog', { name: 'Consola de instalación' });
+  await expect(consola).toContainText('Instalación de Node.js');
+  await expect(consola).toContainText('Instalación completada correctamente.');
+  await consola.getByRole('button', { name: 'Cerrar la consola' }).click();
+  await expect(consola).toBeHidden();
+  await page.getByRole('link', { name: 'Tareas', exact: true }).click();
+  await page.reload();
+  await page.getByRole('tab', { name: 'Historial de instalaciones' }).click();
+  await page.getByRole('button', { name: 'Ver consola' }).first().click();
+  await expect(consola).toContainText('Instalación de Node.js');
+  await expect(consola).toContainText('Sistema:');
 });

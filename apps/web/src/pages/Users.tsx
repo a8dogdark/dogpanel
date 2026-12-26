@@ -4,6 +4,7 @@ import { checkPasswordPolicy, STAFF_ROLES, type UserDTO } from '@dogpanel/shared
 type Role = (typeof STAFF_ROLES)[number];
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { MfaUsers } from './Mfa';
 import { fmtDate, useQuery } from '../lib/hooks';
 import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select } from '../components/ui';
 
@@ -152,6 +153,7 @@ export function UsersPage() {
           </div>
         )}
       </Card>
+      <MfaUsers />
       {editing && <UserModal user={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => void q.reload()} />}
       {del && (
         <ConfirmDialog

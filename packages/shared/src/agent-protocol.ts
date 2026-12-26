@@ -43,6 +43,9 @@ const cronExpr = z.string().refine(isValidCron, 'Expresión cron inválida');
 export const SERVICE_ACTIONS = ['start', 'stop', 'restart', 'reload'] as const;
 export const LOG_LINES_MAX = 2000;
 
+/** Identificador de una operación larga: el agente registra su progreso bajo él. */
+const operationId = z.string().uuid().optional();
+
 export const AGENT_ACTIONS = {
   'agent.ping': z.object({}).strict(),
 
@@ -68,9 +71,10 @@ export const AGENT_ACTIONS = {
 
   // Aplicaciones de proceso
   'apps.control': z.object({ slug: slugSchema, action: z.enum(['start', 'stop', 'restart', 'status']) }).strict(),
-  'apps.wordpressInstall': z.object({ slug: slugSchema }).strict(),
+  'apps.wordpressInstall': z.object({ slug: slugSchema, operationId }).strict(),
   'apps.install': z
     .object({
+      operationId,
       slug: slugSchema,
       runtime: z.enum(['node', 'python']),
       memoryMb: z.number().int().min(64).max(65536).nullable().default(null),
@@ -86,8 +90,8 @@ export const AGENT_ACTIONS = {
 
   // Versiones y extensiones
   'versions.status': z.object({}).strict(),
-  'versions.nodeInstall': z.object({ version: z.enum(NODE_VERSIONS) }).strict(),
-  'versions.phpInstall': z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]) }).strict(),
+  'versions.nodeInstall': z.object({ version: z.enum(NODE_VERSIONS), operationId }).strict(),
+  'versions.phpInstall': z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]), operationId }).strict(),
 
   // Bases de datos
   'db.status': z.object({}).strict(),
@@ -198,7 +202,10 @@ export const AGENT_ACTIONS = {
 
   // Software
   'software.detect': z.object({}).strict(),
-  'software.install': z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }).strict(),
+  'software.install': z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/), operationId }).strict(),
+
+  // Registro de las operaciones largas (solo lectura).
+  'ops.read': z.object({ operationId: z.string().uuid(), after: z.number().int().min(0).default(0) }).strict(),
 } as const;
 
 export type AgentAction = keyof typeof AGENT_ACTIONS;
@@ -303,6 +310,30 @@ export interface SoftwareComponent {
   detail: string | null;
   version: string | null;
   installable: boolean;
+}
+
+/** Etapas reales de una operación de instalación. */
+export type OperationStage =
+  | 'preparing'
+  | 'waiting'
+  | 'downloading'
+  | 'installing'
+  | 'configuring'
+  | 'starting'
+  | 'verifying'
+  | 'completed'
+  | 'failed';
+
+export interface OperationEvent {
+  seq: number;
+  ts: string;
+  level: 'info' | 'output' | 'warn' | 'error';
+  stage: OperationStage;
+  message: string;
+  /** Solo cuando el gestor de paquetes da un porcentaje real (APT). */
+  percent: number | null;
+  /** Solo en el evento final de un fallo. */
+  exitCode?: number | null;
 }
 
 /** Una versión concreta de PHP o Node.js. */

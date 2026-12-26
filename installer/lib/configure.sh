@@ -95,6 +95,18 @@ ensure_agent_key() {
   chmod 0640 "$key"
 }
 
+# Clave que cifra los secretos del doble factor. Vive fuera de la base de datos y no se regenera
+# nunca: sin ella los autenticadores registrados dejan de poder verificarse.
+ensure_mfa_key() {
+  local key="${DP_ETC}/mfa.key"
+  if [[ ! -s "$key" ]]; then
+    (umask 077 && openssl rand -hex 32 >"$key")
+    ok "Clave de cifrado del doble factor generada"
+  fi
+  chown root:"$DP_USER" "$key"
+  chmod 0640 "$key"
+}
+
 write_env_file() {
   local tmp
   tmp="$(mktemp)"
@@ -118,6 +130,7 @@ DOGPANEL_SCHEDULER=true
 DOGPANEL_AGENT_SOCKET=/run/dogpanel/agent.sock
 DOGPANEL_AGENT_SOCKET_GROUP=${DP_USER}
 DOGPANEL_AGENT_SECRET_FILE=${DP_ETC}/agent.key
+DOGPANEL_MFA_KEY_FILE=${DP_ETC}/mfa.key
 DOGPANEL_SITES_ROOT=${DP_SITES}
 DOGPANEL_BACKUP_DIR=${DP_BACKUPS}
 DOGPANEL_LOG_DIR=${DP_LOGDIR}

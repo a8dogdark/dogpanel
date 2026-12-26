@@ -131,6 +131,7 @@ title "Instalando ${DP_VERSION}"
 # shellcheck disable=SC2046
 pkg_install $(pkgs_hosting) nftables
 install_release
+ensure_mfa_key
 write_env_file
 write_units
 configure_isolation

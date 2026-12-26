@@ -1,3 +1,4 @@
+import { useInstallConsole } from '../components/InstallConsole';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { SITE_TYPE_INFO, SITE_TYPES, type PhpSettings, type ServiceStatus, type SiteDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
@@ -566,7 +567,7 @@ function AppRow({ s }: { s: SiteDTO }) {
   const rt = SITE_TYPE_INFO[s.type].runtime;
   const [state, setState] = useState<ServiceStatus | null>(null);
   const { run, busy } = useAction();
-  const toast = useToast();
+  const openConsole = useInstallConsole();
 
   const control = (action: 'start' | 'stop' | 'restart' | 'status') =>
     run(action, async () => setState(await api.post<ServiceStatus>(`/sites/${s.id}/app/${action}`)), action === 'status' ? undefined : 'Acción ejecutada');
@@ -618,7 +619,7 @@ function AppRow({ s }: { s: SiteDTO }) {
                   onClick={() =>
                     void run('deps', async () => {
                       const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/dependencies`);
-                      toast.info('Instalando dependencias…');
+                      openConsole(taskId);
                       const t = await waitForTask(taskId);
                       if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
                     }, 'Dependencias instaladas; reinicie la aplicación')
@@ -642,7 +643,7 @@ function AppRow({ s }: { s: SiteDTO }) {
           onClick={() =>
             void run('wp', async () => {
               const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/wordpress`);
-              toast.info('Descargando WordPress…');
+              openConsole(taskId);
               const t = await waitForTask(taskId);
               if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
             }, 'WordPress instalado en public/')

@@ -68,6 +68,12 @@ EOF
 # Ejecuta un comando registrando su salida en el log. Uso: run cmd args...
 run() {
   log_raw "RUN   $*"
+  # Instalación desde el panel (DP_PROGRESS=1): la salida va además a la consola en directo.
+  if [[ "${DP_PROGRESS:-0}" == 1 ]]; then
+    printf '+ %s\n' "$*"
+    "$@" 2>&1 | tee -a "$DP_LOG_FILE" || return "${PIPESTATUS[0]}"
+    return 0
+  fi
   "$@" >>"$DP_LOG_FILE" 2>&1
 }
 

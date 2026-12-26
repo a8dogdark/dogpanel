@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.js';
 import { Executor } from './exec.js';
+import { closeInterrupted } from './operations.js';
 import { detectPlatform } from './platform.js';
 import { createAgentServer, listenOnSocket } from './server.js';
 import { HELPER_FLAG, runSiteFsHelper } from './sitefs-run.js';
@@ -23,6 +24,8 @@ async function main() {
   if (config.mode === 'sandbox') {
     for (const d of [config.sitesRoot, config.backupDir, config.logDir, config.stateDir]) await fs.mkdir(d, { recursive: true });
   }
+
+  await closeInterrupted(config.stateDir);
 
   const server = createAgentServer({ config, exec, platform });
   await listenOnSocket(server, config.socketPath);

@@ -1,3 +1,5 @@
+import type { FastifyRequest } from 'fastify';
+import { readTaskEvents, streamTask } from '../lib/task-log.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -226,8 +228,8 @@ export async function systemRoutes(app: FastifyInstance) {
   r.post('/versions/node', 'software:write', async (req) => {
     const b = parse(z.object({ version: z.enum(NODE_VERSIONS) }), req.body);
     await audit(db, req, 'software.node', b.version);
-    const taskId = await runTask(db, { type: 'software.install', title: `Instalar Node.js ${b.version}`, createdBy: actor(req) }, () =>
-      app.agent.call('versions.nodeInstall', b, { timeoutMs: 1_000_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar Node.js ${b.version}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('versions.nodeInstall', { ...b, operationId }, { timeoutMs: 1_000_000, actor: actor(req) }),
     );
     return { taskId };
   });
@@ -235,8 +237,8 @@ export async function systemRoutes(app: FastifyInstance) {
   r.post('/versions/php', 'software:write', async (req) => {
     const b = parse(z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]) }), req.body);
     await audit(db, req, 'software.php', b.version, true, { extensions: b.extensions });
-    const taskId = await runTask(db, { type: 'software.install', title: `Instalar PHP ${b.version}`, createdBy: actor(req) }, () =>
-      app.agent.call('versions.phpInstall', b, { timeoutMs: 1_900_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar PHP ${b.version}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('versions.phpInstall', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) }),
     );
     return { taskId };
   });
@@ -244,8 +246,8 @@ export async function systemRoutes(app: FastifyInstance) {
   r.post('/software/install', 'software:write', async (req) => {
     const b = parse(z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }), req.body);
     await audit(db, req, 'software.install', b.component);
-    const taskId = await runTask(db, { type: 'software.install', title: `Instalar ${b.component}`, createdBy: actor(req) }, () =>
-      app.agent.call('software.install', b, { timeoutMs: 2_400_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar ${b.component}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('software.install', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) }),
     );
     return { taskId };
   });
@@ -263,6 +265,29 @@ export async function systemRoutes(app: FastifyInstance) {
     const res = await db.query('SELECT * FROM tasks WHERE id = $1 AND ($2::text IS NULL OR created_by = $2)', [uuidParam(req), own]);
     if (!res.rows[0]) throw notFound('Tarea');
     return taskRow(res.rows[0]);
+  });
+
+  /** La tarea, solo si quien pregunta puede verla (un cliente, únicamente las suyas). */
+  const visibleTask = async (req: FastifyRequest) => {
+    const own = req.user?.role === 'client' ? req.user.username : null;
+    const id = uuidParam(req);
+    const res = await db.query('SELECT * FROM tasks WHERE id = $1 AND ($2::text IS NULL OR created_by = $2)', [id, own]);
+    if (!res.rows[0]) throw notFound('Tarea');
+    return taskRow(res.rows[0]);
+  };
+  const seq = z.coerce.number().int().min(0).default(0);
+
+  r.get('/tasks/:id/events', 'tasks:read', async (req) => {
+    const task = await visibleTask(req);
+    const { after } = parse(z.object({ after: seq }), req.query);
+    return { task, ...(await readTaskEvents(app, task.id, after)) };
+  });
+
+  r.get('/tasks/:id/stream', 'tasks:read', async (req, reply) => {
+    const task = await visibleTask(req);
+    const last = req.headers['last-event-id'];
+    const after = parse(seq, typeof last === 'string' && /^\d+$/.test(last) ? last : (req.query as { after?: string }).after);
+    await streamTask(app, req, reply, task.id, after);
   });
 
   // ───────────── Ajustes / información de acceso ─────────────

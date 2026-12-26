@@ -32,6 +32,16 @@ La pantalla **Software** se calcula en cada consulta (paquetes, programas, unida
 
 Desinstalar desde el panel **no** está implementado: hágalo con `apt-get remove` / `dnf remove`; el panel lo refleja en la siguiente consulta. Iniciar, detener y reiniciar están en **Servicios**.
 
+## Consola de instalación
+
+Toda instalación (componentes, versiones de PHP y Node.js, dependencias de aplicaciones y WordPress) abre una consola en directo con la salida real de APT/DNF, las órdenes ejecutadas, las etapas y el resultado. Solo APT da porcentajes; en el resto la barra es indeterminada. Cerrarla no cancela nada: mientras dure, queda un aviso abajo a la derecha, y después está en **Tareas → Historial de instalaciones**.
+
+- Dos instalaciones que usen APT/DNF van por turnos; la segunda muestra «En espera».
+- Si falla, se indican el mensaje, el código de salida, el paquete (cuando el gestor lo nombra) y qué paquetes quedaron instalados a medias.
+- Los registros se guardan en `/var/lib/dogpanel/operations` (solo root; se conservan los 500 últimos). Las contraseñas conocidas se ocultan.
+- Un cliente solo ve las instalaciones que él inició.
+- Si se reinicia la API, la instalación continúa y la tarea se recupera. Si se reinicia el **agente**, se pierde el seguimiento y la tarea queda como fallida: compruebe el estado en **Software**.
+
 ## Qué hace el cliente sin el administrador
 
 | Tarea | Dónde |

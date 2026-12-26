@@ -44,7 +44,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (username: string, password: string) => {
-      await api.post('/auth/login', { username, password });
+      const r = await api.post<{ csrfToken: string }>('/auth/login', { username, password });
+      setCsrfToken(r.csrfToken);
       await refresh();
     },
     [refresh],

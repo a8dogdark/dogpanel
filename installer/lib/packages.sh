@@ -41,6 +41,13 @@ wait_apt_idle() {
 }
 
 APT_UPDATED=0
+# Seguimiento desde el panel: porcentajes reales de APT y salida completa de DNF.
+APT_PROGRESS=()
+DNF_QUIET=(-q)
+if [[ "${DP_PROGRESS:-0}" == 1 ]]; then
+  APT_PROGRESS=(-o APT::Status-Fd=1)
+  DNF_QUIET=()
+fi
 pkg_install() {
   local missing=() p
   for p in "$@"; do pkg_installed "$p" || missing+=("$p"); done
@@ -55,11 +62,12 @@ pkg_install() {
         APT_UPDATED=1
       fi
       run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get install -y -q --no-install-recommends \
+        "${APT_PROGRESS[@]}" \
         -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" \
         || die "No se pudieron instalar: ${missing[*]} (ver $DP_LOG_FILE)"
       ;;
     dnf)
-      run dnf install -y -q "${missing[@]}" || die "No se pudieron instalar: ${missing[*]} (ver $DP_LOG_FILE)"
+      run dnf install -y "${DNF_QUIET[@]}" "${missing[@]}" || die "No se pudieron instalar: ${missing[*]} (ver $DP_LOG_FILE)"
       ;;
     *) die "Gestor de paquetes no soportado" ;;
   esac

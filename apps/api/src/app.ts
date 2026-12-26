@@ -29,6 +29,8 @@ declare module 'fastify' {
     perm?: Permission;
     /** Permitida aunque el usuario deba cambiar su contraseña. */
     allowPasswordChange?: boolean;
+    /** Parte del propio segundo factor: accesible sin haberlo superado. */
+    mfaStep?: boolean;
   }
 }
 
@@ -96,6 +98,12 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
       if (typeof header !== 'string' || header !== session.csrfToken) {
         throw new HttpError(403, 'CSRF', 'Token CSRF inválido');
       }
+    }
+    // Segundo factor obligatorio para todos los roles: se exige aquí, para cualquier ruta privada.
+    if (!session.mfaOk && !cfg?.mfaStep) {
+      throw session.enrolled
+        ? new HttpError(403, 'MFA_REQUIRED', 'Introduzca el código de su aplicación autenticadora')
+        : new HttpError(403, 'MFA_SETUP_REQUIRED', 'Configure el doble factor antes de continuar');
     }
     if (session.user.mustChangePassword && !cfg?.allowPasswordChange) {
       throw new HttpError(403, 'PASSWORD_CHANGE_REQUIRED', 'Debe cambiar su contraseña antes de continuar');

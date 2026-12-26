@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,6 +19,8 @@ export interface ApiConfig {
   maxUploadMb: number;
   publicUrl: string | null;
   schedulerEnabled: boolean;
+  /** Clave (32 bytes) que cifra los secretos del doble factor. No está en la base de datos. */
+  mfaKey: Buffer;
 }
 
 function env(name: string, def?: string): string {
@@ -41,6 +44,22 @@ export function loadSecret(): string {
   return s;
 }
 
+/** En producción la crea el instalador; en desarrollo se genera una en .dev/ la primera vez. */
+export function loadMfaKey(production: boolean): Buffer {
+  let file = process.env.DOGPANEL_MFA_KEY_FILE;
+  if (!file) {
+    if (production) throw new Error('Falta DOGPANEL_MFA_KEY_FILE');
+    file = path.resolve('.dev/mfa.key');
+    if (!existsSync(file)) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600 });
+    }
+  }
+  const hex = readFileSync(file, 'utf8').trim();
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error('La clave del doble factor debe tener 64 caracteres hexadecimales');
+  return Buffer.from(hex, 'hex');
+}
+
 export function loadConfig(overrides: Partial<ApiConfig> = {}): ApiConfig {
   const nodeEnv = (process.env.NODE_ENV ?? 'development') as ApiConfig['env'];
   const base: ApiConfig = {
@@ -59,6 +78,7 @@ export function loadConfig(overrides: Partial<ApiConfig> = {}): ApiConfig {
     maxUploadMb: Number(env('DOGPANEL_MAX_UPLOAD_MB', '50')),
     publicUrl: process.env.DOGPANEL_PUBLIC_URL || null,
     schedulerEnabled: env('DOGPANEL_SCHEDULER', 'true') === 'true',
+    mfaKey: overrides.mfaKey ?? loadMfaKey(nodeEnv === 'production'),
   };
   return { ...base, ...overrides };
 }
