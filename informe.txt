@@ -1,3 +1,142 @@
+INFORME - DOGPANEL: WEB PÚBLICA, REGISTRO, PORTAL DE CLIENTES, APLICACIONES Y ACTUALIZACIONES
+Fecha: 2026-12-26. Nada publicado en GitHub. No se modificó ningún otro proyecto.
+(El informe del encargo anterior se conserva más abajo, después de este.)
+
+1. PROBLEMAS ENCONTRADOS Y CAUSAS
+---------------------------------
+- «Ingresar» y el registro no funcionaban desde fuera: la web pública (80/443) solo publicaba
+  /api/public/ y enviaba al visitante al puerto 8443, que el instalador limita por defecto a la
+  red local. Un cliente de Internet no podía llegar.
+- «Planes» enlazaba a la misma página: no hacía nada.
+- La web pública no mostraba varios datos del plan y «destacado» era siempre la segunda tarjeta.
+- El registro venía desactivado, los planes nuevos quedaban como no públicos y desde /login no
+  había enlace visible para registrarse.
+- El cliente «pagaba» él mismo con un botón simulado y activaba su plan sin pagar.
+- Un cliente solo podía tener un servicio.
+- Los sitios creados antes de instalar PHP se quedaban sin PHP para siempre (con el registro
+  abierto, un cliente puede llegar antes que PHP).
+- No existía ninguna sección de actualizaciones del sistema.
+
+2. CORRECCIONES Y FUNCIONES IMPLEMENTADAS
+-----------------------------------------
+Portada y registro
+- Portada con los planes públicos leídos de la base: precio, disco, tráfico, dominios,
+  subdominios, bases, correo, versiones PHP, máximo de subida, aplicaciones y límites. Tres
+  tarjetas por fila, dos en tablet y una en móvil; destacado configurable en cada plan.
+- «Planes», «Ingresar» y «Contratar» funcionan; «¿No tienes una cuenta? Regístrate» en /login.
+- Registro con nombre y apellidos, correo, usuario, contraseña y confirmación, y aceptación de
+  términos (editables en Planes). Protección contra robots: sello firmado con tiempo mínimo,
+  campo trampa y límites por IP. Plan, límites, precio y rol los decide solo el servidor.
+
+Portal de clientes (puerto 443)
+- ATENCIÓN, CAMBIO DE EXPOSICIÓN: el panel de clientes queda ahora publicado en el 443. Ese
+  acceso solo admite cuentas de cliente (el administrador, incluso con su contraseña correcta,
+  es rechazado) y usa una cookie distinta. La administración sigue en el 8443 con su filtro
+  de IP.
+- Datos de la cuenta, servicios (estado, fechas, solicitud), avisos, contratar otro servicio,
+  cambiar entre servicios, indicador del servicio que se administra y registros de sus sitios.
+
+Contratación
+- No hay pasarela de pago: los planes de pago quedan «pendientes» hasta que el administrador
+  aprueba o rechaza la solicitud en Cuentas. Los gratuitos se activan al instante. Se quitó el
+  pago simulado.
+
+Instalador de aplicaciones
+- Ahora 9: WordPress, ClassicPress, WooCommerce, Joomla, Drupal 11, PrestaShop 9, OpenCart 4,
+  Grav y Nextcloud. Cada descarga se verifica con la suma que publica su fuente oficial (del
+  paquete o de cada archivo) y se instala con el usuario del dominio, nunca como root.
+- Excluidas: Ghost (es Node.js y exige MySQL 8, no MariaDB), Serendipity (solo tiene
+  instalador web) y Drupal 12 (cambia la disposición de carpetas).
+- En Drupal se cambia la portada a /user/login: la de fábrica niega el acceso a visitantes.
+- Comprobación de espacio antes de actualizar. Drupal, PrestaShop y OpenCart se actualizan con
+  su propio método, no desde el panel (se indica en su tarjeta).
+
+Centro de actualizaciones (Servidor > Actualizaciones, solo personal con permiso)
+- APT o DNF: paquetes, versiones, seguridad e importancia, servicios y reinicios previsibles,
+  componentes instalados (cada PHP por separado), simulación previa, actualizar seleccionados o
+  todos, progreso real, historial y comprobación de servicios al terminar.
+- Se niega a eliminar paquetes, añadir una versión nueva de PHP, cambiar la versión de PHP o la
+  versión principal de MariaDB/PostgreSQL. Con bases de datos exige confirmar que hay copias.
+  Solo admite paquetes que el gestor declara actualizables. Nunca reinicia el servidor.
+
+3. CAMBIOS EN LA BASE DE DATOS
+------------------------------
+Migración 008_portal_services_updates.sql: plans.featured; users.full_name y terms_accepted_at;
+un usuario puede tener varias cuentas; accounts.expires_at; sessions.account_id;
+orders.decided_at; app_installs.admin_path; tabla system_updates.
+
+4. ARCHIVOS MODIFICADOS
+-----------------------
+Nuevos:
+  database/migrations/008_portal_services_updates.sql
+  installer/templates/nginx-portal.conf
+  packages/shared/src/updates.ts
+  apps/agent/src/handlers/updates.ts
+  apps/api/src/routes/updates.ts
+  apps/web/src/pages/Updates.tsx
+  tests/unit/updates.test.ts
+Modificados:
+  apps/agent/src: handlers/webapps.ts, registry.ts, sitefs.ts, tracking.ts, transient.ts
+  apps/api/src: app.ts, config.ts, lib/{services,signup,task-log}.ts,
+    routes/{accounts,apps,auth-users,index,mfa,php,public,system}.ts
+  apps/web/src: App.tsx, public-main.tsx, styles.css, components/{InstallConsole,Layout}.tsx,
+    pages/{Accounts,Auth,ClientHome,Installer,Logs,Mfa,Plans,Public}.tsx
+  packages/shared/src: agent-protocol.ts, api-types.ts, apps.ts, index.ts, rbac.ts
+  installer: lib/configure.sh, templates/{nginx-panel,nginx-public}.conf
+  tests: installer/lib.test.sh, integration/{accounts,domains-php-apps,signup}.test.ts,
+    integration/helpers.ts, unit/rbac.test.ts
+
+5. PRUEBAS EN LA MÁQUINA DE DESARROLLO (sin servidor real)
+----------------------------------------------------------
+281 pruebas (unitarias e integración) correctas; 141 del instalador; 8 de extremo a extremo
+en modo de pruebas; tipos, lint y ShellCheck sin errores.
+
+6. PRUEBAS REALES EN MÁQUINAS VIRTUALES (VirtualBox, navegador Chromium)
+------------------------------------------------------------------------
+AlmaLinux 10.3 y Ubuntu 26.04.1, instalación limpia. Mismo resultado en ambas salvo lo
+indicado.
+- Portada con 4 planes públicos (el privado no aparece), 3/2/1 por fila, botones correctos.
+- Registro gratuito desde «Contratar», doble factor, portal con su plan y 10 secciones de
+  hosting sin errores.
+- Plan de pago: pendiente y sin herramientas; activo tras aprobarlo el administrador.
+- Cliente: 403 en la API de administración; no ve, borra ni selecciona nada de otro cliente;
+  administrador rechazado en el 443.
+- Aplicaciones: las 9 instaladas y con inicio de sesión de administrador comprobado; versiones
+  leídas en disco; restricción por plan (403); consola en directo. Actualización real probada
+  en WordPress (7.0.9 a 7.2) y ClassicPress (1.7.3 a 2.8.0), con copia previa y desinstalación.
+- Actualizaciones, AlmaLinux (DNF): 55 disponibles, 50 de seguridad; se aplicó solo
+  dbus-common. Detectados PHP 8.3, Nginx, MariaDB, PostgreSQL y sus servicios.
+- Actualizaciones, Ubuntu (APT): 49 disponibles, 41 de seguridad; se aplicó curl y sus dos
+  bibliotecas. Detectados PHP 8.5, Nginx, MariaDB, PostgreSQL y sus servicios.
+- Solo en AlmaLinux: con el 8443 cerrado a la IP del visitante (403), la portada y el portal
+  siguen respondiendo en 80/443.
+- Solo en AlmaLinux: actualización desde la versión anterior con datos: se conservan planes,
+  cuentas, sitios y solicitudes, y el cliente antiguo entra con su contraseña.
+Los últimos retoques (título «Inicio» y «Avisos» en el portal) se comprobaron compilando, no
+en las máquinas virtuales.
+
+7. NO PROBADO
+-------------
+- Dominio real en Internet con certificado Let's Encrypt. Sin él, el portal usa el certificado
+  autofirmado y el navegador avisa: conviene emitir uno antes de abrir el registro.
+- Actualización desde el panel de Joomla, Nextcloud, WooCommerce y Grav.
+- «Actualizar todos», actualizaciones de PHP, MariaDB o PostgreSQL, y reinicio posterior (en
+  las máquinas virtuales «todos» solo se simuló).
+- Varias versiones de PHP a la vez en el centro de actualizaciones (solo prueba unitaria).
+
+8. PENDIENTE Y LIMITACIONES
+---------------------------
+- Sin pasarela de pago.
+- Sin confirmación de correo: el panel no tiene envío de correo transaccional.
+- La fecha de vencimiento se muestra pero NO suspende el servicio automáticamente.
+- El panel no reinicia el servidor; si el sistema lo pide, hay que hacerlo a mano.
+- Si PHP no está instalado, las tarjetas de los planes no anuncian versiones: instálelo en
+  Software antes de abrir el registro.
+
+===============================================================================
+INFORME ANTERIOR
+===============================================================================
+
 INFORME - DOGPANEL: AUDITORÍA Y DESARROLLO INTEGRAL (dominios, registro, PHP, aplicaciones)
 Fecha: 2026-12-25. Nada publicado en GitHub. No se modificó ningún otro proyecto. Las VM de prueba se eliminaron al terminar.
 

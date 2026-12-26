@@ -113,8 +113,10 @@ describe('cliente: denegación por defecto de las rutas de administración', () 
     ['GET', '/accounts'], ['POST', '/accounts', {}], ['GET', '/plans'], ['POST', '/plans', { name: 'Hack' }],
     ['GET', '/services'], ['POST', '/services/nginx/restart'], ['GET', '/security/firewall'], ['GET', '/security/ports'],
     ['GET', '/software'], ['POST', '/software/install', { component: 'php' }], ['GET', '/audit'],
-    ['GET', '/logs/sources'], ['GET', '/webserver'], ['POST', '/webserver/reload'],
+    ['GET', '/webserver'], ['POST', '/webserver/reload'],
     ['POST', '/ssl/renew'],
+    ['GET', '/updates'], ['POST', '/updates/check'], ['POST', '/updates/preview', { packages: ['bash'] }], ['POST', '/updates/apply', { packages: ['bash'] }],
+    ['GET', '/orders'], ['GET', '/signup-settings'],
   ];
   it.each(adminRoutes)('%s %s → 403', async (method, url, body) => {
     const r = await call(alice, method, url, body);

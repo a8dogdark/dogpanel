@@ -9,7 +9,7 @@ import type { ApiConfig } from './config.js';
 import type { Db } from './db.js';
 import type { AgentClient } from './lib/agent-client.js';
 import { HttpError, zodToHttp } from './lib/errors.js';
-import { loadSession, SESSION_COOKIE, type SessionInfo, type SessionUser } from './lib/services.js';
+import { cookieName, fromPortal, loadSession, type SessionInfo, type SessionUser } from './lib/services.js';
 import { registerRoutes } from './routes/index.js';
 
 declare module 'fastify' {
@@ -93,9 +93,9 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
   app.addHook('preHandler', async (req: FastifyRequest) => {
     const cfg = req.routeOptions.config;
     if (cfg?.public) return;
-    const token = req.cookies[SESSION_COOKIE];
+    const token = req.cookies[cookieName(req)];
     const session = token ? await loadSession(app.db, token, opts.config.sessionIdleMinutes) : null;
-    if (!session) throw new HttpError(401, 'UNAUTHENTICATED', 'Sesión no válida o expirada');
+    if (!session || (fromPortal(req) && session.user.role !== 'client')) throw new HttpError(401, 'UNAUTHENTICATED', 'Sesión no válida o expirada');
     req.session = session;
     req.user = session.user;
 

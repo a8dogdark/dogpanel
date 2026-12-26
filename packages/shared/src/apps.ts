@@ -5,7 +5,7 @@ import { z } from 'zod';
  * principio a fin desde su fuente oficial y con verificación de integridad.
  */
 
-export const APP_IDS = ['wordpress', 'joomla', 'nextcloud'] as const;
+export const APP_IDS = ['wordpress', 'classicpress', 'woocommerce', 'joomla', 'drupal', 'prestashop', 'opencart', 'grav', 'nextcloud'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 export interface AppVersion {
@@ -13,8 +13,11 @@ export interface AppVersion {
   /** Rama, para mostrar: "6.2", "33". */
   branch: string;
   url: string;
-  /** Suma publicada por la fuente oficial; null = se obtiene al descargar (WordPress la publica aparte). */
-  checksum: { algorithm: 'sha1' | 'sha256'; value: string | null; url: string | null };
+  /**
+   * Suma publicada por la fuente oficial; null = se consulta al descargar. «files» indica que la
+   * fuente publica la suma de cada archivo en vez de la del paquete.
+   */
+  checksum: { algorithm: 'md5' | 'sha1' | 'sha256'; value: string | null; url: string | null; files?: boolean };
   minPhp: string;
   /** Primera versión de PHP que ya NO admite (exclusiva). */
   belowPhp: string | null;
@@ -32,7 +35,12 @@ export interface AppDefinition {
   recommendedExtensions: string[];
   minMemoryMb: number;
   diskMb: number;
+  /** false = la aplicación no usa base de datos (guarda su contenido en archivos). */
+  database: boolean;
+  /** true = el panel puede actualizarla; si no, se actualiza con el método propio de la aplicación. */
   updatable: boolean;
+  /** Zona de administración, relativa a la carpeta de instalación. */
+  adminPath: string;
 }
 
 export const APPS: Record<AppId, AppDefinition> = {
@@ -47,7 +55,99 @@ export const APPS: Record<AppId, AppDefinition> = {
     recommendedExtensions: ['curl', 'dom', 'gd', 'intl', 'mbstring', 'xml', 'zip'],
     minMemoryMb: 128,
     diskMb: 150,
+    database: true,
     updatable: true,
+    adminPath: 'wp-admin/',
+  },
+  classicpress: {
+    id: 'classicpress',
+    name: 'ClassicPress',
+    mark: 'C',
+    color: '#057f99',
+    description: 'Gestor de contenidos ligero derivado de WordPress, sin editor de bloques.',
+    homepage: 'https://www.classicpress.net',
+    extensions: ['mysqli'],
+    recommendedExtensions: ['curl', 'dom', 'gd', 'intl', 'mbstring', 'xml', 'zip'],
+    minMemoryMb: 128,
+    diskMb: 150,
+    database: true,
+    updatable: true,
+    adminPath: 'wp-admin/',
+  },
+  woocommerce: {
+    id: 'woocommerce',
+    name: 'WooCommerce',
+    mark: 'Wc',
+    color: '#7f54b3',
+    description: 'Tienda en línea: instala WordPress con la extensión oficial WooCommerce ya activada.',
+    homepage: 'https://woocommerce.com',
+    extensions: ['dom', 'mbstring', 'mysqli'],
+    recommendedExtensions: ['curl', 'gd', 'intl', 'xml', 'zip'],
+    minMemoryMb: 256,
+    diskMb: 400,
+    database: true,
+    updatable: true,
+    adminPath: 'wp-admin/',
+  },
+  drupal: {
+    id: 'drupal',
+    name: 'Drupal',
+    mark: 'D',
+    color: '#0678be',
+    description: 'Gestor de contenidos flexible para proyectos complejos.',
+    homepage: 'https://www.drupal.org',
+    extensions: ['dom', 'gd', 'mbstring', 'pdo_mysql', 'simplexml', 'xml'],
+    recommendedExtensions: ['curl', 'intl', 'zip'],
+    minMemoryMb: 256,
+    diskMb: 300,
+    database: true,
+    updatable: false,
+    adminPath: 'user/login',
+  },
+  prestashop: {
+    id: 'prestashop',
+    name: 'PrestaShop',
+    mark: 'P',
+    color: '#df0067',
+    description: 'Tienda en línea con catálogo, carrito y gestión de pedidos.',
+    homepage: 'https://prestashop-project.org',
+    extensions: ['curl', 'dom', 'fileinfo', 'gd', 'intl', 'mbstring', 'pdo_mysql', 'simplexml', 'zip'],
+    recommendedExtensions: [],
+    minMemoryMb: 512,
+    diskMb: 1000,
+    database: true,
+    updatable: false,
+    adminPath: '',
+  },
+  opencart: {
+    id: 'opencart',
+    name: 'OpenCart',
+    mark: 'O',
+    color: '#2ac4ea',
+    description: 'Tienda en línea sencilla y ligera.',
+    homepage: 'https://www.opencart.com',
+    extensions: ['curl', 'gd', 'mbstring', 'mysqli', 'zip'],
+    recommendedExtensions: [],
+    minMemoryMb: 256,
+    diskMb: 300,
+    database: true,
+    updatable: false,
+    adminPath: 'admin/',
+  },
+  grav: {
+    id: 'grav',
+    name: 'Grav',
+    mark: 'G',
+    color: '#4a4a55',
+    description: 'Blog o sitio sin base de datos: el contenido se guarda en archivos.',
+    homepage: 'https://getgrav.org',
+    extensions: ['ctype', 'curl', 'dom', 'gd', 'mbstring', 'xml', 'zip'],
+    recommendedExtensions: ['intl'],
+    minMemoryMb: 128,
+    diskMb: 200,
+    database: false,
+    updatable: true,
+    adminPath: 'admin',
   },
   joomla: {
     id: 'joomla',
@@ -60,7 +160,9 @@ export const APPS: Record<AppId, AppDefinition> = {
     recommendedExtensions: ['curl', 'gd', 'intl', 'mbstring', 'zip'],
     minMemoryMb: 256,
     diskMb: 200,
+    database: true,
     updatable: true,
+    adminPath: 'administrator/',
   },
   nextcloud: {
     id: 'nextcloud',
@@ -73,7 +175,9 @@ export const APPS: Record<AppId, AppDefinition> = {
     recommendedExtensions: ['bcmath', 'gmp', 'intl', 'fileinfo'],
     minMemoryMb: 512,
     diskMb: 1200,
+    database: true,
     updatable: true,
+    adminPath: '',
   },
 };
 
@@ -122,6 +226,40 @@ ${extra}            fastcgi_read_timeout ${timeout}s;
 
 const deny = (pattern: string) => `        location ~ ${pattern} { deny all; }\n`;
 
+const wordpressBlocked = (base: string) => `${deny(`^${base}(xmlrpc\\.php|wp-config\\.php)$`)}${deny(`^${base}wp-content/uploads/.*\\.php$`)}`;
+
+/** Sin reescrituras, PrestaShop no sirve las imágenes de productos y categorías. */
+function prestashopImages(base: string): string {
+  const out: string[] = [];
+  for (let digits = 1; digits <= 7; digits++) {
+    const dirs = Array.from({ length: digits }, (_v, i) => `$${i + 1}`);
+    out.push(`        rewrite "^${base}${'(\\d)'.repeat(digits)}(-[\\w-]+)?/.+\\.(jpg|webp|avif)$" ${base}img/p/${dirs.join('/')}/${dirs.join('')}$${digits + 1}.$${digits + 2} last;\n`);
+  }
+  out.push(`        rewrite "^${base}c/(\\d+)(-[\\w-]+)?/.+\\.(jpg|webp|avif)$" ${base}img/c/$1$2.$3 last;\n`);
+  return out.join('');
+}
+
+/** Las rutas de administración de PrestaShop caen en su propio controlador, no en el de la tienda. */
+const prestashopAdmin = (base: string) =>
+  `        location ~ "^${base}(?<dp_admin>admin-[a-z0-9]+)/" { try_files $uri $uri/ ${base}$dp_admin/index.php$is_args$args; }\n`;
+
+/** Lo que cada aplicación nunca debe servir ni ejecutar desde la web. */
+const BLOCKED: Record<Exclude<AppId, 'nextcloud'>, (base: string) => string> = {
+  wordpress: wordpressBlocked,
+  classicpress: wordpressBlocked,
+  woocommerce: wordpressBlocked,
+  joomla: (base) => `${deny(`^${base}configuration\\.php$`)}${deny(`^${base}(cache|logs|tmp|administrator/logs|images)/.*\\.php$`)}`,
+  drupal: (base) =>
+    deny(`^${base}(sites/[^/]+/files/.*\\.php|sites/[^/]+/private/|sites/[^/]+/settings.*\\.php|vendor/)`) +
+    deny(`^${base}.*\\.(engine|inc|install|make|module|profile|po|sh|sql|theme|twig|yml|yaml)$`),
+  prestashop: (base) => `${deny(`^${base}(app|classes|config|download|img|src|upload|var|vendor)/.*\\.(php|yml|yaml|xml|log|twig|tpl)$`)}${prestashopImages(base)}`,
+  opencart: (base) => deny(`^${base}(system/|config(-dist)?\\.php$|admin/config(-dist)?\\.php$|image/.*\\.php$)`),
+  grav: (base) =>
+    deny(`^${base}(cache|bin|logs|backup|tests|tmp)/`) +
+    deny(`^${base}(system|vendor|user)/.*\\.(txt|xml|md|html|yaml|yml|php|pl|py|cgi|twig|sh|bat|json|lock)$`) +
+    deny(`^${base}(LICENSE\\.txt|composer\\.(json|lock)|nginx\\.conf|web\\.config|README\\.md|CHANGELOG\\.md)$`),
+};
+
 /** Reglas de Nginx de las aplicaciones de un sitio. Las carpetas más profundas van primero. */
 export function renderAppLocations(apps: AppBinding[], socket: string, timeout: number): string {
   return [...apps]
@@ -145,14 +283,12 @@ ${hidden}${deny(`^${base}(build|tests|config|lib|3rdparty|templates|data)(/|$)`)
     }
 ${wellKnown}`;
       }
-      const blocked =
-        app === 'wordpress'
-          ? `${deny(`^${base}(xmlrpc\\.php|wp-config\\.php)$`)}${deny(`^${base}wp-content/uploads/.*\\.php$`)}`
-          : `${deny(`^${base}configuration\\.php$`)}${deny(`^${base}(cache|logs|tmp|administrator/logs|images)/.*\\.php$`)}`;
+      const blocked = BLOCKED[app](base);
+      const query = app === 'drupal' || app === 'opencart' || app === 'grav' ? '$query_string' : '$args';
       return `
     # ${APPS[app].name} en ${base}
     location ^~ ${base} {
-${hidden}${blocked}${php(socket, '\\.php(/|$)', timeout)}        try_files $uri $uri/ ${base}index.php?$args;
+${hidden}${blocked}${php(socket, '\\.php(/|$)', timeout)}${app === 'prestashop' ? prestashopAdmin(base) : ''}        try_files $uri $uri/ ${base}index.php?${query};
     }
 `;
     })

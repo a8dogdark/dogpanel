@@ -28,7 +28,7 @@ function follow(ctx: Ctx, unit: string) {
  * No se usa "systemd-run --pipe": Node entrega sockets como entrada/salida y systemd 239
  * (AlmaLinux 8) rechaza la unidad ("Connection reset by peer").
  */
-export async function runTransient(ctx: Ctx, props: string[], command: string[], timeoutMs: number): Promise<ExecResult> {
+export async function runTransient(ctx: Ctx, props: string[], command: string[], timeoutMs: number, maxLines: number | 'all' = 200): Promise<ExecResult> {
   const unit = `dogpanel-run-${randomBytes(6).toString('hex')}`;
   const op = ctx.operation;
   const output = op ? follow(ctx, unit) : null;
@@ -68,7 +68,7 @@ export async function runTransient(ctx: Ctx, props: string[], command: string[],
     }
     return { ...r, stdout: output.lines.join('\n'), stderr: r.stderr };
   }
-  const log = await ctx.exec.run('journalctl', ['-u', `${unit}.service`, '-o', 'cat', '--no-pager', '-n', '200'], { allowFailure: true });
+  const log = await ctx.exec.run('journalctl', ['-u', `${unit}.service`, '-o', 'cat', '--no-pager', '-n', String(maxLines)], { allowFailure: true, maxBuffer: 32 * 1024 * 1024 });
   return { ...r, stdout: log.stdout, stderr: r.stderr };
 }
 

@@ -1,12 +1,12 @@
 import { useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import type { PlanLimits, PublicConfigDTO, PublicOrderDTO, PublicPlanDTO, SignupResultDTO } from '@dogpanel/shared';
+import { checkPasswordPolicy, type PublicConfigDTO, type PublicOrderDTO, type PublicPlanDTO, type SignupResultDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, useOptionalAuth } from '../lib/auth';
 import { PublicSiteContext } from '../lib/publicSite';
 import { useQuery } from '../lib/hooks';
 import { Icon, Logo } from '../components/Icon';
-import { Alert, Badge, Button, Card, ErrorBox, Field, Input, Loading } from '../components/ui';
+import { Alert, Badge, Button, Card, Checkbox, ErrorBox, Field, Input, Loading, Select } from '../components/ui';
 import { LoginPage } from './Auth';
 
 export function money(cents: number, currency: string): string {
@@ -14,27 +14,36 @@ export function money(cents: number, currency: string): string {
   return new Intl.NumberFormat('es', { style: 'currency', currency, maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100);
 }
 
+type PublicConfig = PublicConfigDTO & { portal: boolean; formToken: string };
+
 export const periodText = (p: 'monthly' | 'yearly') => (p === 'yearly' ? 'año' : 'mes');
 
 /** Características de un plan, en lenguaje claro, a partir de sus límites. */
-export function planFeatures(p: PlanLimits): string[] {
-  const cnt = (v: number | null, one: string, many: string) => (v === null ? `${many} ilimitados` : `${v.toLocaleString('es')} ${v === 1 ? one : many}`);
-  const disk = p.diskMb === null ? 'Espacio en disco ilimitado' : p.diskMb >= 1024 ? `${(p.diskMb / 1024).toLocaleString('es', { maximumFractionDigits: 1 })} GB de disco` : `${p.diskMb} MB de disco`;
+export function planFeatures(p: PublicPlanDTO): string[] {
+  const cnt = (v: number | null, one: string, many: string, all = 'ilimitados') => (v === null ? `${many} ${all}` : `${v.toLocaleString('es')} ${v === 1 ? one : many}`);
+  const gb = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toLocaleString('es', { maximumFractionDigits: 1 })} GB` : `${mb} MB`);
+  const has = (f: string) => !p.disabledFeatures.includes(f as PublicPlanDTO['disabledFeatures'][number]);
   const list = [
-    disk,
-    cnt(p.maxSites, 'sitio web', 'sitios web'),
+    p.diskMb === null ? 'Espacio en disco ilimitado' : `${gb(p.diskMb)} de disco`,
+    p.trafficGb === null ? 'Tráfico mensual sin límite' : `${p.trafficGb} GB de tráfico al mes`,
+    cnt(p.maxSites, 'dominio (sitio web)', 'dominios (sitios web)'),
     cnt(p.maxSubdomains, 'subdominio o alias', 'subdominios y alias'),
-    cnt(p.maxDatabases, 'base de datos', 'bases de datos'),
-    cnt(p.maxSftp, 'cuenta SFTP', 'cuentas SFTP'),
-    ...(p.maxApps === 0 ? [] : [cnt(p.maxApps, 'aplicación Node.js o Python', 'aplicaciones Node.js y Python')]),
-    cnt(p.maxCron, 'tarea cron', 'tareas cron'),
-    `Subidas de PHP de hasta ${p.maxUploadMb >= 1024 ? `${p.maxUploadMb / 1024} GB` : `${p.maxUploadMb} MB`}`,
-    'Certificados SSL gratuitos',
-  ];
+    has('databases') && p.maxDatabases !== 0 && cnt(p.maxDatabases, 'base de datos', 'bases de datos', 'ilimitadas'),
+    p.phpAvailable.length > 0 && `PHP ${p.phpAvailable.join(', ')} con subidas de hasta ${gb(p.maxUploadMb)}`,
+    p.apps.length > 0 && `Instalador: ${p.apps.join(', ')}`,
+    p.mailAvailable && cnt(p.maxMailboxes, 'cuenta de correo', 'cuentas de correo', 'ilimitadas'),
+    p.maxSftp !== 0 && cnt(p.maxSftp, 'cuenta SFTP', 'cuentas SFTP', 'ilimitadas'),
+    p.maxApps !== 0 && cnt(p.maxApps, 'aplicación Node.js o Python', 'aplicaciones Node.js y Python'),
+    has('cron') && p.maxCron !== 0 && cnt(p.maxCron, 'tarea cron', 'tareas cron', 'ilimitadas'),
+    has('backups') && p.maxBackups !== 0 && cnt(p.maxBackups, 'copia de seguridad', 'copias de seguridad', 'ilimitadas'),
+    p.ramMb !== null && `${gb(p.ramMb)} de memoria`,
+    p.cpuPercent !== null && `CPU: ${(p.cpuPercent / 100).toLocaleString('es')} núcleo(s)`,
+    has('ssl') && 'Certificados SSL gratuitos',
+  ].filter((t): t is string => Boolean(t));
   return list.map((t) => t.charAt(0).toUpperCase() + t.slice(1));
 }
 
-/** Enlace al inicio de sesión: ruta interna en el panel; en la web pública, el puerto del panel. */
+/** Enlace al inicio de sesión: ruta interna en el panel y el portal; en la web HTTP, el portal cifrado. */
 function PanelLink({ className, children }: { className?: string; children: ReactNode }) {
   const site = useContext(PublicSiteContext);
   const me = useOptionalAuth()?.me;
@@ -54,6 +63,12 @@ function PanelLink({ className, children }: { className?: string; children: Reac
 
 function PublicShell({ children }: { children: ReactNode }) {
   const me = useOptionalAuth()?.me;
+  const site = useContext(PublicSiteContext);
+  const { hash } = useLocation();
+  // «#planes» lleva a la sección aunque los planes lleguen después de pintar la página.
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth' });
+  });
   return (
     <div className="public">
       <header className="public__bar">
@@ -64,24 +79,28 @@ function PublicShell({ children }: { children: ReactNode }) {
           </span>
         </Link>
         <nav className="public__nav">
-          <Link to="/">Planes</Link>
+          <Link to="/#planes" onClick={() => document.getElementById('planes')?.scrollIntoView({ behavior: 'smooth' })}>
+            Planes
+          </Link>
+          {!me && (site ? <a href={`${site.panelUrl}/registro`}>Registrarse</a> : <Link to="/registro">Registrarse</Link>)}
           <PanelLink className="btn btn--primary">{me ? 'Mi panel' : 'Ingresar'}</PanelLink>
         </nav>
       </header>
       <main className="public__main">{children}</main>
-      <footer className="public__foot">Servicio en fase de pruebas: los pagos son simulados y no se realiza ningún cobro real.</footer>
+      <footer className="public__foot">
+        {site ? <a href={`${site.panelUrl}/terminos`}>Términos y condiciones</a> : <Link to="/terminos">Términos y condiciones</Link>}
+      </footer>
     </div>
   );
 }
 
-function PlanCard({ plan, featured }: { plan: PublicPlanDTO; featured: boolean }) {
+function PlanCard({ plan, canContract }: { plan: PublicPlanDTO; canContract: boolean }) {
   const secureUrl = useContext(PublicSiteContext)?.secureUrl;
-  const cls = `btn ${featured ? 'btn--primary' : ''}`;
-  const label = plan.priceCents === 0 ? 'Empezar gratis' : 'Elegir este plan';
+  const cls = `btn ${plan.featured ? 'btn--primary' : ''}`;
   return (
-    <article className={`plan-card${featured ? ' plan-card--featured' : ''}`}>
-      {featured && <Badge tone="info">Más elegido</Badge>}
-      <h2 className="plan-card__name">{plan.name}</h2>
+    <article className={`plan-card${plan.featured ? ' plan-card--featured' : ''}`} aria-label={`Plan ${plan.name}`}>
+      {plan.featured && <Badge tone="info">Destacado</Badge>}
+      <h3 className="plan-card__name">{plan.name}</h3>
       {plan.description && <p className="plan-card__desc">{plan.description}</p>}
       <div className="plan-card__price">
         <span className="plan-card__amount">{money(plan.priceCents, plan.currency)}</span>
@@ -94,24 +113,25 @@ function PlanCard({ plan, featured }: { plan: PublicPlanDTO; featured: boolean }
           </li>
         ))}
       </ul>
-      {secureUrl ? (
-        <a className={cls} href={`${secureUrl}/registro?plan=${plan.id}`}>
-          {label}
-        </a>
-      ) : (
-        <Link className={cls} to={`/registro?plan=${plan.id}`}>
-          {label}
-        </Link>
-      )}
+      {canContract &&
+        (secureUrl ? (
+          <a className={cls} href={`${secureUrl}/registro?plan=${plan.id}`}>
+            Contratar
+          </a>
+        ) : (
+          <Link className={cls} to={`/registro?plan=${plan.id}`}>
+            Contratar
+          </Link>
+        ))}
     </article>
   );
 }
 
 const SERVICES: Array<[string, string]> = [
   ['Sitios web', 'HTML, PHP, WordPress, Laravel y aplicaciones React, con su propio dominio y subdominios.'],
-  ['Aplicaciones', 'Node.js y Python, cada una en su propio servicio aislado.'],
+  ['Aplicaciones', 'Instalador de aplicaciones web, además de servicios Node.js y Python aislados.'],
   ['Bases de datos', 'MariaDB y PostgreSQL con usuarios y permisos propios.'],
-  ['Seguridad', 'Certificados SSL gratuitos, cuentas SFTP enjauladas y copias de seguridad.'],
+  ['Seguridad', 'Certificados SSL, cuentas SFTP enjauladas, doble factor y copias de seguridad.'],
 ];
 
 function Services() {
@@ -127,74 +147,79 @@ function Services() {
 }
 
 /**
- * Portada pública: presentación y planes. Dentro del panel, con el registro desactivado,
- * muestra el inicio de sesión de siempre; la web pública (puertos 80/443) sigue presentando el servicio.
+ * Portada comercial: presentación y los planes publicados por la administración. Dentro del panel,
+ * con el registro desactivado, muestra el inicio de sesión de siempre.
  */
 export function PublicHome() {
   const site = useContext(PublicSiteContext);
-  const cfg = useQuery<PublicConfigDTO>('/public/config');
+  const cfg = useQuery<PublicConfig>('/public/config');
   const plans = useQuery<PublicPlanDTO[]>('/public/plans');
-  if (cfg.error) return <ErrorBox error={cfg.error} onRetry={cfg.reload} />;
-  if (!cfg.data || (cfg.data.signupEnabled && !plans.data)) return <Loading />;
-  if (!cfg.data.signupEnabled && !site) return <LoginPage />;
-  const list = plans.data ?? [];
-  const featured = list.length >= 3 ? list[1]!.id : null;
+  if (cfg.error ?? plans.error) return <ErrorBox error={(cfg.error ?? plans.error)!} onRetry={() => (void cfg.reload(), void plans.reload())} />;
+  if (!cfg.data || !plans.data) return <Loading />;
+  if (!cfg.data.signupEnabled && !cfg.data.portal && !site) return <LoginPage />;
 
   return (
     <PublicShell>
       <section className="public__hero">
-        <h1>Hosting simple, rápido y a su medida</h1>
-        <p className="muted">Elija un plan, regístrese en un minuto y administre sus sitios, dominios, bases de datos y archivos desde su propio panel.</p>
+        <h1>Hosting web con su propio panel</h1>
+        <p className="muted">Elija un plan, regístrese y administre sus sitios, dominios, bases de datos y archivos desde su cuenta.</p>
       </section>
-      {site && <Services />}
-      {!cfg.data.signupEnabled ? (
-        <p className="muted" style={{ textAlign: 'center' }}>El registro en línea no está disponible por ahora. Contacte con el administrador para contratar un espacio.</p>
-      ) : list.length === 0 ? (
-        <p className="muted" style={{ textAlign: 'center' }}>Aún no hay planes disponibles. Vuelva pronto.</p>
-      ) : (
-        <div className="plans-grid">
-          {list.map((p) => (
-            <PlanCard key={p.id} plan={p} featured={p.id === featured} />
-          ))}
-        </div>
-      )}
+      <Services />
+      <section id="planes" aria-label="Planes">
+        <h2 className="public__title">Planes</h2>
+        {!cfg.data.signupEnabled && <p className="muted public__note">La contratación en línea no está disponible por ahora. Contacte con el administrador para contratar un plan.</p>}
+        {plans.data.length === 0 ? (
+          <p className="muted public__note">Aún no hay planes publicados. Vuelva pronto.</p>
+        ) : (
+          <div className="plans-grid">
+            {plans.data.map((p) => (
+              <PlanCard key={p.id} plan={p} canContract={cfg.data!.signupEnabled} />
+            ))}
+          </div>
+        )}
+      </section>
     </PublicShell>
   );
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
+export function TermsPage() {
+  const cfg = useQuery<PublicConfig>('/public/config');
   return (
-    <Button
-      size="sm"
-      icon={done ? 'check' : 'file'}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        } catch {
-          /* el navegador no permite copiar: el usuario puede seleccionar el texto */
-        }
-      }}
-    >
-      {done ? 'Copiado' : 'Copiar'}
-    </Button>
+    <PublicShell>
+      <div className="public__narrow">
+        <Card title="Términos y condiciones" icon="file">
+          {cfg.error && <ErrorBox error={cfg.error} onRetry={cfg.reload} />}
+          {cfg.data ? <p className="pre-line">{cfg.data.terms}</p> : !cfg.error && <Loading />}
+        </Card>
+      </div>
+    </PublicShell>
   );
 }
 
-const FIELD_NAMES: Record<string, string> = { username: 'Usuario', email: 'Correo', domain: 'Dominio', planId: 'Plan' };
+const FIELD_NAMES: Record<string, string> = {
+  username: 'Usuario',
+  email: 'Correo',
+  domain: 'Dominio',
+  planId: 'Plan',
+  fullName: 'Nombre y apellidos',
+  password: 'Contraseña',
+  passwordConfirm: 'Confirmación',
+  acceptTerms: 'Términos',
+};
 
 export function SignupPage() {
-  const [params] = useSearchParams();
-  const planId = params.get('plan');
-  const cfg = useQuery<PublicConfigDTO>('/public/config');
+  const [params, setParams] = useSearchParams();
+  const planId = params.get('plan') ?? '';
+  const cfg = useQuery<PublicConfig>('/public/config');
   const plans = useQuery<PublicPlanDTO[]>('/public/plans');
-  const [f, setF] = useState({ username: '', email: '', domain: '' });
+  const [f, setF] = useState({ fullName: '', username: '', email: '', domain: '', password: '', passwordConfirm: '', website: '' });
+  const [accept, setAccept] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SignupResultDTO | null>(null);
   const secureUrl = useContext(PublicSiteContext)?.secureUrl;
+  const set = (p: Partial<typeof f>) => setF((cur) => ({ ...cur, ...p }));
+  const policy = checkPasswordPolicy(f.password, f.username);
 
   // Las credenciales nunca se envían por HTTP: el registro se hace siempre cifrado.
   useEffect(() => {
@@ -213,30 +238,46 @@ export function SignupPage() {
   if (secureUrl || !cfg.data || !plans.data) return <Loading />;
   const plan = plans.data.find((p) => p.id === planId);
   const suffix = cfg.data.freeDomainSuffix;
+  const token = cfg.data.formToken;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setErr(null);
+    if (!policy.ok) return setErr(`Contraseña: ${policy.errors.join('. ')}`);
+    if (f.password !== f.passwordConfirm) return setErr('Las contraseñas no coinciden');
+    if (!accept) return setErr('Debe aceptar los términos y condiciones');
     setBusy(true);
     try {
-      setResult(await api.post<SignupResultDTO>('/public/signup', { planId, username: f.username.trim().toLowerCase(), email: f.email.trim(), domain: f.domain.trim().toLowerCase() || undefined }));
+      setResult(
+        await api.post<SignupResultDTO>('/public/signup', {
+          ...f,
+          planId,
+          username: f.username.trim().toLowerCase(),
+          email: f.email.trim(),
+          domain: f.domain.trim().toLowerCase() || undefined,
+          acceptTerms: accept,
+          formToken: token,
+        }),
+      );
     } catch (ex) {
       // Los errores de validación llegan como "campo: motivo": se nombra el campo en español.
-      setErr(errorMessage(ex).replace(/(^|; )(username|email|domain|planId): /g, (_m, sep: string, k: string) => `${sep}${FIELD_NAMES[k]}: `));
+      setErr(errorMessage(ex).replace(/(^|; )(username|email|domain|planId|fullName|password|passwordConfirm|acceptTerms): /g, (_m, sep: string, k: string) => `${sep}${FIELD_NAMES[k]}: `));
     } finally {
       setBusy(false);
     }
   }
 
-  if (!cfg.data.signupEnabled || !plan) {
+  if (!cfg.data.signupEnabled || plans.data.length === 0) {
     return (
       <PublicShell>
-        <Card>
-          <p>{cfg.data.signupEnabled ? 'El plan elegido ya no está disponible.' : 'El registro de nuevas cuentas no está disponible por ahora.'}</p>
-          <Link className="btn" to="/">
-            Volver a los planes
-          </Link>
-        </Card>
+        <div className="public__narrow">
+          <Card title="Registro" icon="user">
+            <p>El registro de nuevas cuentas no está disponible por ahora. Contacte con el administrador para contratar un plan.</p>
+            <Link className="btn" to="/">
+              Volver a la portada
+            </Link>
+          </Card>
+        </div>
       </PublicShell>
     );
   }
@@ -245,43 +286,35 @@ export function SignupPage() {
     return (
       <PublicShell>
         <div className="public__narrow">
-          <Card title="¡Cuenta creada!" icon="check">
-            <p>
-              Guarde ahora sus datos de acceso. <strong>No se envían por correo y la contraseña solo se muestra esta vez</strong>; deberá cambiarla al ingresar.
-            </p>
+          <Card title={result.order ? 'Solicitud registrada' : '¡Cuenta creada!'} icon="check">
             <dl className="creds">
               <dt>Usuario</dt>
               <dd>
                 <code>{result.username}</code>
               </dd>
-              <dt>Contraseña temporal</dt>
-              <dd>
-                <code>{result.generatedPassword}</code> <CopyButton text={result.generatedPassword} />
-              </dd>
+              <dt>Plan</dt>
+              <dd>{plan?.name}</dd>
               <dt>Dominio</dt>
               <dd>
                 <code>{result.domain}</code>
               </dd>
+              <dt>Estado</dt>
+              <dd>{result.order ? <Badge tone="warn">Pendiente de confirmación</Badge> : <Badge tone="ok">Activo</Badge>}</dd>
             </dl>
             {result.siteError && <Alert level="warning">Su cuenta se creó, pero el sitio aún no se pudo preparar: {result.siteError}</Alert>}
+            {result.order && (
+              <Alert level="info">
+                No se ha realizado ningún cobro: el plan de {money(result.order.amountCents, result.order.currency)} se activará cuando la administración confirme la solicitud.{' '}
+                <Link to={`/pago/${result.order.token}`}>Consultar el estado</Link>
+              </Alert>
+            )}
             <h4>Qué hacer ahora</h4>
             <ol className="steps">
-              <li>Copie y guarde la contraseña temporal.</li>
-              {result.order && <li>Complete el pago para activar la cuenta.</li>}
-              <li>Ingrese con su usuario y esa contraseña.</li>
+              <li>Ingrese con su usuario y la contraseña que acaba de elegir.</li>
               <li>Configure la verificación en dos pasos con una aplicación autenticadora y guarde los códigos de recuperación.</li>
-              <li>Elija su contraseña definitiva. Después llegará al inicio de su panel.</li>
+              <li>{result.order ? 'En su portal verá el estado de la solicitud; las herramientas se habilitan al activarse.' : 'En su portal encontrará las herramientas para administrar su hosting.'}</li>
             </ol>
-            {result.order ? (
-              <>
-                <Alert level="info">Su cuenta se activará al completar el pago de {money(result.order.amountCents, result.order.currency)}.</Alert>
-                <Link className="btn btn--primary" to={`/pago/${result.order.token}`}>
-                  Continuar al pago
-                </Link>
-              </>
-            ) : (
-              <PanelLink className="btn btn--primary">Ir a ingresar</PanelLink>
-            )}
+            <PanelLink className="btn btn--primary">Ir a ingresar</PanelLink>
           </Card>
         </div>
       </PublicShell>
@@ -291,24 +324,52 @@ export function SignupPage() {
   return (
     <PublicShell>
       <div className="public__narrow">
-        <Card title={`Registro — plan ${plan.name}`} icon="user">
-          <p className="small muted">
-            {money(plan.priceCents, plan.currency)}
-            {plan.priceCents > 0 && ` / ${periodText(plan.billingPeriod)}`} · <Link to="/">cambiar de plan</Link>
-          </p>
+        <Card title={plan ? `Registro — plan ${plan.name}` : 'Crear una cuenta'} icon="user">
           <form onSubmit={submit}>
+            <Field label="Plan" hint={plan ? `${money(plan.priceCents, plan.currency)}${plan.priceCents > 0 ? ` / ${periodText(plan.billingPeriod)} · se activa al confirmarse la solicitud` : ''}` : 'Elija el plan que quiere contratar.'}>
+              {(id) => (
+                <Select id={id} value={plan?.id ?? ''} onChange={(e) => setParams({ plan: e.target.value }, { replace: true })} required>
+                  <option value="" disabled>
+                    Elija un plan…
+                  </option>
+                  {plans.data!.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {money(p.priceCents, p.currency)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Nombre y apellidos">{(id) => <Input id={id} value={f.fullName} onChange={(e) => set({ fullName: e.target.value })} required maxLength={100} autoComplete="name" autoFocus />}</Field>
+            <Field label="Correo electrónico">{(id) => <Input id={id} type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} required autoComplete="email" />}</Field>
             <Field label="Usuario" hint="3 a 20 caracteres: minúsculas, números y guion.">
-              {(id) => <Input id={id} value={f.username} onChange={(e) => setF({ ...f, username: e.target.value.toLowerCase() })} required minLength={3} maxLength={20} pattern="[a-z][a-z0-9\-]{2,19}" autoComplete="username" autoFocus />}
+              {(id) => <Input id={id} value={f.username} onChange={(e) => set({ username: e.target.value.toLowerCase() })} required minLength={3} maxLength={20} pattern="[a-z][a-z0-9\-]{2,19}" autoComplete="username" />}
             </Field>
-            <Field label="Correo electrónico">{(id) => <Input id={id} type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoComplete="email" />}</Field>
+            <Field label="Contraseña" hint="Mínimo 6 caracteres, con mayúscula, minúscula, número y símbolo." error={f.password && !policy.ok ? policy.errors[0] : null}>
+              {(id) => <Input id={id} type="password" value={f.password} onChange={(e) => set({ password: e.target.value })} required autoComplete="new-password" />}
+            </Field>
+            <Field label="Confirmar contraseña" error={f.passwordConfirm && f.passwordConfirm !== f.password ? 'No coincide' : null}>
+              {(id) => <Input id={id} type="password" value={f.passwordConfirm} onChange={(e) => set({ passwordConfirm: e.target.value })} required autoComplete="new-password" />}
+            </Field>
             <Field label="Su dominio (opcional)" hint={`Si todavía no tiene uno, le asignamos ${f.username || 'usuario'}.${suffix} para que pruebe.`}>
-              {(id) => <Input id={id} value={f.domain} onChange={(e) => setF({ ...f, domain: e.target.value })} placeholder="mi-sitio.com" />}
+              {(id) => <Input id={id} value={f.domain} onChange={(e) => set({ domain: e.target.value })} placeholder="mi-sitio.com" />}
             </Field>
+            {/* Trampa para envíos automáticos: fuera de la vista y del orden de tabulación. */}
+            <input className="hp" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" value={f.website} onChange={(e) => set({ website: e.target.value })} />
+            <div className="field">
+              <Checkbox label="Acepto los términos y condiciones" checked={accept} onChange={setAccept} />
+              <Link className="small" to="/terminos" target="_blank">
+                Leer los términos
+              </Link>
+            </div>
             {err && <Alert level="error">{err}</Alert>}
             <Button type="submit" variant="primary" loading={busy}>
-              {plan.priceCents === 0 ? 'Crear mi cuenta gratis' : 'Continuar'}
+              {plan && plan.priceCents > 0 ? 'Enviar solicitud' : 'Crear mi cuenta'}
             </Button>
           </form>
+          <p className="small muted">
+            ¿Ya tiene cuenta? <Link to="/login">Ingresar</Link>
+          </p>
         </Card>
       </div>
     </PublicShell>
@@ -340,31 +401,17 @@ export function SignupWithSession() {
   );
 }
 
-export function CheckoutPage() {
+const ORDER_STATUS = { pending: ['warn', 'Pendiente de confirmación'], paid: ['ok', 'Aprobada'], cancelled: ['danger', 'Rechazada'] } as const;
+
+/** Estado de una solicitud de contratación. No hay pasarela de pago: la confirma la administración. */
+export function OrderPage() {
   const { token } = useParams();
   const me = useOptionalAuth()?.me;
   const secureUrl = useContext(PublicSiteContext)?.secureUrl;
   useEffect(() => {
     if (secureUrl) window.location.replace(`${secureUrl}/pago/${token}`);
   }, [secureUrl, token]);
-  const q = useQuery<PublicOrderDTO>(`/public/orders/${token}`);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [siteError, setSiteError] = useState<string | null>(null);
-
-  async function pay() {
-    setBusy(true);
-    setErr(null);
-    try {
-      const r = await api.post<{ siteError: string | null }>(`/public/orders/${token}/pay`, {});
-      setSiteError(r.siteError);
-      await q.reload();
-    } catch (ex) {
-      setErr(errorMessage(ex));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const q = useQuery<PublicOrderDTO>(`/public/orders/${token}`, { interval: 30_000 });
 
   return (
     <PublicShell>
@@ -372,7 +419,7 @@ export function CheckoutPage() {
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data && !q.error && <Loading />}
         {q.data && (
-          <Card title="Pago" icon="lock">
+          <Card title="Su solicitud" icon="file">
             <dl className="creds">
               <dt>Plan</dt>
               <dd>{q.data.planName}</dd>
@@ -384,30 +431,17 @@ export function CheckoutPage() {
                   <dd>{q.data.domain}</dd>
                 </>
               )}
-              <dt>Total</dt>
+              <dt>Importe</dt>
               <dd>
                 <strong>{money(q.data.amountCents, q.data.currency)}</strong> / {periodText(q.data.billingPeriod)}
               </dd>
+              <dt>Estado</dt>
+              <dd>
+                <Badge tone={ORDER_STATUS[q.data.status][0]}>{ORDER_STATUS[q.data.status][1]}</Badge>
+              </dd>
             </dl>
-            {q.data.status === 'pending' ? (
-              <>
-                <Alert level="info" title="Modo de pruebas">
-                  Este botón simula el pago: no se realiza ningún cobro real. Cuando se conecte una pasarela de pago, aquí se mostrará su formulario.
-                </Alert>
-                {err && <Alert level="error">{err}</Alert>}
-                <Button variant="primary" loading={busy} onClick={() => void pay()}>
-                  Pagar {money(q.data.amountCents, q.data.currency)} (simulado)
-                </Button>
-              </>
-            ) : (
-              <>
-                <Alert level="info" title="Pago recibido">
-                  Su cuenta está activa.
-                </Alert>
-                {siteError && <Alert level="warning">El sitio aún no se pudo preparar: {siteError}</Alert>}
-                <PanelLink className="btn btn--primary">{me ? 'Ir a mi panel' : 'Ir a ingresar'}</PanelLink>
-              </>
-            )}
+            {q.data.status === 'pending' && <Alert level="info">No se ha realizado ningún cobro. La administración confirmará la solicitud y acordará el pago.</Alert>}
+            <PanelLink className="btn btn--primary">{me ? 'Ir a mi panel' : 'Ir a ingresar'}</PanelLink>
           </Card>
         )}
       </div>

@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { checkPasswordPolicy, formatBytes, type AccountDTO, type PlanDTO } from '@dogpanel/shared';
+import { checkPasswordPolicy, formatBytes, type AccountDTO, type OrderDTO, type PlanDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
 import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Meter, Modal, PageHead, Select, useAction } from '../components/ui';
 import { limitText } from './Plans';
+import { money } from './Public';
 
 function UsageBar({ label, used, max }: { label: string; used: number; max: number | null }) {
   return (
@@ -191,6 +192,80 @@ function SuspendModal({ account, onClose, onDone }: { account: AccountDTO; onClo
   );
 }
 
+function Orders({ write, onChange }: { write: boolean; onChange: () => void }) {
+  const q = useQuery<OrderDTO[]>('/orders', { interval: 30_000 });
+  const { busy, run } = useAction();
+  const [reject, setReject] = useState<OrderDTO | null>(null);
+  if (q.error) return <ErrorBox error={q.error} onRetry={q.reload} />;
+  if (!q.data?.length) return null;
+  const pending = q.data.filter((o) => o.status === 'pending').length;
+  const done = () => (void q.reload(), onChange());
+  return (
+    <Card title={`Solicitudes de contratación${pending ? ` (${pending} pendientes)` : ''}`} icon="file" flush>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Cliente</th>
+              <th>Plan</th>
+              <th>Dominio</th>
+              <th>Fecha</th>
+              <th>Estado</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {q.data.map((o) => (
+              <tr key={o.id}>
+                <td>
+                  <strong>{o.username}</strong>
+                  <div className="small faint">{[o.fullName, o.email].filter(Boolean).join(' · ')}</div>
+                </td>
+                <td>
+                  {o.planName}
+                  <div className="small faint">{money(o.amountCents, o.currency)}</div>
+                </td>
+                <td>{o.domain}</td>
+                <td className="small">{fmtDate(o.createdAt)}</td>
+                <td>{o.status === 'pending' ? <Badge tone="warn">pendiente</Badge> : o.status === 'paid' ? <Badge tone="ok">aprobada</Badge> : <Badge tone="danger">rechazada</Badge>}</td>
+                <td className="actions">
+                  {write && o.status === 'pending' && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={busy === o.id}
+                        onClick={() => void run(o.id, () => api.post(`/orders/${o.id}/approve`, {}), `Solicitud de ${o.username} aprobada`).then(done)}
+                      >
+                        Aprobar
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setReject(o)}>
+                        Rechazar
+                      </Button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {reject && (
+        <ConfirmDialog
+          title="Rechazar solicitud"
+          danger
+          message={`Se rechazará la solicitud del plan ${reject.planName} de ${reject.username}. El cliente verá el aviso en su portal.`}
+          onClose={() => setReject(null)}
+          onConfirm={async () => {
+            await api.post(`/orders/${reject.id}/reject`, {});
+            done();
+          }}
+        />
+      )}
+    </Card>
+  );
+}
+
 export function AccountsPage() {
   const { can } = useAuth();
   const q = useQuery<AccountDTO[]>('/accounts');
@@ -218,6 +293,7 @@ export function AccountsPage() {
       />
       {plans.data && plans.data.length === 0 && <Alert level="warning">Primero cree al menos un plan en «Planes de hosting».</Alert>}
       {note && <Alert level="warning" title="La cuenta se creó, pero el dominio no se pudo aplicar">{note}</Alert>}
+      <Orders write={write} onChange={() => void q.reload()} />
       <Card flush>
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data ? (

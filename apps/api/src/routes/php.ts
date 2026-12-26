@@ -39,8 +39,14 @@ async function saveServerPhpSettings(app: FastifyInstance, value: PhpServerSetti
   );
 }
 
-export const probeSite = (app: FastifyInstance, slug: string): Promise<PhpProbe> =>
-  app.agent.call<PhpProbe>('php.probe', { slug }, { timeoutMs: 30_000 });
+export async function probeSite(app: FastifyInstance, slug: string): Promise<PhpProbe> {
+  // Tras aplicar un sitio su PHP tarda un instante en volver a escuchar: se reintenta un poco.
+  for (let attempt = 1; ; attempt++) {
+    const probe = await app.agent.call<PhpProbe>('php.probe', { slug }, { timeoutMs: 30_000 });
+    if (probe.running || attempt === 4) return probe;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+}
 
 /** Rechaza valores por encima del límite del plan o del servidor, y zonas horarias que PHP no conoce. */
 export async function checkPhpSettings(app: FastifyInstance, s: SiteRow, next: PhpSettings): Promise<void> {
@@ -255,10 +261,11 @@ export async function phpRoutes(app: FastifyInstance) {
     const taskId = await runTask(
       db,
       { type: 'software.install', title: `Instalar ${b.extension} para PHP ${version}`, createdBy: who },
-      (operationId) => app.agent.call('php.extensionInstall', { operationId, version, extension: b.extension }, { timeoutMs: 3_600_000, actor: who }),
-      async (ok) => {
+      async (operationId) => {
+        const result = await app.agent.call('php.extensionInstall', { operationId, version, extension: b.extension }, { timeoutMs: 3_600_000, actor: who });
         // Los PHP en marcha cargan los módulos al arrancar.
-        if (ok) await reapplyPhpSites(who, version);
+        await reapplyPhpSites(who, version);
+        return result;
       },
     );
     return { taskId };

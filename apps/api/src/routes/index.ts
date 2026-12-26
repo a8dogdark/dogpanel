@@ -10,6 +10,7 @@ import { publicRoutes } from './public.js';
 import { mailRoutes } from './mail.js';
 import { phpRoutes } from './php.js';
 import { appRoutes } from './apps.js';
+import { updateRoutes } from './updates.js';
 
 /** Registra todos los módulos en el mismo contexto (comparten decoradores). */
 export async function registerRoutes(app: FastifyInstance) {
@@ -24,4 +25,5 @@ export async function registerRoutes(app: FastifyInstance) {
   await mailRoutes(app);
   await phpRoutes(app);
   await appRoutes(app);
+  await updateRoutes(app);
 }

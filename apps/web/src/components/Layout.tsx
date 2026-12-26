@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from '../lib/auth';
 import { SecurityNotices } from '../pages/Mfa';
@@ -59,6 +59,7 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
       { to: '/services', label: 'Servicios', icon: 'activity', perm: 'services:read' },
       { to: '/security', label: 'Seguridad', icon: 'shield', perm: 'security:read' },
       { to: '/software', label: 'Software', icon: 'package', perm: 'software:read' },
+      { to: '/updates', label: 'Actualizaciones', icon: 'refresh', perm: 'software:read' },
     ],
   },
   {
@@ -130,7 +131,13 @@ export function Layout({ children }: { children: ReactNode }) {
         )}
         <header className="header">
           <Button className="header__menu" variant="ghost" icon="menu" aria-label="Abrir menú" onClick={() => setOpen(true)} />
-          <div className="header__title">{current?.label ?? 'DOGPANEL'}</div>
+          <div className="header__title">{me?.user.role === 'client' && loc.pathname === '/' ? 'Inicio' : (current?.label ?? 'DOGPANEL')}</div>
+          {me?.service && (
+            <Link to="/" className="header__service" title="Servicio que está administrando (cambiar en Inicio)">
+              {me.user.username} · {me.service.planName}
+              {me.service.domain && ` · ${me.service.domain}`}
+            </Link>
+          )}
           <div className="header__spacer" />
           <Button variant="ghost" icon={theme === 'dark' ? 'sun' : 'moon'} aria-label="Cambiar tema" title="Cambiar tema" onClick={toggleTheme} />
           <span className="row small muted">

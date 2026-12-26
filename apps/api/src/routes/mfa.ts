@@ -4,7 +4,7 @@ import type { MfaStatusDTO, MfaUserDTO } from '@dogpanel/shared';
 import { conflict, HttpError, notFound, parse } from '../lib/errors.js';
 import { consumeFactor, issueRecoveryCodes, notify, reserveAttempt, resetMfa, clearAttempts } from '../lib/mfa.js';
 import { verifyPassword } from '../lib/password.js';
-import { audit, createSession, iso, SESSION_COOKIE, sessionCookie } from '../lib/services.js';
+import { audit, createSession, iso, cookieName, sessionCookie } from '../lib/services.js';
 import { decryptSecret, encryptSecret, matchTotp, newSecret, otpauthUri, qrDataUri } from '../lib/totp.js';
 import { router, uuidParam } from './helpers.js';
 
@@ -24,7 +24,7 @@ export async function mfaRoutes(app: FastifyInstance) {
     await db.query('DELETE FROM sessions WHERE id = $1', [req.session!.id]);
     const s = await createSession(db, req.user!.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours, true);
     await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [req.user!.id]);
-    reply.setCookie(SESSION_COOKIE, s.token, sessionCookie(app.cfg));
+    reply.setCookie(cookieName(req), s.token, sessionCookie(app.cfg));
     return s.csrfToken;
   }
 
@@ -145,7 +145,7 @@ export async function mfaRoutes(app: FastifyInstance) {
       await requireFactor(req, b, 'mfa.revoke');
       await resetMfa(db, req.user!.id);
       await audit(db, req, 'mfa.revoke', req.user!.username);
-      reply.clearCookie(SESSION_COOKIE, { path: '/' });
+      reply.clearCookie(cookieName(req), { path: '/' });
       return { ok: true };
     },
     LIMIT,

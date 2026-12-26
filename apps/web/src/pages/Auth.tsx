@@ -12,13 +12,13 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [signupOpen, setSignupOpen] = useState(false);
+  const [portal, setPortal] = useState(false);
 
   useEffect(() => {
     api
-      .get<{ signupEnabled: boolean }>('/public/config')
-      .then((c) => setSignupOpen(c.signupEnabled))
-      .catch(() => setSignupOpen(false));
+      .get<{ portal: boolean }>('/public/config')
+      .then((c) => setPortal(c.portal))
+      .catch(() => setPortal(false));
   }, []);
 
   async function submit(e: FormEvent) {
@@ -43,7 +43,7 @@ export function LoginPage() {
           <div>
             DOG<span>PANEL</span>
             <div className="small muted" style={{ letterSpacing: 0, fontWeight: 400 }}>
-              Administración del servidor
+              {portal ? 'Área de clientes' : 'Administración del servidor'}
             </div>
           </div>
         </div>
@@ -63,9 +63,12 @@ export function LoginPage() {
         <Button type="submit" variant="primary" loading={busy} className="" style={{ width: '100%' }}>
           Iniciar sesión
         </Button>
-        {signupOpen && (
-          <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
-            ¿Aún no tiene cuenta? <Link to="/">Ver planes y registrarse</Link>
+        <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
+          ¿No tienes una cuenta? <Link to="/registro">Regístrate</Link>
+        </p>
+        {portal && (
+          <p className="small muted" style={{ textAlign: 'center', margin: '6px 0 0' }}>
+            <Link to="/">Ver planes</Link>
           </p>
         )}
       </form>

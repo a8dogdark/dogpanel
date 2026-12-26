@@ -44,6 +44,7 @@ interface InstallRow {
   database_id: string | null;
   created_database: boolean;
   db_user_id: string | null;
+  admin_path: string;
   status: AppInstallDTO['status'];
   error: string | null;
   created_at: Date;
@@ -130,6 +131,8 @@ export async function appRoutes(app: FastifyInstance) {
         recommendedExtensions: def.recommendedExtensions,
         minMemoryMb: minMemory(id, row),
         diskMb: def.diskMb,
+        database: def.database,
+        updatable: def.updatable,
         enabled,
         recommended: row?.recommended ?? false,
         versions: versions.map((v) => ({ version: v.version, minPhp: v.minPhp, belowPhp: v.belowPhp })),
@@ -180,13 +183,14 @@ export async function appRoutes(app: FastifyInstance) {
       appName: APPS[i.app].name,
       path: i.path,
       url: installUrl(i.domain, i.ssl_enabled, i.path),
+      adminUrl: `${installUrl(i.domain, i.ssl_enabled, i.path)}/${i.admin_path}`,
       version: i.version,
       title: i.title,
       databaseName: i.database_name,
       createdDatabase: i.created_database,
       status: i.status,
       error: i.error,
-      updateAvailable: i.status === 'installed' ? (updateTarget(i.app, i.version, catalog.get(i.app)?.versions ?? [], i.php_version)?.version ?? null) : null,
+      updateAvailable: i.status === 'installed' && APPS[i.app].updatable ? (updateTarget(i.app, i.version, catalog.get(i.app)?.versions ?? [], i.php_version)?.version ?? null) : null,
       createdAt: iso(i.created_at)!,
     }));
   });
@@ -210,7 +214,7 @@ export async function appRoutes(app: FastifyInstance) {
     // La aplicación puede haberse actualizado sola.
     if (out.version && out.version !== i.version) await db.query('UPDATE app_installs SET version = $2, updated_at = now() WHERE id = $1', [i.id, out.version]);
     const catalog = await catalogRows();
-    return { ...out, updateAvailable: out.version ? (updateTarget(i.app, out.version, catalog.get(i.app)?.versions ?? [], s.php_version)?.version ?? null) : null };
+    return { ...out, updateAvailable: out.version && APPS[i.app].updatable ? (updateTarget(i.app, out.version, catalog.get(i.app)?.versions ?? [], s.php_version)?.version ?? null) : null };
   });
 
   const installSchema = z.object({
@@ -233,6 +237,13 @@ export async function appRoutes(app: FastifyInstance) {
     const scope = scopeOf(req);
     const def = APPS[b.app];
     if (SITE_TYPE_INFO[s.type].runtime !== 'php') throw badRequest('Solo se pueden instalar aplicaciones en dominios con PHP');
+    // Grav aplica su propia política de contraseñas: se avisa antes de descargar nada.
+    if (b.app === 'grav' && !(/[a-z]/.test(b.adminPassword) && /[A-Z]/.test(b.adminPassword) && /\d/.test(b.adminPassword))) {
+      throw badRequest('Grav exige una contraseña con mayúsculas, minúsculas y números');
+    }
+    if (b.app === 'grav' && b.adminUser.length > 16) throw badRequest('Grav admite usuarios de 3 a 16 caracteres');
+    // Su instalador corta los valores en «=», «|» y «`»: se avisa en vez de guardar otra contraseña.
+    if (b.app === 'prestashop' && /[=|`]/.test(`${b.adminPassword}${b.title}`)) throw badRequest('PrestaShop no admite los caracteres = | ` en la contraseña ni en el nombre');
     if (!s.enabled || s.suspended) throw new HttpError(403, 'SITE_DISABLED', 'El sitio está desactivado');
     if (s.over_quota) throw new HttpError(403, 'QUOTA_EXCEEDED', 'La cuenta superó su cuota de disco');
     const row = (await catalogRows()).get(b.app);
@@ -264,6 +275,18 @@ export async function appRoutes(app: FastifyInstance) {
       if ((await db.query('SELECT 1 FROM app_installs WHERE site_id = $1 AND path = $2', [s.id, b.path])).rows.length) {
         throw conflict('Ya hay una aplicación instalada en esa carpeta');
       }
+      // PrestaShop exige que la carpeta de administración tenga un nombre propio.
+      const adminDir = b.app === 'prestashop' ? `admin-${randomBytes(4).toString('hex')}` : null;
+      const adminPath = adminDir ? `${adminDir}/` : def.adminPath;
+      const record = async (databaseId: string | null, created: boolean, userId: string | null) =>
+        (
+          await db.query<{ id: string }>(
+            'INSERT INTO app_installs (site_id, app, path, version, title, database_id, created_database, db_user_id, admin_path) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+            [s.id, b.app, b.path, b.version, b.title, databaseId, created, userId, adminPath],
+          )
+        ).rows[0]!.id;
+      if (!def.database) return { id: await record(null, false, null), databaseId: null, userId: null, created: false, db: null, adminDir };
+
       // Base de datos: nueva (cuenta para el plan) o una existente y vacía.
       const suffix = randomBytes(3).toString('hex');
       const prefix = s.account_id ? await accountPrefix(db, s.account_id) : 'dp';
@@ -282,7 +305,8 @@ export async function appRoutes(app: FastifyInstance) {
         await requireFeature(db, s.account_id, 'databases');
         if (s.account_id) await enforceLimit(db, s.account_id, 'databases');
       }
-      const password = randomServicePassword();
+      // Sin «=», que el instalador de PrestaShop toma como separador.
+      const password = randomServicePassword().replaceAll('=', '-');
       const created = !databaseId;
       let userId: string | null = null;
       try {
@@ -294,13 +318,8 @@ export async function appRoutes(app: FastifyInstance) {
         userId = (await db.query<{ id: string }>("INSERT INTO database_users (engine, username, account_id) VALUES ('mariadb',$1,$2) RETURNING id", [username, s.account_id])).rows[0]!.id;
         await app.agent.call('db.grant', { engine: 'mariadb', database: name, username, privileges: 'all' }, { actor: who });
         await db.query("INSERT INTO database_grants (database_id, user_id, privileges) VALUES ($1,$2,'all')", [databaseId, userId]);
-        const id = (
-          await db.query<{ id: string }>(
-            'INSERT INTO app_installs (site_id, app, path, version, title, database_id, created_database, db_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
-            [s.id, b.app, b.path, b.version, b.title, databaseId, created, userId],
-          )
-        ).rows[0]!.id;
-        return { id, databaseId: databaseId!, userId, created, db: { name, username, password } };
+        const id = await record(databaseId, created, userId);
+        return { id, databaseId: databaseId!, userId, created, db: { name, username, password }, adminDir };
       } catch (e) {
         await dropDatabase(who, created ? databaseId : null, userId);
         throw e;
@@ -349,6 +368,7 @@ export async function appRoutes(app: FastifyInstance) {
             adminPassword: b.adminPassword,
             adminEmail: b.adminEmail,
             db: prepared.db,
+            adminDir: prepared.adminDir,
             account: buildSpec(fresh).account,
             memoryMb: minMemory(b.app, row),
           },
@@ -381,6 +401,7 @@ export async function appRoutes(app: FastifyInstance) {
     const who = actor(req);
     const scope = scopeOf(req);
     if (i.status !== 'installed') throw conflict('Hay otra operación en curso sobre esta aplicación');
+    if (!APPS[i.app].updatable) throw conflict(`${APPS[i.app].name} se actualiza con su propio método, no desde el panel`);
     if (!s.enabled || s.suspended || s.over_quota) throw new HttpError(403, 'SITE_DISABLED', 'El sitio está desactivado o sin espacio');
     const row = (await catalogRows()).get(i.app);
     const { versions } = await versionsOf(i.app, row, who);
@@ -411,7 +432,7 @@ export async function appRoutes(app: FastifyInstance) {
         }
         return app.agent.call(
           'webapps.update',
-          { operationId, ...target(i, s), version: b.version, phpVersion: php, account: buildSpec(s).account, overwriteModified: b.overwriteModified },
+          { operationId, ...target(i, s), version: b.version, phpVersion: php, account: buildSpec(s).account, overwriteModified: b.overwriteModified, siteUrl: installUrl(s.domain, s.ssl_enabled, i.path) },
           { timeoutMs: 3_600_000, actor: who },
         );
       },

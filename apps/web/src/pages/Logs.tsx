@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { LogSource } from '@dogpanel/shared';
 import { qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
 import { Alert, Button, Card, Checkbox, ErrorBox, Input, Loading, PageHead, Select } from '../components/ui';
 
@@ -15,6 +16,7 @@ const GROUPS: Record<LogSource['group'], string> = {
 };
 
 export function LogsPage() {
+  const { me } = useAuth();
   const [params, setParams] = useSearchParams();
   const sources = useQuery<LogSource[]>('/logs/sources');
   const source = params.get('source') ?? sources.data?.[0]?.id ?? '';
@@ -43,7 +45,7 @@ export function LogsPage() {
 
   return (
     <div className="stack">
-      <PageHead title="Logs" subtitle="Registros del sistema, Nginx, seguridad, servicios, aplicaciones y del propio panel (solo fuentes permitidas)." />
+      <PageHead title="Logs" subtitle={me?.user.role === 'client' ? 'Accesos y errores de sus sitios.' : 'Registros del sistema, Nginx, seguridad, servicios, aplicaciones y del propio panel (solo fuentes permitidas).'} />
       {sources.error && <ErrorBox error={sources.error} onRetry={sources.reload} />}
       <Card
         flush

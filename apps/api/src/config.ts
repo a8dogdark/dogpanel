@@ -17,6 +17,8 @@ export interface ApiConfig {
   migrationsDir: string;
   logLevel: string;
   maxUploadMb: number;
+  /** Tiempo mínimo para rellenar el registro; más rápido es un envío automático. */
+  signupMinFillMs: number;
   publicUrl: string | null;
   schedulerEnabled: boolean;
   /** Clave (32 bytes) que cifra los secretos del doble factor. No está en la base de datos. */
@@ -79,6 +81,7 @@ export function loadConfig(overrides: Partial<ApiConfig> = {}): ApiConfig {
     publicUrl: process.env.DOGPANEL_PUBLIC_URL || null,
     schedulerEnabled: env('DOGPANEL_SCHEDULER', 'true') === 'true',
     mfaKey: overrides.mfaKey ?? loadMfaKey(nodeEnv === 'production'),
+    signupMinFillMs: 2000,
   };
   return { ...base, ...overrides };
 }

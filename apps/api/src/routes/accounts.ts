@@ -9,14 +9,17 @@ import { APP_IDS, extensionNameSchema, UPLOAD_SIZES_MB,
   type AccountUsage,
   type MyOverviewDTO,
   type PlanDTO,
+  type MyServicesDTO,
+  type OrderDTO,
+  type ServiceDTO,
   type SignupSettings,
 } from '@dogpanel/shared';
 import { accountUsage, limitsDTO, PLAN_LIMIT_COLS, prefixFromUsername, refreshDisk, type PlanLimitRow } from '../lib/accounts.js';
 import { reapplyAccount, syncDns, syncMail } from '../lib/hosting.js';
-import { badRequest, conflict, isUniqueViolation, notFound, parse } from '../lib/errors.js';
+import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { hashPassword } from '../lib/password.js';
 import { audit, iso } from '../lib/services.js';
-import { activateAccount, getSignupSettings, saveSignupSettings } from '../lib/signup.js';
+import { activateAccount, createService, getSignupSettings, serviceDomain, saveSignupSettings } from '../lib/signup.js';
 import { actor, router, uuidParam } from './helpers.js';
 
 const limit = z.number().int().min(0).max(1_000_000).nullable();
@@ -37,6 +40,7 @@ const uploadSize = z.coerce.number().int().refine((n) => (UPLOAD_SIZES_MB as rea
 const nameList = z.array(extensionNameSchema).max(100);
 
 const planCreate = z.object({
+  featured: z.boolean().default(false),
   name: planName,
   description: planDesc.optional(),
   priceCents: priceCents.default(0),
@@ -64,6 +68,7 @@ const planCreate = z.object({
 });
 
 const planUpdate = z.object({
+  featured: z.boolean().optional(),
   name: planName.optional(),
   description: planDesc.optional(),
   priceCents: priceCents.optional(),
@@ -100,6 +105,8 @@ interface AccountRow extends PlanLimitRow {
   suspended_reason: string | null;
   notes: string | null;
   created_at: Date;
+  expires_at: Date | null;
+  full_name: string | null;
   username: string;
   email: string | null;
   last_login_at: Date | null;
@@ -108,7 +115,7 @@ interface AccountRow extends PlanLimitRow {
   domains: string[];
 }
 
-const ACCOUNT_SQL = `SELECT a.id, a.user_id, a.prefix, a.status, a.suspended_reason, a.notes, a.created_at,
+const ACCOUNT_SQL = `SELECT a.id, a.user_id, a.prefix, a.status, a.suspended_reason, a.notes, a.created_at, a.expires_at, u.full_name,
     u.username, u.email, u.last_login_at, p.id AS plan_id, p.name AS plan_name, ${PLAN_LIMIT_COLS},
     COALESCE((SELECT array_agg(s.domain ORDER BY s.domain) FROM sites s WHERE s.account_id = a.id), '{}') AS domains
   FROM accounts a JOIN users u ON u.id = a.user_id JOIN plans p ON p.id = a.plan_id`;
@@ -126,6 +133,8 @@ const accountDTO = (r: AccountRow, usage: AccountUsage): AccountDTO => ({
   usage,
   domains: r.domains ?? [],
   createdAt: iso(r.created_at)!,
+  expiresAt: iso(r.expires_at),
+  fullName: r.full_name,
   lastLoginAt: iso(r.last_login_at),
 });
 
@@ -143,6 +152,7 @@ export async function accountRoutes(app: FastifyInstance) {
     currency: String(p.currency ?? 'USD'),
     billingPeriod: (p.billing_period as 'monthly' | 'yearly') ?? 'monthly',
     public: Boolean(p.public),
+    featured: Boolean(p.featured),
     ...limitsDTO(p as unknown as PlanLimitRow),
     accounts: Number(p.accounts ?? 0),
     createdAt: iso(p.created_at)!,
@@ -168,9 +178,9 @@ export async function accountRoutes(app: FastifyInstance) {
         `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups,
                             price_cents, currency, billing_period, public, max_apps, app_memory_mb,
                             cpu_percent, ram_mb, traffic_gb, disabled_features, php_versions, max_mailboxes,
-                            max_upload_mb, disabled_extensions, disabled_apps)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
-        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps],
+                            max_upload_mb, disabled_extensions, disabled_apps, featured)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
+        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.public, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps, b.featured],
       );
       await audit(db, req, 'plans.create', b.name);
       const p = await db.query(`${PLAN_SQL} WHERE p.id = $1`, [res.rows[0]!.id]);
@@ -187,6 +197,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const cols: Array<[string, unknown]> = [];
     if (b.name !== undefined) cols.push(['name', b.name]);
     if (b.description !== undefined) cols.push(['description', b.description]);
+    if (b.featured !== undefined) cols.push(['featured', b.featured]);
     if (b.diskMb !== undefined) cols.push(['disk_mb', b.diskMb]);
     if (b.maxSites !== undefined) cols.push(['max_sites', b.maxSites]);
     if (b.maxSubdomains !== undefined) cols.push(['max_subdomains', b.maxSubdomains]);
@@ -243,6 +254,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const b = parse(
       z.object({
         enabled: z.boolean(),
+        terms: z.string().trim().min(20, 'Escriba los términos que acepta el cliente').max(20_000).optional(),
         freeDomainSuffix: z
           .string()
           .trim()
@@ -251,7 +263,8 @@ export async function accountRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    const next: SignupSettings = { ...(await getSignupSettings(db)), enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix };
+    const prev = await getSignupSettings(db);
+    const next: SignupSettings = { enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix, terms: b.terms ?? prev.terms };
     await saveSignupSettings(db, next);
     await audit(db, req, 'signup.settings', null, true, { enabled: b.enabled, freeDomainSuffix: b.freeDomainSuffix });
     return next;
@@ -346,6 +359,7 @@ export async function accountRoutes(app: FastifyInstance) {
         email: z.string().email().max(200).nullable().optional(),
         notes: z.string().trim().max(500).nullable().optional(),
         password: z.string().max(256).optional(),
+        expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
       }),
       req.body,
     );
@@ -358,6 +372,7 @@ export async function accountRoutes(app: FastifyInstance) {
       if (!policy.ok) throw badRequest(policy.errors.join('. '));
       hash = await hashPassword(b.password);
     }
+    if (b.expiresAt !== undefined) await db.query('UPDATE accounts SET expires_at = $2::timestamptz WHERE id = $1', [id, b.expiresAt]);
     await db.transaction(async (tx) => {
       if (b.planId || b.notes !== undefined) {
         await tx.query(
@@ -469,10 +484,118 @@ export async function accountRoutes(app: FastifyInstance) {
     await syncDns(app, actor(req)).catch(() => {});
     // 4) La cuenta y su usuario.
     await db.query('DELETE FROM accounts WHERE id = $1', [id]);
-    await db.query('DELETE FROM users WHERE id = $1', [acc.userId]);
+    // El usuario se conserva mientras le queden otros servicios.
+    await db.query('DELETE FROM users WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = $1)', [acc.userId]);
     await audit(db, req, 'accounts.delete', acc.username);
     return { ok: true };
   });
+
+  // ───────────── Solicitudes de contratación ─────────────
+
+  r.get('/orders', 'accounts:read', async (): Promise<OrderDTO[]> => {
+    const res = await db.query<{
+      id: string; account_id: string; status: OrderDTO['status']; amount_cents: number; currency: string; domain: string | null;
+      plan_name: string; billing_period: 'monthly' | 'yearly'; username: string; full_name: string | null; email: string | null; created_at: Date; decided_at: Date | null;
+    }>(
+      `SELECT o.id, o.account_id, o.status, o.amount_cents, o.currency, o.domain, p.name AS plan_name, p.billing_period, u.username, u.full_name, u.email, o.created_at, o.decided_at
+         FROM orders o JOIN plans p ON p.id = o.plan_id JOIN accounts a ON a.id = o.account_id JOIN users u ON u.id = a.user_id
+        WHERE o.amount_cents > 0 ORDER BY (o.status = 'pending') DESC, o.created_at DESC LIMIT 200`,
+    );
+    return res.rows.map((o) => ({
+      id: o.id, accountId: o.account_id, status: o.status, amountCents: o.amount_cents, currency: o.currency, domain: o.domain,
+      planName: o.plan_name, billingPeriod: o.billing_period, username: o.username, fullName: o.full_name, email: o.email,
+      createdAt: iso(o.created_at)!, decidedAt: iso(o.decided_at),
+    }));
+  });
+
+  const pendingOrder = async (id: string) => {
+    const o = (await db.query<{ account_id: string; user_id: string; username: string; plan_name: string }>(
+      `SELECT o.account_id, a.user_id, u.username, p.name AS plan_name FROM orders o JOIN accounts a ON a.id = o.account_id JOIN users u ON u.id = a.user_id JOIN plans p ON p.id = o.plan_id
+        WHERE o.id = $1 AND o.status = 'pending'`,
+      [id],
+    )).rows[0];
+    if (!o) throw conflict('La solicitud no existe o ya se resolvió');
+    return o;
+  };
+
+  r.post('/orders/:id/approve', 'accounts:write', async (req) => {
+    const o = await pendingOrder(uuidParam(req));
+    const { siteError } = await activateAccount(app, req, o.account_id, 'manual');
+    await audit(db, req, 'orders.approve', o.username, true, { plan: o.plan_name });
+    return { ok: true, siteError };
+  });
+
+  r.post('/orders/:id/reject', 'accounts:write', async (req) => {
+    const id = uuidParam(req);
+    const b = parse(z.object({ reason: z.string().trim().max(200).optional() }), req.body ?? {});
+    const o = await pendingOrder(id);
+    await db.query("UPDATE orders SET status = 'cancelled', decided_at = now() WHERE id = $1", [id]);
+    await db.query('INSERT INTO user_notices (user_id, message) VALUES ($1, $2)', [o.user_id, `Su solicitud del plan ${o.plan_name} fue rechazada.${b.reason ? ` Motivo: ${b.reason}` : ''}`]);
+    await audit(db, req, 'orders.reject', o.username, true, { plan: o.plan_name, reason: b.reason });
+    return { ok: true };
+  });
+
+  // ───────────── Servicios contratados por el cliente ─────────────
+
+  r.get('/my/services', 'my:use', async (req): Promise<MyServicesDTO> => {
+    const u = (await db.query<{ username: string; full_name: string | null; email: string | null; created_at: Date }>('SELECT username, full_name, email, created_at FROM users WHERE id = $1', [req.user!.id])).rows[0]!;
+    const res = await db.query<{
+      id: string; plan_id: string; plan_name: string; status: ServiceDTO['status']; suspended_reason: string | null; price_cents: number; currency: string;
+      billing_period: 'monthly' | 'yearly'; created_at: Date; expires_at: Date | null; domains: string[];
+      order_status: 'pending' | 'paid' | 'cancelled' | null; order_at: Date | null; order_amount: number | null;
+    }>(
+      `SELECT a.id, p.id AS plan_id, p.name AS plan_name, a.status, a.suspended_reason, p.price_cents, p.currency, p.billing_period, a.created_at, a.expires_at,
+              COALESCE((SELECT array_agg(s.domain ORDER BY s.domain) FROM sites s WHERE s.account_id = a.id), '{}') AS domains,
+              o.status AS order_status, o.created_at AS order_at, o.amount_cents AS order_amount
+         FROM accounts a JOIN plans p ON p.id = a.plan_id
+         LEFT JOIN LATERAL (SELECT status, created_at, amount_cents FROM orders WHERE account_id = a.id ORDER BY created_at DESC LIMIT 1) o ON true
+        WHERE a.user_id = $1 ORDER BY a.created_at`,
+      [req.user!.id],
+    );
+    return {
+      account: { username: u.username, fullName: u.full_name, email: u.email, createdAt: iso(u.created_at)! },
+      services: res.rows.map((s) => ({
+        id: s.id, planId: s.plan_id, planName: s.plan_name, status: s.status, suspendedReason: s.suspended_reason, domains: s.domains ?? [],
+        priceCents: s.price_cents, currency: s.currency, billingPeriod: s.billing_period, contractedAt: iso(s.created_at)!, expiresAt: iso(s.expires_at),
+        order: s.order_status ? { status: s.order_status, createdAt: iso(s.order_at!)!, amountCents: s.order_amount! } : null,
+        current: s.id === req.user!.accountId,
+      })),
+    };
+  });
+
+  r.post('/my/services/:id/select', 'my:use', async (req) => {
+    const id = uuidParam(req);
+    if (!(await db.query('SELECT 1 FROM accounts WHERE id = $1 AND user_id = $2', [id, req.user!.id])).rows.length) throw notFound('Servicio');
+    await db.query('UPDATE sessions SET account_id = $2 WHERE id = $1', [req.session!.id, id]);
+    return { ok: true };
+  });
+
+  r.post(
+    '/my/services',
+    'my:use',
+    async (req, reply) => {
+      const b = parse(z.object({ planId: z.string().uuid(), domain: domainSchema.optional().or(z.literal('').transform(() => undefined)) }).strict(), req.body);
+      if (!(await getSignupSettings(db)).enabled) throw new HttpError(403, 'SIGNUP_DISABLED', 'La contratación en línea no está disponible por ahora');
+      const plan = (await db.query<{ id: string; name: string; price_cents: number; currency: string }>('SELECT id, name, price_cents, currency FROM plans WHERE public AND id = $1', [b.planId])).rows[0];
+      if (!plan) throw notFound('Plan');
+      const mine = (await db.query<{ plan_id: string; status: string; price_cents: number }>('SELECT a.plan_id, a.status, p.price_cents FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.user_id = $1', [req.user!.id])).rows;
+      if (plan.price_cents === 0 && mine.some((m) => m.plan_id === plan.id)) throw conflict('Ya tiene un servicio con ese plan gratuito');
+      if (mine.filter((m) => m.status === 'pending_payment').length >= 3) throw conflict('Tiene demasiadas solicitudes pendientes; espere a que se resuelvan');
+      const domain = await serviceDomain(db, req.user!.username.toLowerCase().replace(/[^a-z0-9-]/g, '-'), b.domain);
+      const service = await createService(db, req.user!.id, req.user!.username, plan, domain);
+      await audit(db, req, 'services.contract', req.user!.username, true, { plan: plan.name, domain });
+      let siteError: string | null = null;
+      if (service.free) {
+        try {
+          await app.createSite(req, { domain, type: 'php' }, service.accountId);
+        } catch (e) {
+          siteError = e instanceof Error ? e.message : String(e);
+        }
+      }
+      return reply.status(201).send({ id: service.accountId, status: service.free ? 'active' : 'pending_payment', domain, siteError });
+    },
+    { rateLimit: { max: 10, timeWindow: '1 hour' } },
+  );
 
   // ───────────── Resumen para el titular de la cuenta (estilo cPanel) ─────────────
 

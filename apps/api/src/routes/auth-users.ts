@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { checkPasswordPolicy, PANEL_USER_RE, permissionsFor, STAFF_ROLES, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
 import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
 import { dummyVerify, hashPassword, verifyPassword } from '../lib/password.js';
-import { audit, createSession, iso, SESSION_COOKIE, sessionCookie } from '../lib/services.js';
+import { audit, createSession, fromPortal, iso, cookieName, sessionCookie } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
 import { router, uuidParam } from './helpers.js';
 
@@ -71,10 +71,12 @@ export async function authRoutes(app: FastifyInstance) {
         }
         return fail(ok ? 'cuenta desactivada' : 'contraseña incorrecta');
       }
+      // El portal público es solo para clientes; el personal entra por el panel. Mismo mensaje: no revela nada.
+      if (fromPortal(req) && u.role !== 'client') return fail('el personal no entra por el portal público');
       // La contraseña no basta: la sesión es provisional y los contadores solo se reinician al
       // completar el segundo factor.
       const { token, csrfToken } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
-      reply.setCookie(SESSION_COOKIE, token, sessionCookie(app.cfg));
+      reply.setCookie(cookieName(req), token, sessionCookie(app.cfg));
       req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountStatus: null };
       await audit(db, req, 'auth.login', u.username, true, { step: 'contraseña' });
       return { ok: true, mfa: u.totp_enabled_at ? 'verify' : 'setup', csrfToken, mustChangePassword: u.must_change_password };
@@ -87,7 +89,7 @@ export async function authRoutes(app: FastifyInstance) {
     'authenticated',
     async (req, reply) => {
       await db.query('DELETE FROM sessions WHERE id = $1', [req.session!.id]);
-      reply.clearCookie(SESSION_COOKIE, { path: '/' });
+      reply.clearCookie(cookieName(req), { path: '/' });
       await audit(db, req, 'auth.logout', req.user!.username);
       return { ok: true };
     },
@@ -104,8 +106,19 @@ export async function authRoutes(app: FastifyInstance) {
         mfa === 'ok'
           ? (await db.query<{ id: string; message: string; created_at: Date }>('SELECT id, message, created_at FROM user_notices WHERE user_id = $1 AND read_at IS NULL ORDER BY created_at DESC LIMIT 10', [req.user!.id])).rows
           : [];
+      const service = req.user!.accountId
+        ? (
+            await db.query<{ id: string; status: 'active' | 'suspended' | 'pending_payment'; plan_name: string; domain: string | null }>(
+              `SELECT a.id, a.status, p.name AS plan_name,
+                      (SELECT domain FROM sites s WHERE s.account_id = a.id ORDER BY (s.kind = 'primary') DESC, s.created_at LIMIT 1) AS domain
+                 FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = $1`,
+              [req.user!.accountId],
+            )
+          ).rows[0]
+        : undefined;
       return {
         user: userDTO(res.rows[0]!),
+        ...(service ? { service: { id: service.id, planName: service.plan_name, domain: service.domain, status: service.status } } : {}),
         mfa,
         notices: notices.map((n) => ({ id: n.id, message: n.message, createdAt: iso(n.created_at)! })),
         // Sin el segundo factor no hay ningún permiso.

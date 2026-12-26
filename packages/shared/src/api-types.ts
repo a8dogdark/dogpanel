@@ -14,6 +14,8 @@ export interface MeDTO {
   /** 'ok' si superó el segundo factor; si no, qué le falta. */
   mfa: 'ok' | 'setup' | 'verify';
   notices: Array<{ id: string; message: string; createdAt: string }>;
+  /** Servicio de hosting que el cliente está administrando en esta sesión. */
+  service?: { id: string; planName: string; domain: string | null; status: AccountStatus };
 }
 
 export interface MfaStatusDTO {
@@ -282,6 +284,8 @@ export interface PlanDTO extends PlanLimits {
   billingPeriod: BillingPeriod;
   /** Visible en la página pública de registro. */
   public: boolean;
+  /** Se resalta en la página pública. */
+  featured: boolean;
   accounts: number;
   createdAt: string;
 }
@@ -294,13 +298,20 @@ export interface PublicPlanDTO extends PlanLimits {
   priceCents: number;
   currency: string;
   billingPeriod: BillingPeriod;
+  featured: boolean;
+  /** Versiones de PHP que podrá usar (las del plan que estén instaladas). */
+  phpAvailable: string[];
+  /** Aplicaciones del instalador incluidas. */
+  apps: string[];
+  mailAvailable: boolean;
 }
 
 export interface SignupSettings {
+  /** Texto que se acepta al registrarse. */
+  terms: string;
   enabled: boolean;
   /** Sufijo del dominio de prueba que se asigna a quien se registra sin dominio (usuario.sufijo). */
   freeDomainSuffix: string;
-  paymentsMode: 'test';
 }
 
 export interface PublicConfigDTO extends SignupSettings {
@@ -309,24 +320,58 @@ export interface PublicConfigDTO extends SignupSettings {
 
 export interface SignupResultDTO {
   username: string;
-  /** Contraseña temporal (se muestra una sola vez; debe cambiarse al primer acceso). */
-  generatedPassword: string;
   domain: string;
   status: AccountStatus;
+  /** Solicitud pendiente de que la administración la confirme (planes de pago). */
   order: { token: string; amountCents: number; currency: string } | null;
   siteError: string | null;
 }
 
+export type OrderStatus = 'pending' | 'paid' | 'cancelled';
+
 export interface PublicOrderDTO {
   token: string;
-  status: 'pending' | 'paid' | 'cancelled';
+  status: OrderStatus;
   planName: string;
   amountCents: number;
   currency: string;
   billingPeriod: BillingPeriod;
   username: string;
   domain: string | null;
-  paymentsMode: 'test';
+}
+
+/** Solicitud de contratación, tal como la gestiona la administración. */
+export interface OrderDTO extends Omit<PublicOrderDTO, 'token'> {
+  id: string;
+  accountId: string;
+  fullName: string | null;
+  email: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+/** Un servicio de hosting contratado por el cliente. */
+export interface ServiceDTO {
+  id: string;
+  planId: string;
+  planName: string;
+  status: AccountStatus;
+  suspendedReason: string | null;
+  domains: string[];
+  priceCents: number;
+  currency: string;
+  billingPeriod: BillingPeriod;
+  contractedAt: string;
+  expiresAt: string | null;
+  /** Última solicitud de contratación de este servicio. */
+  order: { status: OrderStatus; createdAt: string; amountCents: number } | null;
+  /** Es el que se administra ahora. */
+  current: boolean;
+}
+
+export interface MyServicesDTO {
+  account: { username: string; fullName: string | null; email: string | null; createdAt: string };
+  services: ServiceDTO[];
 }
 
 export interface AccountUsage {
@@ -344,6 +389,8 @@ export interface AccountUsage {
 }
 
 export interface AccountDTO {
+  expiresAt: string | null;
+  fullName: string | null;
   id: string;
   userId: string;
   username: string;
@@ -423,6 +470,8 @@ export interface AppCardDTO {
   recommendedExtensions: string[];
   minMemoryMb: number;
   diskMb: number;
+  database: boolean;
+  updatable: boolean;
   enabled: boolean;
   recommended: boolean;
   versions: Array<{ version: string; minPhp: string; belowPhp: string | null }>;
@@ -438,6 +487,7 @@ export interface AppInstallDTO {
   appName: string;
   path: string;
   url: string;
+  adminUrl: string;
   version: string;
   title: string;
   databaseName: string | null;

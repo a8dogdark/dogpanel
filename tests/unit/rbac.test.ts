@@ -31,7 +31,7 @@ describe('RBAC', () => {
     for (const p of [
       'dashboard:read', 'users:read', 'users:write', 'accounts:read', 'accounts:write', 'plans:read', 'plans:write',
       'security:read', 'security:write', 'services:read', 'services:control', 'software:read', 'software:write',
-      'webserver:read', 'webserver:write', 'logs:read', 'audit:read', 'ssl:renew',
+      'webserver:read', 'webserver:write', 'audit:read', 'ssl:renew',
       'backups:restore', 'settings:write',
     ] as const) {
       expect(can('client', p), p).toBe(false);

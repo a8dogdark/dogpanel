@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { Badge, Button, StatusBadge } from './ui';
 
 /** Tareas con registro de instalación. */
-export const LOGGED_TASKS = ['software.install', 'apps.dependencies', 'webapps.install', 'webapps.update'];
+export const LOGGED_TASKS = ['software.install', 'apps.dependencies', 'webapps.install', 'webapps.update', 'updates.check', 'updates.apply'];
 
 const STAGES: Record<OperationStage, string> = {
   preparing: 'Preparando instalación',

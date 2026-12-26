@@ -10,7 +10,7 @@ import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 const phpRange = (v: { minPhp: string; belowPhp: string | null }) => `PHP ${v.minPhp}${v.belowPhp ? ` a anterior a ${v.belowPhp}` : ' o superior'}`;
 
 function generatePassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!@#%+=';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!@#%+';
   return [...crypto.getRandomValues(new Uint32Array(20))].map((n) => chars[n % chars.length]).join('');
 }
 
@@ -94,7 +94,7 @@ function InstallModal({ app, onClose, onStarted }: { app: AppCardDTO; onClose: (
           </Button>
           <Checkbox label="Mostrar" checked={show} onChange={setShow} />
         </div>
-        <Field label="Base de datos (MariaDB)" hint="Una base existente debe estar vacía; se crea un usuario propio para la aplicación.">
+        {app.database && <Field label="Base de datos (MariaDB)" hint="Una base existente debe estar vacía; se crea un usuario propio para la aplicación.">
           {(id) => (
             <Select id={id} value={f.databaseId} onChange={(e) => set({ databaseId: e.target.value })}>
               <option value="">Crear una base nueva</option>
@@ -107,7 +107,8 @@ function InstallModal({ app, onClose, onStarted }: { app: AppCardDTO; onClose: (
                 ))}
             </Select>
           )}
-        </Field>
+        </Field>}
+        {!app.database && <p className="small muted">{app.name} no usa base de datos: el contenido se guarda en archivos.</p>}
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
@@ -139,9 +140,10 @@ function AppTile({ app, write, admin, onInstall, reload }: { app: AppCardDTO; wr
       </div>
       <p className="muted small">{app.description}</p>
       <p className="small">
-        <strong>Requisitos:</strong> {app.versions[0] ? phpRange(app.versions[0]) : '—'}, MariaDB, {app.minMemoryMb} MB de memoria PHP, unos {app.diskMb} MB de disco y las extensiones{' '}
+        <strong>Requisitos:</strong> {app.versions[0] ? phpRange(app.versions[0]) : '—'}, {app.database ? 'MariaDB' : 'sin base de datos'}, {app.minMemoryMb} MB de memoria PHP, unos {app.diskMb} MB de disco y las extensiones{' '}
         {app.extensions.join(', ')}.
       </p>
+      {!app.updatable && <p className="small faint">Se actualiza con el método propio de {app.name}, no desde el panel.</p>}
       <p className="small muted">
         Dominios compatibles: {app.sites.filter((s) => !s.phpVersion || (app.versions[0] && phpSupported(s.phpVersion, app.versions[0]))).map((s) => s.domain).join(', ') || 'ninguno con PHP compatible'}
       </p>
@@ -207,6 +209,11 @@ function InstalledRow({ i, write, reload }: { i: AppInstallDTO; write: boolean; 
         <a href={i.url} target="_blank" rel="noreferrer">
           {i.url}
         </a>
+        <div className="small">
+          <a href={i.adminUrl} target="_blank" rel="noreferrer">
+            Administración
+          </a>
+        </div>
         {i.error && <div className="small field__error">{i.error}</div>}
       </td>
       <td>

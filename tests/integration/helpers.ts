@@ -63,6 +63,7 @@ export async function startApi() {
     cookieSecure: false,
     schedulerEnabled: false,
     mfaKey: randomBytes(32),
+    signupMinFillMs: 0,
   });
   await migrate(db, config.migrationsDir);
   await db.query("INSERT INTO users (username, role, password_hash) VALUES ('admin', 'admin', $1)", [await hashPassword(ADMIN_PW)]);

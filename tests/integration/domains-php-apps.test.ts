@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { APP_IDS } from '@dogpanel/shared';
 import { ADMIN_PW, authed, login, startApi, type Session } from './helpers';
 
 /** Tipos de dominio, límites de PHP por plan y servidor, y permisos del instalador. */
@@ -142,11 +143,12 @@ describe('PHP por dominio', () => {
 describe('instalador de aplicaciones', () => {
   it('el cliente solo ve las de su plan y no administra el catálogo', async () => {
     const list = await ok<Array<{ id: string; sites: Array<{ domain: string }> }>>(ana, 'GET', '/apps');
-    expect(list.map((a) => a.id)).toEqual(['wordpress', 'joomla']);
+    const all = APP_IDS.filter((a) => a !== 'nextcloud');
+    expect(list.map((a) => a.id)).toEqual(all);
     expect(list[0]!.sites.map((x) => x.domain)).toEqual(['ana.test', 'otro-ana.test']);
     expect((await call(ana, 'PATCH', '/apps/catalog/joomla', { enabled: false })).statusCode).toBe(403);
     await ok(admin, 'PATCH', '/apps/catalog/joomla', { enabled: false });
-    expect((await ok<Array<{ id: string }>>(ana, 'GET', '/apps')).map((a) => a.id)).toEqual(['wordpress']);
+    expect((await ok<Array<{ id: string }>>(ana, 'GET', '/apps')).map((a) => a.id)).toEqual(all.filter((a) => a !== 'joomla'));
   });
 
   it('rechaza sitios ajenos, carpetas peligrosas y contraseñas débiles', async () => {
@@ -163,7 +165,9 @@ describe('registro público', () => {
   it('crea la cuenta con su dominio principal y explica los errores', async () => {
     await ok(admin, 'PUT', '/signup-settings', { enabled: true, freeDomainSuffix: 'prueba.test' });
     const planId = (await ok<{ id: string }>(admin, 'POST', '/plans', { name: 'Gratis', public: true, maxSites: 1 })).id;
-    const signup = (body: object) => ctx.app.inject({ method: 'POST', url: '/api/public/signup', payload: body, remoteAddress: '10.9.9.9' });
+    const formToken = (await ctx.app.inject({ method: 'GET', url: '/api/public/config' })).json().formToken;
+    const full = { fullName: 'Nina Pruebas', password: PW, passwordConfirm: PW, acceptTerms: true, formToken };
+    const signup = (body: object) => ctx.app.inject({ method: 'POST', url: '/api/public/signup', payload: { ...full, ...body }, remoteAddress: '10.9.9.9' });
     // Los datos mal escritos no consumen el cupo de cuentas por hora.
     for (let i = 0; i < 6; i++) expect((await signup({ planId, username: 'nina', email: 'mal' })).statusCode).toBe(422);
     const r = await signup({ planId, username: 'nina', email: 'nina@prueba.test', role: 'admin' });

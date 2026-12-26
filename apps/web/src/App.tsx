@@ -17,12 +17,13 @@ import { CronPage } from './pages/Cron';
 import { LogsPage } from './pages/Logs';
 import { MailPage } from './pages/Mail';
 import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
+import { UpdatesPage } from './pages/Updates';
 import { SecurityPage } from './pages/Security';
 import { UsersPage } from './pages/Users';
 import { AccountsPage } from './pages/Accounts';
 import { PlansPage } from './pages/Plans';
 import { ClientHomePage } from './pages/ClientHome';
-import { CheckoutPage, PublicHome, SignupPage, SignupWithSession } from './pages/Public';
+import { OrderPage, PublicHome, SignupPage, SignupWithSession, TermsPage } from './pages/Public';
 import { InstallerPage } from './pages/Installer';
 import { PhpPage } from './pages/Php';
 import { SettingsPage, TasksPage } from './pages/Settings';
@@ -43,12 +44,14 @@ export function App() {
       <Routes>
         <Route path="/" element={<PublicHome />} />
         <Route path="/registro" element={<SignupPage />} />
-        <Route path="/pago/:token" element={<CheckoutPage />} />
+        <Route path="/pago/:token" element={<OrderPage />} />
+        <Route path="/terminos" element={<TermsPage />} />
         <Route path="*" element={<LoginPage />} />
       </Routes>
     );
   }
   // Sin superar el segundo factor no hay ninguna sección (la API también lo impide).
+  if (pathname === '/terminos') return <TermsPage />;
   if (me.mfa !== 'ok') return <MfaPage />;
   if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
   // Con una sesión abierta no se puede registrar otra cuenta: se explica, sin redirigir en silencio.
@@ -57,7 +60,7 @@ export function App() {
   if (pathname.startsWith('/pago/')) {
     return (
       <Routes>
-        <Route path="/pago/:token" element={<CheckoutPage />} />
+        <Route path="/pago/:token" element={<OrderPage />} />
       </Routes>
     );
   }
@@ -84,6 +87,7 @@ export function App() {
     ['/services', 'services:read', <ServicesPage />],
     ['/security', 'security:read', <SecurityPage />],
     ['/software', 'software:read', <SoftwarePage />],
+    ['/updates', 'software:read', <UpdatesPage />],
     ['/users', 'users:read', <UsersPage />],
     ['/settings', 'dashboard:read', <SettingsPage />],
   ];

@@ -64,6 +64,7 @@ const CLIENT: Permission[] = [
   'sftp:read', 'sftp:write',
   'backups:read', 'backups:write',
   'cron:read', 'cron:write',
+  'logs:read',
 ];
 
 export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {

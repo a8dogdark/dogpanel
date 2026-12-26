@@ -28,7 +28,7 @@ export type SiteFsOp =
   | { op: 'fixPermissions'; path: string }
   | { op: 'stage'; path: string }
   | { op: 'deploy'; from: string; path: string; overwrite: boolean; skip: string[] }
-  | { op: 'hashTree'; path: string; skip: string[] }
+  | { op: 'hashTree'; path: string; skip: string[]; algorithm?: 'md5' | 'sha256' }
   | { op: 'purge'; path: string; keep: string[] }
   | { op: 'emptiness'; path: string };
 
@@ -278,7 +278,7 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
           const r = rel ? `${rel}/${e.name}` : e.name;
           if (skip.has(r)) continue;
           if (e.isDirectory()) await walk(r);
-          else if (e.isFile()) files[r] = createHash('sha256').update(await fs.readFile(path.join(base, r))).digest('hex');
+          else if (e.isFile()) files[r] = createHash(q.algorithm ?? 'sha256').update(await fs.readFile(path.join(base, r))).digest('hex');
         }
       };
       await walk('');

@@ -33,7 +33,8 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   const [price, setPrice] = useState(plan ? String(plan.priceCents / 100) : '0');
   const [currency, setCurrency] = useState(plan?.currency ?? 'USD');
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>(plan?.billingPeriod ?? 'monthly');
-  const [isPublic, setIsPublic] = useState(plan?.public ?? false);
+  const [isPublic, setIsPublic] = useState(plan?.public ?? true);
+  const [featured, setFeatured] = useState(plan?.featured ?? false);
   const [limits, setLimits] = useState<Record<LimitKey, string>>(() =>
     Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null ? '' : plan?.[k] === undefined ? (k === 'maxApps' ? '0' : '') : String(plan[k])])) as Record<LimitKey, string>,
   );
@@ -53,7 +54,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
     try {
       const cents = Math.round(Number(price.replace(',', '.')) * 100);
       if (!Number.isFinite(cents) || cents < 0) throw new Error('Precio inválido');
-      const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, public: isPublic };
+      const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, public: isPublic, featured };
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
       body.disabledFeatures = disabled;
       body.phpVersions = phpVersions;
@@ -90,6 +91,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
         </div>
         <div className="field">
           <Checkbox label="Mostrar este plan en la página pública de registro" checked={isPublic} onChange={setIsPublic} />
+          <Checkbox label="Destacar este plan en la página pública" checked={featured} onChange={setFeatured} />
         </div>
         <div className="grid grid--2">
           {LIMIT_FIELDS.map(([k, label]) => (
@@ -166,18 +168,20 @@ function SignupCard() {
   const q = useQuery<SignupSettings>('/signup-settings');
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [suffix, setSuffix] = useState<string | null>(null);
+  const [terms, setTerms] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   if (!q.data) return q.error ? <ErrorBox error={q.error} onRetry={q.reload} /> : <Loading />;
   const en = enabled ?? q.data.enabled;
   const suf = suffix ?? q.data.freeDomainSuffix;
+  const text = terms ?? q.data.terms;
   const write = can('plans:write');
 
   async function save() {
     setBusy(true);
     setMsg(null);
     try {
-      await api.put('/signup-settings', { enabled: en, freeDomainSuffix: suf });
+      await api.put('/signup-settings', { enabled: en, freeDomainSuffix: suf, terms: text });
       await q.reload();
       setMsg({ ok: true, text: 'Guardado' });
     } catch (ex) {
@@ -190,7 +194,7 @@ function SignupCard() {
   return (
     <Card title="Registro público" icon="globe">
       <p className="small muted">
-        Cuando está activo, quien visite la dirección del panel sin iniciar sesión ve los planes marcados como públicos y puede registrarse. Si el plan es gratis, la cuenta se crea al instante; si es de pago, queda pendiente hasta el pago.
+        La portada pública muestra siempre los planes marcados como públicos. Con el registro activo, además, el visitante puede contratarlos: los gratuitos se activan al instante y los de pago quedan pendientes de su aprobación.
       </p>
       <div className="field">
         <Checkbox label="Permitir que los visitantes se registren" checked={en} onChange={write ? setEnabled : () => undefined} />
@@ -198,7 +202,10 @@ function SignupCard() {
       <Field label="Dominio de prueba para quien se registra sin dominio" hint={`Se asigna usuario.${suf}. Solo para pruebas: ese dominio no existe en internet.`}>
         {(id) => <Input id={id} value={suf} onChange={(e) => setSuffix(e.target.value)} disabled={!write} />}
       </Field>
-      <Alert level="info">Pagos en modo de pruebas: el botón de pago es simulado y no se cobra nada. Para cobrar de verdad hay que conectar una pasarela de pago.</Alert>
+      <Field label="Términos y condiciones" hint="Es el texto que el cliente acepta al registrarse. Revíselo antes de abrir el registro.">
+        {(id) => <textarea id={id} className="input" rows={8} value={text} onChange={(e) => setTerms(e.target.value)} disabled={!write} />}
+      </Field>
+      <Alert level="info">No hay pasarela de pago: las solicitudes de planes de pago quedan pendientes hasta que las apruebe en «Cuentas».</Alert>
       {msg && <Alert level={msg.ok ? 'info' : 'error'}>{msg.text}</Alert>}
       {write && (
         <Button variant="primary" loading={busy} onClick={() => void save()}>

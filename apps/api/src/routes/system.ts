@@ -12,12 +12,13 @@ import {
   type AlertDTO,
   type AuditEntryDTO,
   type DashboardDTO,
+  type LogSource,
   type MetricSampleDTO,
   type ServiceStatus,
   type SystemMetrics,
 } from '@dogpanel/shared';
 import { NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS, type VersionsDTO } from '@dogpanel/shared';
-import { planFeatures } from '../lib/hosting.js';
+import { applySiteById, planFeatures } from '../lib/hosting.js';
 import { notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask, taskRow } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
@@ -150,13 +151,27 @@ export async function systemRoutes(app: FastifyInstance) {
 
   // ───────────── Logs ─────────────
 
-  r.get('/logs/sources', 'logs:read', async () => app.agent.call('logs.sources', {}));
+  /** Los registros de sus sitios, nombrados por dominio; el personal ve además los del servidor. */
+  async function logSources(req: FastifyRequest): Promise<LogSource[]> {
+    const all = await app.agent.call<LogSource[]>('logs.sources', {});
+    const scope = scopeOf(req);
+    if (!scope) return all;
+    const own = new Map((await db.query<{ slug: string; domain: string }>('SELECT slug, domain FROM sites WHERE account_id = $1', [scope])).rows.map((x) => [x.slug, x.domain]));
+    return all.flatMap((source) => {
+      const m = /^site:([a-z0-9-]+):/.exec(source.id);
+      const domain = m && own.get(m[1]!);
+      return domain ? [{ ...source, label: source.label.replace(m[1]!, domain) }] : [];
+    });
+  }
+
+  r.get('/logs/sources', 'logs:read', async (req) => logSources(req));
 
   r.get('/logs/read', 'logs:read', async (req) => {
     const q = parse(
       z.object({ source: z.string().regex(/^[a-z0-9:._-]{1,80}$/), lines: z.coerce.number().int().min(1).max(LOG_LINES_MAX).default(200) }),
       req.query,
     );
+    if (scopeOf(req) && !(await logSources(req)).some((x) => x.id === q.source)) throw notFound('Registro');
     return app.agent.call('logs.read', q, { timeoutMs: 30_000 });
   });
 
@@ -225,6 +240,17 @@ export async function systemRoutes(app: FastifyInstance) {
     return { ...out, memoryMb: 0, arch: '', components: Object.fromEntries(Object.entries(out.components).filter(([k]) => ['DBADMIN', 'DNS', 'MAIL'].includes(k))) };
   });
 
+  /**
+   * Los sitios creados antes de instalar PHP (un cliente puede registrarse antes) no tienen todavía
+   * quien los atienda: al instalarlo se vuelven a aplicar.
+   */
+  const thenReapplyPhp = async (who: string, work: Promise<unknown>) => {
+    const result = await work;
+    const sites = await db.query<{ id: string }>("SELECT id FROM sites WHERE type IN ('php','wordpress','laravel')");
+    for (const s of sites.rows) await applySiteById(app, s.id, who).catch(() => {});
+    return result;
+  };
+
   r.post('/versions/node', 'software:write', async (req) => {
     const b = parse(z.object({ version: z.enum(NODE_VERSIONS) }), req.body);
     await audit(db, req, 'software.node', b.version);
@@ -238,7 +264,7 @@ export async function systemRoutes(app: FastifyInstance) {
     const b = parse(z.object({ version: z.enum(PHP_EXTRA_VERSIONS), extensions: z.array(z.enum(PHP_EXTENSIONS)).max(20).default([]) }), req.body);
     await audit(db, req, 'software.php', b.version, true, { extensions: b.extensions });
     const taskId = await runTask(db, { type: 'software.install', title: `Instalar PHP ${b.version}`, createdBy: actor(req) }, (operationId) =>
-      app.agent.call('versions.phpInstall', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) }),
+      thenReapplyPhp(actor(req), app.agent.call('versions.phpInstall', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) })),
     );
     return { taskId };
   });
@@ -246,9 +272,10 @@ export async function systemRoutes(app: FastifyInstance) {
   r.post('/software/install', 'software:write', async (req) => {
     const b = parse(z.object({ component: z.string().regex(/^[a-z0-9.-]{1,40}$/) }), req.body);
     await audit(db, req, 'software.install', b.component);
-    const taskId = await runTask(db, { type: 'software.install', title: `Instalar ${b.component}`, createdBy: actor(req) }, (operationId) =>
-      app.agent.call('software.install', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) }),
-    );
+    const taskId = await runTask(db, { type: 'software.install', title: `Instalar ${b.component}`, createdBy: actor(req) }, (operationId) => {
+      const work = app.agent.call('software.install', { ...b, operationId }, { timeoutMs: 3_600_000, actor: actor(req) });
+      return b.component === 'php' ? thenReapplyPhp(actor(req), work) : work;
+    });
     return { taskId };
   });
 

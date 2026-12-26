@@ -38,6 +38,14 @@ export const sessionCookie = (cfg: { cookieSecure: boolean; sessionTtlHours: num
 
 export const SESSION_COOKIE = 'dp_session';
 
+/**
+ * Petición llegada por el portal público (puerto 443). Nginx escribe la cabecera en ese servidor y la
+ * borra en el del panel. Allí solo se admiten cuentas de cliente: la administración no se publica.
+ */
+export const fromPortal = (req: Pick<FastifyRequest, 'headers'>): boolean => req.headers['x-dogpanel-portal'] === 'public';
+/** Las cookies no distinguen puertos: sin nombres distintos, una sesión pisaría a la otra. */
+export const cookieName = (req: Pick<FastifyRequest, 'headers'>): string => (fromPortal(req) ? 'dp_portal' : SESSION_COOKIE);
+
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -80,7 +88,12 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
   }>(
     `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, s.mfa_ok, u.totp_enabled_at IS NOT NULL AS enrolled, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active,
             a.id AS account_id, a.status AS account_status
-       FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN accounts a ON a.user_id = u.id WHERE s.id = $1`,
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       LEFT JOIN LATERAL (
+         -- El servicio elegido en la sesión; si no, el primero activo.
+         SELECT id, status FROM accounts WHERE user_id = u.id
+          ORDER BY (id = s.account_id) DESC NULLS LAST, (status = 'active') DESC, created_at LIMIT 1
+       ) a ON true WHERE s.id = $1`,
     [id],
   );
   const s = r.rows[0];

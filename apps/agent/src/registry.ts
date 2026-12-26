@@ -14,6 +14,7 @@ import * as backups from './handlers/backups.js';
 import * as cl from './handlers/cron-logs.js';
 import * as sec from './handlers/security-software.js';
 import * as php from './handlers/php.js';
+import * as updates from './handlers/updates.js';
 import * as webapps from './handlers/webapps.js';
 import { readEvents } from './operations.js';
 
@@ -48,6 +49,9 @@ export const HANDLERS: Registry = {
   'nginx.reload': (ctx) => sites.nginxReload(ctx),
   'nginx.status': (ctx) => sites.nginxStatus(ctx),
   'apps.control': (ctx, p) => sites.appControl(ctx, p),
+  'updates.check': (ctx) => updates.check(ctx),
+  'updates.preview': (ctx, p) => updates.preview(ctx, p),
+  'updates.apply': (ctx, p) => updates.apply(ctx, p),
   'webapps.versions': (ctx, p) => webapps.versions(ctx, p),
   'webapps.install': (ctx, p) => webapps.install(ctx, p),
   'webapps.status': (ctx, p) => webapps.status(ctx, p),
@@ -108,7 +112,7 @@ export const HANDLERS: Registry = {
 
 /** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
 export const READ_ONLY_ACTIONS = new Set<AgentAction>([
-  'agent.ping', 'webapps.versions', 'webapps.status', 'php.extensions', 'php.probe', 'db.tableCount', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
+  'agent.ping', 'updates.check', 'updates.preview', 'webapps.versions', 'webapps.status', 'php.extensions', 'php.probe', 'db.tableCount', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
   'security.fail2ban', 'software.detect', 'ops.read',

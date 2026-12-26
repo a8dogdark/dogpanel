@@ -1,3 +1,4 @@
+import { packageListSchema } from './updates.js';
 import { z } from 'zod';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
@@ -91,11 +92,16 @@ export const AGENT_ACTIONS = {
       adminUser: appAdminUserSchema,
       adminPassword: appAdminPasswordSchema,
       adminEmail: z.string().email().max(200),
-      db: z.object({ name: dbIdentSchema, username: dbIdentSchema, password: servicePasswordSchema }).strict(),
+      db: z.object({ name: dbIdentSchema, username: dbIdentSchema, password: servicePasswordSchema }).strict().nullable(),
+      adminDir: z.string().regex(/^admin-[a-z0-9]{8}$/).nullable().default(null),
       account: accountLimitsSchema.nullable().default(null),
       memoryMb: z.number().int().min(32).max(1024),
     })
     .strict(),
+  // Actualizaciones del sistema: solo nombres de paquete; el agente decide la orden.
+  'updates.check': z.object({ operationId }).strict(),
+  'updates.preview': z.object({ packages: packageListSchema }).strict(),
+  'updates.apply': z.object({ operationId, packages: packageListSchema }).strict(),
   'webapps.versions': z.object({ app: z.enum(APP_IDS) }).strict(),
   'webapps.status': z.object({ slug: slugSchema, id: z.string().uuid(), docRoot: docRootSchema, path: appPathSchema, app: z.enum(APP_IDS) }).strict(),
   'webapps.update': z
@@ -110,6 +116,7 @@ export const AGENT_ACTIONS = {
       phpVersion: z.string().regex(PHP_VERSION_RE),
       account: accountLimitsSchema.nullable().default(null),
       overwriteModified: z.boolean().default(false),
+      siteUrl: z.string().url().max(300),
     })
     .strict(),
   'webapps.remove': z.object({ slug: slugSchema, id: z.string().uuid(), docRoot: docRootSchema, path: appPathSchema, app: z.enum(APP_IDS), deleteFiles: z.boolean() }).strict(),

@@ -201,7 +201,7 @@ export function SecurityNotices() {
   if (!me?.notices?.length) return null;
   return (
     <div className="mb">
-      <Alert level="warning" title="Avisos de seguridad">
+      <Alert level="warning" title="Avisos">
         {me.notices.map((n) => (
           <div key={n.id}>{n.message}</div>
         ))}

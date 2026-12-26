@@ -325,6 +325,11 @@ render_public_server() {
   listen="    listen ${port}${ssl} default_server;"
   [[ "${NET_IPV6_STACK:-0}" == 1 ]] && listen+=$'\n'"    listen [::]:${port}${ssl} default_server;"
   [[ "$tls" != 1 || -z "${H2_ON}" ]] || listen+=$'\n'"${H2_ON}"
+  if [[ "$tls" == 1 ]]; then
+    render "${TPL_DIR}/nginx-portal.conf" "$dest" "LISTEN=${listen}" "TLS=${tlsconf}" "PREFIX=${DP_PREFIX}" \
+      "API_PORT=${API_PORT}" "MAX_UPLOAD_MB=$(( ${MAX_UPLOAD_MB:-50} + 5 ))"
+    return
+  fi
   render "${TPL_DIR}/nginx-public.conf" "$dest" "LISTEN=${listen}" "TLS=${tlsconf}" "PREFIX=${DP_PREFIX}" \
     "PANEL_PORT=${PANEL_PORT}" "HTTPS_PORT=${https}" "API_GUARD=${guard}" "API_PORT=${API_PORT}"
 }

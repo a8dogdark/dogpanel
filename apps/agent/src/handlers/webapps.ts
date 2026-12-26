@@ -29,19 +29,89 @@ async function fetchText(ctx: Ctx, url: string): Promise<string> {
 }
 
 const joomlaUrl = (v: string) => `https://github.com/joomla/joomla-cms/releases/download/${v}/Joomla_${v}-Stable-Full_Package.tar.gz`;
+const PRESTASHOP_API = 'https://api.prestashop-project.org/prestashop';
+const DRUPAL_HISTORY = 'https://updates.drupal.org/release-history/drupal/current';
+const WOO_INFO = 'https://api.wordpress.org/plugins/info/1.0/woocommerce.json';
+const WOO_PLUGIN = 'wp-content/plugins/woocommerce';
 
-function sourceOf(app: AppId, version: string): AppVersion {
-  const branch = app === 'wordpress' ? version.split('.').slice(0, 2).join('.') : version.split('.')[0]!;
+/** Aplicaciones publicadas en GitHub: repositorio, rama principal admitida y nombre del paquete. */
+const GITHUB: Partial<Record<AppId, { repo: string; major?: number; count: number; asset?: (v: string) => string }>> = {
+  joomla: { repo: 'joomla/joomla-cms', count: 2, asset: (v) => path.basename(joomlaUrl(v)) },
+  nextcloud: { repo: 'nextcloud-releases/server', count: 3 },
+  classicpress: { repo: 'ClassicPress/ClassicPress-release', count: 2 },
+  opencart: { repo: 'opencart/opencart', major: 4, count: 1, asset: (v) => `opencart-${v}.zip` },
+  grav: { repo: 'getgrav/grav', major: 2, count: 1, asset: (v) => `grav-admin-v${v}.zip` },
+};
+
+interface PrestashopRelease {
+  version: string;
+  distribution: string;
+  stability: string;
+  zip_download_url: string;
+  zip_md5: string;
+  php_min_version: string;
+  php_max_version: string;
+}
+
+async function prestashopReleases(ctx: Ctx): Promise<PrestashopRelease[]> {
+  const all = JSON.parse(await fetchText(ctx, PRESTASHOP_API)) as PrestashopRelease[];
+  return all.filter((r) => r.distribution === 'classic' && r.stability === 'stable' && r.zip_download_url.startsWith('https://api.prestashop-project.org/assets/'));
+}
+
+interface DrupalRelease {
+  version: string;
+  md5: string;
+}
+
+/** Versiones estables y publicadas. Solo la rama 11: la 12 cambia la disposición de las carpetas. */
+async function drupalReleases(ctx: Ctx): Promise<DrupalRelease[]> {
+  const xml = await fetchText(ctx, DRUPAL_HISTORY);
+  const out: DrupalRelease[] = [];
+  for (const [, release] of xml.matchAll(/<release>([\s\S]*?)<\/release>/g)) {
+    const version = /<version>(11\.\d+\.\d+)<\/version>/.exec(release!)?.[1];
+    const md5 = /drupal-11\.\d+\.\d+\.tar\.gz<\/url>[\s\S]*?<md5>([a-f0-9]{32})<\/md5>/.exec(release!)?.[1];
+    if (version && md5) out.push({ version, md5 });
+  }
+  return out;
+}
+
+function sourceOf(app: AppId, version: string, extra: { url?: string; belowPhp?: string; minPhp?: string } = {}): AppVersion {
   const major = Number(version.split('.')[0]);
-  if (app === 'wordpress') {
-    const url = `https://wordpress.org/wordpress-${version}.tar.gz`;
-    return { version, branch, url, checksum: { algorithm: 'sha1', value: null, url: `${url}.sha1` }, minPhp: '7.4', belowPhp: null };
+  const branch = app === 'joomla' || app === 'nextcloud' || app === 'classicpress' ? String(major) : version.split('.').slice(0, 2).join('.');
+  const make = (url: string, checksum: AppVersion['checksum'], minPhp: string, belowPhp: string | null = null): AppVersion => ({ version, branch, url, checksum, minPhp, belowPhp });
+  const sha256 = { algorithm: 'sha256', value: null, url: null } as const;
+  switch (app) {
+    case 'wordpress': {
+      const url = `https://wordpress.org/wordpress-${version}.tar.gz`;
+      return make(url, { algorithm: 'sha1', value: null, url: `${url}.sha1` }, '7.4');
+    }
+    case 'classicpress':
+      return make(
+        `https://github.com/ClassicPress/ClassicPress-release/archive/refs/tags/${version}.tar.gz`,
+        { algorithm: 'md5', value: null, url: `https://api-v1.classicpress.net/v1/checksums/md5/${version}.json`, files: true },
+        '7.4',
+      );
+    case 'woocommerce':
+      return make(
+        `https://downloads.wordpress.org/plugin/woocommerce.${version}.zip`,
+        { algorithm: 'sha256', value: null, url: `https://downloads.wordpress.org/plugin-checksums/woocommerce/${version}.json`, files: true },
+        '7.4',
+      );
+    case 'joomla':
+      return make(joomlaUrl(version), sha256, major >= 6 ? '8.3' : '8.1');
+    case 'drupal':
+      return make(`https://ftp.drupal.org/files/projects/drupal-${version}.tar.gz`, { algorithm: 'md5', value: null, url: DRUPAL_HISTORY }, '8.3');
+    case 'prestashop':
+      return make(extra.url ?? '', { algorithm: 'md5', value: null, url: PRESTASHOP_API }, extra.minPhp ?? '8.1', extra.belowPhp ?? '8.6');
+    case 'opencart':
+      return make(`https://github.com/opencart/opencart/releases/download/${version}/opencart-${version}.zip`, sha256, '8.0');
+    case 'grav':
+      return make(`https://github.com/getgrav/grav/releases/download/${version}/grav-admin-v${version}.zip`, sha256, '8.3');
+    case 'nextcloud': {
+      const url = `https://download.nextcloud.com/server/releases/nextcloud-${version}.tar.bz2`;
+      return make(url, { algorithm: 'sha256', value: null, url: `${url}.sha256` }, major >= 35 ? '8.3' : '8.2', '8.6');
+    }
   }
-  if (app === 'joomla') {
-    return { version, branch, url: joomlaUrl(version), checksum: { algorithm: 'sha256', value: null, url: null }, minPhp: major >= 6 ? '8.3' : '8.1', belowPhp: null };
-  }
-  const url = `https://download.nextcloud.com/server/releases/nextcloud-${version}.tar.bz2`;
-  return { version, branch, url, checksum: { algorithm: 'sha256', value: null, url: `${url}.sha256` }, minPhp: major >= 35 ? '8.3' : '8.2', belowPhp: '8.6' };
 }
 
 interface GithubRelease {
@@ -52,72 +122,167 @@ interface GithubRelease {
 }
 
 const newestFirst = (a: string, b: string) => b.localeCompare(a, undefined, { numeric: true });
+const VERSION_RE = /^\d{1,3}(\.\d{1,3}){1,3}$/;
+
+/** La versión más nueva de cada rama, de más nueva a más antigua. */
+function latestPer(list: string[], parts: number, count: number): string[] {
+  const out = new Map<string, string>();
+  for (const v of [...list].sort(newestFirst)) {
+    const key = v.split('.').slice(0, parts).join('.');
+    if (!out.has(key)) out.set(key, v);
+  }
+  return [...out.values()].slice(0, count);
+}
 
 /** Última versión de cada rama vigente, consultada a la fuente oficial. */
 export async function versions(ctx: Ctx, p: { app: AppId }): Promise<{ versions: AppVersion[] }> {
-  let found: string[];
+  let found: AppVersion[];
+  const gh = GITHUB[p.app];
   if (p.app === 'wordpress') {
-    const data = JSON.parse(await fetchText(ctx, 'https://api.wordpress.org/core/version-check/1.7/')) as { offers: Array<{ version: string; php_version: string | false }> };
-    found = [...new Set(data.offers.map((o) => o.version))].sort(newestFirst).slice(0, 3);
+    const data = JSON.parse(await fetchText(ctx, 'https://api.wordpress.org/core/version-check/1.7/')) as { offers: Array<{ version: string }> };
+    found = [...new Set(data.offers.map((o) => o.version))].sort(newestFirst).slice(0, 3).map((v) => sourceOf(p.app, v));
+  } else if (p.app === 'woocommerce') {
+    const data = JSON.parse(await fetchText(ctx, WOO_INFO)) as { version: string };
+    found = [sourceOf(p.app, data.version)];
+  } else if (p.app === 'drupal') {
+    found = latestPer((await drupalReleases(ctx)).map((r) => r.version), 2, 2).map((v) => sourceOf(p.app, v));
+  } else if (p.app === 'prestashop') {
+    const all = (await prestashopReleases(ctx)).filter((r) => r.version.startsWith('9.'));
+    found = latestPer(all.map((r) => r.version), 2, 2).map((v) => {
+      const r = all.find((x) => x.version === v)!;
+      // El máximo es inclusivo en la fuente (8.5): se convierte al primer PHP no admitido.
+      const [major, minor] = r.php_max_version.split('.').map(Number);
+      return sourceOf(p.app, v, { url: r.zip_download_url, minPhp: r.php_min_version, belowPhp: `${major}.${minor! + 1}` });
+    });
   } else {
-    const repo = p.app === 'joomla' ? 'joomla/joomla-cms' : 'nextcloud-releases/server';
-    const all = JSON.parse(await fetchText(ctx, `https://api.github.com/repos/${repo}/releases?per_page=40`)) as GithubRelease[];
+    const all = JSON.parse(await fetchText(ctx, `https://api.github.com/repos/${gh!.repo}/releases?per_page=40`)) as GithubRelease[];
     const tags = all
-      .filter((r) => !r.prerelease && !r.draft)
+      .filter((r) => !r.prerelease && !r.draft && (!gh!.asset || r.assets?.some((a) => a.name === gh!.asset!(r.tag_name.replace(/^v/, '')))))
       .map((r) => r.tag_name.replace(/^v/, ''))
-      .filter((t) => /^\d+\.\d+\.\d+$/.test(t))
-      .sort(newestFirst);
-    const perMajor = new Map<string, string>();
-    for (const t of tags) if (!perMajor.has(t.split('.')[0]!)) perMajor.set(t.split('.')[0]!, t);
-    found = [...perMajor.values()].slice(0, p.app === 'joomla' ? 2 : 3);
+      .filter((t) => VERSION_RE.test(t) && (!gh!.major || Number(t.split('.')[0]) === gh!.major));
+    found = latestPer(tags, 1, gh!.count).map((v) => sourceOf(p.app, v));
   }
-  if (!found.every((v) => /^\d{1,3}(\.\d{1,3}){1,3}$/.test(v)) || !found.length) throw new AgentError('CATALOG', `No se pudieron leer las versiones de ${APPS[p.app].name}`);
-  return { versions: found.map((v) => sourceOf(p.app, v)) };
+  if (!found.length || !found.every((v) => VERSION_RE.test(v.version))) throw new AgentError('CATALOG', `No se pudieron leer las versiones de ${APPS[p.app].name}`);
+  return { versions: found };
 }
 
-async function expectedChecksum(ctx: Ctx, app: AppId, v: AppVersion): Promise<string> {
-  let value: string;
-  if (app === 'joomla') {
-    const rel = JSON.parse(await fetchText(ctx, `https://api.github.com/repos/joomla/joomla-cms/releases/tags/${v.version}`)) as GithubRelease;
-    const asset = rel.assets?.find((a) => a.name === path.basename(v.url));
-    value = asset?.digest?.replace(/^sha256:/, '') ?? '';
+const noChecksum = () => new AgentError('CHECKSUM', 'La fuente oficial no publica una suma de verificación válida; no se descarga');
+
+/** Dirección y suma del paquete, pedidas de nuevo a la fuente oficial justo antes de descargar. */
+async function packageOf(ctx: Ctx, app: AppId, version: string): Promise<{ v: AppVersion; sum: string | null }> {
+  let v = sourceOf(app, version);
+  let sum: string | undefined;
+  const gh = GITHUB[app];
+  if (v.checksum.files) return { v, sum: null };
+  if (app === 'prestashop') {
+    const r = (await prestashopReleases(ctx)).find((x) => x.version === version);
+    if (!r) throw noChecksum();
+    v = sourceOf(app, version, { url: r.zip_download_url });
+    sum = r.zip_md5;
+  } else if (app === 'drupal') {
+    sum = (await drupalReleases(ctx)).find((r) => r.version === version)?.md5;
+  } else if (gh?.asset) {
+    const tag = app === 'joomla' || app === 'opencart' || app === 'grav' ? version : `v${version}`;
+    const rel = JSON.parse(await fetchText(ctx, `https://api.github.com/repos/${gh.repo}/releases/tags/${tag}`)) as GithubRelease;
+    sum = rel.assets?.find((a) => a.name === gh.asset!(version))?.digest?.replace(/^sha256:/, '');
   } else {
-    value = (await fetchText(ctx, v.checksum.url!)).trim().split(/\s+/)[0] ?? '';
+    sum = (await fetchText(ctx, v.checksum.url!)).trim().split(/\s+/)[0];
   }
-  const len = v.checksum.algorithm === 'sha1' ? 40 : 64;
-  if (!new RegExp(`^[a-f0-9]{${len}}$`).test(value)) throw new AgentError('CHECKSUM', 'La fuente oficial no publica una suma de verificación válida; no se descarga');
-  return value;
+  const len = { md5: 32, sha1: 40, sha256: 64 }[v.checksum.algorithm];
+  if (!sum || !new RegExp(`^[a-f0-9]{${len}}$`).test(sum)) throw noChecksum();
+  return { v, sum };
 }
 
-async function fileHash(file: string, algorithm: 'sha1' | 'sha256'): Promise<string> {
+async function fileHash(file: string, algorithm: 'md5' | 'sha1' | 'sha256'): Promise<string> {
   const h = createHash(algorithm);
   await pipeline(createReadStream(file), h);
   return h.digest('hex');
 }
 
-/** Descarga, verifica y extrae la aplicación en una carpeta temporal del sitio. */
-async function fetchInto(ctx: Ctx, slug: string, app: AppId, version: string, stage: string): Promise<void> {
-  const v = sourceOf(app, version);
-  const expected = await expectedChecksum(ctx, app, v);
+/** Ejecuta un descompresor como el usuario del sitio. */
+async function extract(ctx: Ctx, slug: string, archive: string, to: string, strip = false): Promise<void> {
+  const args = archive.endsWith('.zip') ? ['unzip', '-q', '-n', archive, '-d', to] : ['tar', '-xf', archive, '-C', to, ...(strip ? ['--strip-components=1'] : []), '--no-same-owner', '--no-same-permissions'];
+  await ctx.exec.run('runuser', ['-u', ctx.siteUser(slug), '--', ...args], { mutating: true, timeoutMs: 900_000 });
+}
+
+/** Descarga un paquete, comprueba su suma (si la fuente la publica) y lo deja legible para el sitio. */
+async function download(ctx: Ctx, app: AppId, version: string, work: string): Promise<{ file: string; v: AppVersion }> {
+  const { v, sum } = await packageOf(ctx, app, version);
+  const file = path.join(work, path.basename(new URL(v.url).pathname));
+  ctx.operation?.emit(`Descargando ${v.url}`, { stage: 'downloading' });
+  await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--proto-redir', '=https', '--max-time', '1800', '-o', file, v.url], { mutating: true, timeoutMs: 1_820_000 });
+  if (sum) {
+    const actual = await fileHash(file, v.checksum.algorithm);
+    if (actual !== sum) throw new AgentError('CHECKSUM', `La suma ${v.checksum.algorithm} no coincide; descarga descartada`);
+    ctx.operation?.emit(`Integridad verificada (${v.checksum.algorithm} ${actual.slice(0, 16)}…)`, { stage: 'verifying' });
+  }
+  await fs.chmod(work, 0o755);
+  await fs.chmod(file, 0o644);
+  return { file, v };
+}
+
+/** Comprueba archivo por archivo contra las sumas que publica la fuente. */
+async function verifyFiles(ctx: Ctx, slug: string, app: AppId, dir: string, v: AppVersion): Promise<void> {
+  const data = JSON.parse(await fetchText(ctx, v.checksum.url!)) as {
+    checksums?: Record<string, string>;
+    files?: Record<string, { sha256?: string | string[] }>;
+  };
+  const algorithm = v.checksum.algorithm === 'md5' ? 'md5' : 'sha256';
+  const expected = new Map<string, string[]>(
+    app === 'classicpress'
+      ? Object.entries(data.checksums ?? {}).map(([f, h]) => [f, [h]])
+      : Object.entries(data.files ?? {}).map(([f, h]) => [f, [h.sha256 ?? []].flat()]),
+  );
+  const { files } = await asSite<{ files: Record<string, string> }>(ctx, slug, { op: 'hashTree', path: dir, skip: [], algorithm });
+  let ok = 0;
+  for (const [file, hash] of Object.entries(files)) {
+    const want = expected.get(file);
+    if (want?.includes(hash)) ok++;
+    // Un archivo distinto del publicado, o código que la fuente no conoce, descarta el paquete.
+    else if (want || (file.endsWith('.php') && !file.startsWith('wp-content/'))) throw new AgentError('CHECKSUM', `El archivo ${file} no coincide con la lista oficial de sumas; descarga descartada`);
+  }
+  if (!ok) throw noChecksum();
+  ctx.operation?.emit(`Integridad verificada: ${ok} archivos coinciden con las sumas oficiales (${algorithm})`, { stage: 'verifying' });
+}
+
+/**
+ * Descarga, verifica y extrae la aplicación en una carpeta temporal del sitio. Devuelve la carpeta
+ * que hay que copiar a la web. Con «pluginOnly» (actualizar WooCommerce) solo trae la extensión.
+ */
+async function fetchInto(ctx: Ctx, slug: string, app: AppId, version: string, stage: string, pluginOnly = false): Promise<string> {
   // /var/tmp: en disco (los paquetes grandes no caben en un /tmp en memoria).
   const work = await fs.mkdtemp('/var/tmp/dp-app-');
+  const abs = (p: string) => path.join(ctx.siteDir(slug), p);
   try {
-    const file = path.join(work, path.basename(v.url));
-    ctx.operation?.emit(`Descargando ${v.url}`, { stage: 'downloading' });
-    await ctx.exec.run('curl', ['-fsSL', '--proto', '=https', '--proto-redir', '=https', '--max-time', '1800', '-o', file, v.url], { mutating: true, timeoutMs: 1_820_000 });
-    const actual = await fileHash(file, v.checksum.algorithm);
-    if (actual !== expected) throw new AgentError('CHECKSUM', `La suma ${v.checksum.algorithm} no coincide; descarga descartada`);
-    ctx.operation?.emit(`Integridad verificada (${v.checksum.algorithm} ${actual.slice(0, 16)}…)`, { stage: 'verifying' });
-    await fs.chmod(work, 0o755);
-    await fs.chmod(file, 0o644);
     await asSite(ctx, slug, { op: 'stage', path: stage });
+    if (app === 'woocommerce') {
+      // WooCommerce es una extensión: necesita el propio WordPress (su última versión) debajo.
+      let base = stage;
+      if (!pluginOnly) {
+        const wp = (await versions(ctx, { app: 'wordpress' })).versions[0]!;
+        const core = await download(ctx, 'wordpress', wp.version, work);
+        await extract(ctx, slug, core.file, abs(stage), true);
+        base = `${stage}/wp-content/plugins`;
+      }
+      const plugin = await download(ctx, app, version, work);
+      ctx.operation?.emit('Extrayendo los archivos', { stage: 'installing' });
+      await extract(ctx, slug, plugin.file, abs(base));
+      await verifyFiles(ctx, slug, app, `${base}/woocommerce`, plugin.v);
+      return pluginOnly ? `${stage}/woocommerce` : stage;
+    }
+    const { file, v } = await download(ctx, app, version, work);
     ctx.operation?.emit('Extrayendo los archivos', { stage: 'installing' });
-    const strip = app === 'joomla' ? [] : ['--strip-components=1'];
-    await ctx.exec.run(
-      'runuser',
-      ['-u', ctx.siteUser(slug), '--', 'tar', '-xf', file, '-C', path.join(ctx.siteDir(slug), stage), ...strip, '--no-same-owner', '--no-same-permissions'],
-      { mutating: true, timeoutMs: 900_000 },
-    );
+    await extract(ctx, slug, file, abs(stage), app === 'wordpress' || app === 'classicpress' || app === 'drupal' || app === 'nextcloud');
+    if (v.checksum.files) await verifyFiles(ctx, slug, app, stage, v);
+    if (app === 'grav') return `${stage}/grav-admin`;
+    if (app === 'opencart') return `${stage}/upload`;
+    if (app === 'prestashop') {
+      // El paquete oficial contiene otro zip con la tienda.
+      await asSite(ctx, slug, { op: 'stage', path: `${stage}/shop` });
+      await extract(ctx, slug, abs(`${stage}/prestashop.zip`), abs(`${stage}/shop`));
+      return `${stage}/shop`;
+    }
+    return stage;
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -155,7 +320,7 @@ $_SERVER['HTTP_HOST'] = $url['host']; $_SERVER['REQUEST_URI'] = ($url['path'] ??
 define('WP_INSTALLING', true);
 define('WP_SITEURL', $p['siteUrl']);
 require $p['dir'] . '/wp-load.php';
-require $p['dir'] . '/wp-admin/includes/upgrade.php';
+require_once $p['dir'] . '/wp-admin/includes/upgrade.php';
 if (is_blog_installed()) { fwrite(STDERR, "La base de datos ya contiene un WordPress\\n"); exit(1); }
 $r = wp_install($p['title'], $p['adminUser'], $p['adminEmail'], true, '', wp_slash($p['adminPassword']));
 if (is_wp_error($r)) { fwrite(STDERR, $r->get_error_message() . "\\n"); exit(1); }
@@ -164,12 +329,103 @@ update_option('home', $p['siteUrl']);
 echo "WordPress instalado\\n";
 `;
 
+const WOO_ACTIVATE = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+chdir($p['dir']);
+// Sin la página genérica de WordPress: si algo falla, se ve el error real.
+define('WP_DISABLE_FATAL_ERROR_HANDLER', true);
+require $p['dir'] . '/wp-load.php';
+// require_once: WooCommerce ya carga algunos de estos archivos por su cuenta.
+require_once $p['dir'] . '/wp-admin/includes/plugin.php';
+require_once $p['dir'] . '/wp-admin/includes/user.php';
+wp_set_current_user(1);
+$r = activate_plugin('woocommerce/woocommerce.php');
+if (is_wp_error($r)) { fwrite(STDERR, $r->get_error_message() . "\\n"); exit(1); }
+if (!is_plugin_active('woocommerce/woocommerce.php')) { fwrite(STDERR, "WooCommerce no quedó activado\\n"); exit(1); }
+echo "WooCommerce activado\\n";
+`;
+
+/** Crea la configuración de Drupal y ejecuta su instalador oficial sin navegador. */
+const DRUPAL_INSTALL = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+chdir($p['dir']);
+$url = parse_url($p['siteUrl']);
+$script = rtrim($url['path'] ?? '', '/') . '/index.php';
+$_SERVER['HTTP_HOST'] = $url['host'];
+$_SERVER['SERVER_NAME'] = $url['host'];
+$_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = $script;
+$_SERVER['REQUEST_URI'] = $script;
+$_SERVER['SCRIPT_FILENAME'] = $p['dir'] . '/index.php';
+$_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+$_SERVER['REQUEST_METHOD'] = 'GET';
+if (!is_dir('sites/default/files')) mkdir('sites/default/files', 0750, true);
+if (!copy('sites/default/default.settings.php', 'sites/default/settings.php')) { fwrite(STDERR, "No se pudo crear settings.php\\n"); exit(1); }
+$loader = require_once 'autoload.php';
+require_once 'core/includes/install.core.inc';
+$driver = 'Drupal\\\\mysql\\\\Driver\\\\Database\\\\mysql';
+install_drupal($loader, [
+  'interactive' => FALSE,
+  'parameters' => ['profile' => 'standard', 'langcode' => 'en'],
+  'forms' => [
+    'install_settings_form' => [
+      'driver' => $driver,
+      $driver => ['database' => $p['db']['name'], 'username' => $p['db']['username'], 'password' => $p['db']['password'], 'host' => 'localhost'],
+    ],
+    'install_configure_form' => [
+      'site_name' => $p['title'],
+      'site_mail' => $p['adminEmail'],
+      'account' => ['name' => $p['adminUser'], 'mail' => $p['adminEmail'], 'pass' => ['pass1' => $p['adminPassword'], 'pass2' => $p['adminPassword']]],
+      'enable_update_status_module' => TRUE,
+      'enable_update_status_emails' => FALSE,
+    ],
+  ],
+]);
+// El perfil oficial deja como portada una página solo para el administrador (403 para visitantes).
+\\Drupal::configFactory()->getEditable('system.site')->set('page.front', '/user/login')->save();
+drupal_flush_all_caches();
+$settings = 'sites/default/settings.php';
+chmod('sites/default', 0750);
+chmod($settings, 0640);
+$host = var_export('^' . preg_quote($url['host']) . '$', true);
+if (file_put_contents($settings, "\\n\\$settings['trusted_host_patterns'] = [" . $host . "];\\n", FILE_APPEND) === false) { fwrite(STDERR, "No se pudo completar settings.php\\n"); exit(1); }
+chmod($settings, 0600);
+echo "Drupal instalado\\n";
+`;
+
+/** OpenCart exige que sus dos archivos de configuración existan antes de instalar. */
+const OPENCART_PREPARE = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+chdir($p['dir']);
+foreach (['config.php', 'admin/config.php'] as $f) {
+  if (file_put_contents($f, '') === false) { fwrite(STDERR, "No se pudo crear $f\\n"); exit(1); }
+  chmod($f, 0600);
+}
+`;
+
+/** El instalador de PrestaShop renombra la carpeta de administración a un nombre que no informa. */
+const PRESTASHOP_ADMIN = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+chdir($p['dir']);
+$found = array_values(array_filter(glob('admin*', GLOB_ONLYDIR) ?: [], fn($d) => $d !== 'admin-api' && is_file("$d/index.php")));
+if (count($found) !== 1) { fwrite(STDERR, "No se identifica la carpeta de administración\\n"); exit(1); }
+if (!rename($found[0], $p['adminDir'])) { fwrite(STDERR, "No se pudo renombrar la carpeta de administración\\n"); exit(1); }
+`;
+
+const GRAV_TITLE = `<?php
+$p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
+$file = $p['dir'] . '/user/config/site.yaml';
+$yaml = is_file($file) ? file_get_contents($file) : '';
+$line = 'title: ' . json_encode($p['title'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+$yaml = preg_match('/^title:.*$/m', $yaml) ? preg_replace_callback('/^title:.*$/m', fn() => $line, $yaml, 1) : $line . "\\n" . $yaml;
+if (file_put_contents($file, $yaml) === false) { fwrite(STDERR, "No se pudo guardar el nombre del sitio\\n"); exit(1); }
+`;
+
 const WP_UPGRADE = `<?php
 $p = json_decode(file_get_contents($argv[1]), true); unlink($argv[1]);
 chdir($p['dir']);
 define('WP_INSTALLING', true);
 require $p['dir'] . '/wp-load.php';
-require $p['dir'] . '/wp-admin/includes/upgrade.php';
+require_once $p['dir'] . '/wp-admin/includes/upgrade.php';
 wp_upgrade();
 echo "Base de datos de WordPress actualizada\\n";
 `;
@@ -245,8 +501,15 @@ function get(url: URL): Promise<{ status: number; location: string | null; body:
   });
 }
 
+const WP_MARKER = { page: '', test: /wp-(content|includes|json)/ };
 const MARKERS: Record<AppId, { page: string; test: RegExp }> = {
-  wordpress: { page: '', test: /wp-(content|includes|json)/ },
+  wordpress: WP_MARKER,
+  classicpress: WP_MARKER,
+  woocommerce: WP_MARKER,
+  drupal: { page: '', test: /Drupal|sites\/default\/files|core\/themes\// },
+  prestashop: { page: '', test: /prestashop/i },
+  opencart: { page: '', test: /route=|catalog\/view\// },
+  grav: { page: '', test: /Grav|user\/themes\// },
   joomla: { page: '', test: /Joomla|com_content|media\/(system|vendor|templates)\//i },
   nextcloud: { page: 'status.php', test: /"installed":true/ },
 };
@@ -278,6 +541,13 @@ async function verifyHttp(ctx: Ctx, app: AppId, siteUrl: string): Promise<void> 
 /** Carpetas y archivos que cambian con el uso: no forman parte de la instalación original. */
 const MUTABLE: Record<AppId, string[]> = {
   wordpress: ['wp-content', 'wp-config.php'],
+  classicpress: ['wp-content', 'wp-config.php'],
+  // De WooCommerce se vigila solo la carpeta de la extensión, entera.
+  woocommerce: [],
+  drupal: ['sites', 'modules', 'themes', 'profiles'],
+  prestashop: ['app/config', 'config', 'download', 'img', 'mails', 'modules', 'themes', 'translations', 'upload', 'var'],
+  opencart: ['config.php', 'admin/config.php', 'image', 'system/storage', 'extension'],
+  grav: ['user', 'cache', 'logs', 'tmp', 'backup', 'images', 'assets', '.htaccess', 'robots.txt'],
   joomla: ['configuration.php', 'images', 'installation', 'tmp', 'cache', 'logs', 'administrator/logs', 'administrator/cache', 'robots.txt', 'htaccess.txt'],
   nextcloud: ['config', 'data', '.htaccess', '.user.ini'],
 };
@@ -290,6 +560,8 @@ interface Manifest {
 
 const manifestFile = (ctx: Ctx, id: string) => path.join(ctx.config.stateDir, 'apps', `${id}.json`);
 const rel = (docRoot: string, sub: string) => (sub ? `${docRoot}/${sub}` : docRoot);
+/** Parte de la instalación que sustituye una actualización. */
+const root = (app: AppId, dir: string) => (app === 'woocommerce' ? `${dir}/${WOO_PLUGIN}` : dir);
 const hashTree = (ctx: Ctx, slug: string, dir: string, app: AppId) =>
   asSite<{ files: Record<string, string> }>(ctx, slug, { op: 'hashTree', path: dir, skip: MUTABLE[app] });
 
@@ -313,7 +585,10 @@ interface InstallParams {
   adminUser: string;
   adminPassword: string;
   adminEmail: string;
-  db: { name: string; username: string; password: string };
+  /** null = la aplicación no usa base de datos. */
+  db: { name: string; username: string; password: string } | null;
+  /** Nombre de la carpeta de administración de PrestaShop. */
+  adminDir: string | null;
   account: AccountLimits | null;
 }
 
@@ -322,11 +597,91 @@ async function freeSpaceMb(dir: string): Promise<number> {
   return Math.floor((s.bavail * s.bsize) / 1048576);
 }
 
+/** Ejecuta el instalador propio de cada aplicación, siempre como el usuario del sitio. */
+async function runInstaller(ctx: Ctx, run: PhpRun, p: InstallParams, dest: string): Promise<void> {
+  const siteDir = ctx.siteDir(p.slug);
+  const dir = path.join(siteDir, dest);
+  const url = new URL(p.siteUrl);
+  const db = p.db!;
+  const secrets = [p.adminPassword, ...(p.db ? [p.db.password] : [])];
+  const label = `Ejecutando el instalador de ${APPS[p.app].name}`;
+  const site = { dir, db: p.db, title: p.title, siteUrl: p.siteUrl, adminUser: p.adminUser, adminPassword: p.adminPassword, adminEmail: p.adminEmail };
+  const protect = (file: string) => asSite(ctx, p.slug, { op: 'chmod', path: `${dest}/${file}`, mode: '600' });
+
+  switch (p.app) {
+    case 'wordpress':
+    case 'classicpress':
+    case 'woocommerce':
+      await runPhp(ctx, run, WP_INSTALL, site, label, secrets);
+      if (p.app === 'woocommerce') await runPhp(ctx, run, WOO_ACTIVATE, { dir }, 'Activando WooCommerce', secrets);
+      return;
+    case 'joomla':
+      await cli(ctx, run, path.join(dir, 'installation'), path.join(dir, 'installation/joomla.php'), [
+        'install', `--site-name=${p.title}`, `--admin-user=${p.adminUser}`, `--admin-username=${p.adminUser}`, `--admin-password=${p.adminPassword}`,
+        `--admin-email=${p.adminEmail}`, '--db-type=mysqli', '--db-host=localhost', `--db-user=${db.username}`, `--db-pass=${db.password}`,
+        `--db-name=${db.name}`, `--db-prefix=j${randomBytes(3).toString('hex')}_`, '--db-encryption=0', '--no-interaction',
+      ], label, secrets);
+      if (!(await exists(path.join(dir, 'configuration.php')))) throw new AgentError('APP_INSTALL', 'El instalador de Joomla terminó sin crear la configuración');
+      await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/installation` }).catch(() => {});
+      await protect('configuration.php');
+      return;
+    case 'drupal':
+      await runPhp(ctx, run, DRUPAL_INSTALL, site, label, secrets);
+      return;
+    case 'prestashop': {
+      const base = url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;
+      await cli(ctx, run, path.join(dir, 'install'), path.join(dir, 'install/index_cli.php'), [
+        `--domain=${url.host}`, `--base_uri=${base}`, '--db_server=localhost', `--db_name=${db.name}`, `--db_user=${db.username}`, `--db_password=${db.password}`,
+        `--prefix=ps${randomBytes(2).toString('hex')}_`, '--db_clear=0', `--name=${p.title}`, `--email=${p.adminEmail}`, `--password=${p.adminPassword}`,
+        `--firstname=${p.adminUser.replace(/[^A-Za-z]/g, '') || 'Admin'}`, '--lastname=Admin', `--ssl=${url.protocol === 'https:' ? 1 : 0}`,
+        '--language=en', '--country=us', '--newsletter=0',
+      ], label, secrets);
+      if (!(await exists(path.join(dir, 'app/config/parameters.php')))) throw new AgentError('APP_INSTALL', 'El instalador de PrestaShop terminó sin crear la configuración');
+      // PrestaShop exige retirar el instalador y cambiar el nombre de la carpeta de administración.
+      await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/install` }).catch(() => {});
+      await runPhp(ctx, run, PRESTASHOP_ADMIN, { dir, adminDir: p.adminDir }, 'Protegiendo la carpeta de administración');
+      await protect('app/config/parameters.php');
+      return;
+    }
+    case 'opencart':
+      await runPhp(ctx, run, OPENCART_PREPARE, { dir }, 'Preparando la configuración de OpenCart');
+      await cli(ctx, run, path.join(dir, 'install'), path.join(dir, 'install/cli_install.php'), [
+        'install', '--username', p.adminUser, '--password', p.adminPassword, '--email', p.adminEmail, '--http_server', `${p.siteUrl.replace(/\/$/, '')}/`,
+        '--db_driver', 'mysqli', '--db_hostname', 'localhost', '--db_username', db.username, '--db_password', db.password, '--db_database', db.name,
+        '--db_port', '3306', '--db_prefix', 'oc_',
+      ], label, secrets);
+      await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/install` });
+      return;
+    case 'grav':
+      await cli(ctx, run, dir, path.join(dir, 'bin/plugin'), [
+        'login', 'new-user', `--user=${p.adminUser.toLowerCase()}`, `--password=${p.adminPassword}`, `--email=${p.adminEmail}`,
+        '--permissions=b', `--fullname=${p.adminUser}`, '--title=Administrator', '--state=enabled', '--language=en', '--no-interaction',
+      ], 'Creando el usuario administrador de Grav', secrets);
+      if (!(await exists(path.join(dir, `user/accounts/${p.adminUser.toLowerCase()}.yaml`)))) throw new AgentError('APP_INSTALL', 'Grav no creó el usuario administrador');
+      await runPhp(ctx, run, GRAV_TITLE, { dir, title: p.title }, 'Guardando el nombre del sitio');
+      return;
+    case 'nextcloud': {
+      const data = nextcloudData(p.id);
+      const occ = path.join(dir, 'occ');
+      await cli(ctx, run, dir, occ, [
+        'maintenance:install', '--no-interaction', '--database=mysql', `--database-name=${db.name}`, `--database-user=${db.username}`,
+        `--database-pass=${db.password}`, `--admin-user=${p.adminUser}`, `--admin-pass=${p.adminPassword}`, `--admin-email=${p.adminEmail}`,
+        `--data-dir=${path.join(siteDir, data)}`,
+      ], label, secrets);
+      await cli(ctx, run, dir, occ, ['config:system:set', 'trusted_domains', '0', `--value=${url.host}`], 'Configurando el dominio de confianza');
+      await cli(ctx, run, dir, occ, ['config:system:set', 'overwrite.cli.url', `--value=${p.siteUrl}`], 'Configurando la dirección pública');
+      await protect('config/config.php');
+    }
+  }
+}
+
 export async function install(ctx: Ctx, p: InstallParams) {
   const def = APPS[p.app];
   const dest = rel(p.docRoot, p.path);
   const siteDir = ctx.siteDir(p.slug);
   if (ctx.exec.isSandbox) return { installed: p.app, version: p.version, dryRun: true };
+  if (def.database && !p.db) throw new AgentError('APP_INSTALL', `${def.name} necesita una base de datos`);
+  if (p.app === 'prestashop' && !p.adminDir) throw new AgentError('APP_INSTALL', 'Falta el nombre de la carpeta de administración');
 
   ctx.operation?.emit(`Preparando ${def.name} ${p.version} en /${dest}`, { stage: 'preparing' });
   const state = await asSite<{ empty: boolean; placeholder: boolean; entries: string[] }>(ctx, p.slug, { op: 'emptiness', path: dest });
@@ -340,41 +695,16 @@ export async function install(ctx: Ctx, p: InstallParams) {
   const stage = `${work}-files`;
   let deployed = false;
   try {
-    await fetchInto(ctx, p.slug, p.app, p.version, stage);
-    const tree = await hashTree(ctx, p.slug, stage, p.app);
+    const source = await fetchInto(ctx, p.slug, p.app, p.version, stage);
+    const tree = await hashTree(ctx, p.slug, root(p.app, source), p.app);
     if (state.placeholder) await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/index.html` });
     ctx.operation?.emit('Copiando los archivos a la carpeta del sitio', { stage: 'installing' });
-    await asSite(ctx, p.slug, { op: 'deploy', from: stage, path: dest, overwrite: false, skip: [] });
+    await asSite(ctx, p.slug, { op: 'deploy', from: source, path: dest, overwrite: false, skip: [] });
     deployed = true;
     await saveManifest(ctx, p.id, { app: p.app, version: p.version, files: tree.files });
 
     await asSite(ctx, p.slug, { op: 'stage', path: work });
-    const run: PhpRun = { slug: p.slug, phpVersion: p.phpVersion, account: p.account, work };
-    const dir = path.join(siteDir, dest);
-    if (p.app === 'wordpress') {
-      await runPhp(ctx, run, WP_INSTALL, { dir, db: p.db, title: p.title, siteUrl: p.siteUrl, adminUser: p.adminUser, adminPassword: p.adminPassword, adminEmail: p.adminEmail }, 'Ejecutando el instalador de WordPress', [p.adminPassword, p.db.password]);
-    } else if (p.app === 'joomla') {
-      await cli(ctx, run, path.join(dir, 'installation'), path.join(dir, 'installation/joomla.php'), [
-        'install', `--site-name=${p.title}`, `--admin-user=${p.adminUser}`, `--admin-username=${p.adminUser}`, `--admin-password=${p.adminPassword}`,
-        `--admin-email=${p.adminEmail}`, '--db-type=mysqli', '--db-host=localhost', `--db-user=${p.db.username}`, `--db-pass=${p.db.password}`,
-        `--db-name=${p.db.name}`, `--db-prefix=j${randomBytes(3).toString('hex')}_`, '--db-encryption=0', '--no-interaction',
-      ], 'Ejecutando el instalador de Joomla', [p.adminPassword, p.db.password]);
-      if (!(await exists(path.join(dir, 'configuration.php')))) throw new AgentError('APP_INSTALL', 'El instalador de Joomla terminó sin crear la configuración');
-      await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/installation` }).catch(() => {});
-      await asSite(ctx, p.slug, { op: 'chmod', path: `${dest}/configuration.php`, mode: '600' });
-    } else {
-      const data = nextcloudData(p.id);
-      const occ = path.join(dir, 'occ');
-      await cli(ctx, run, dir, occ, [
-        'maintenance:install', '--no-interaction', '--database=mysql', `--database-name=${p.db.name}`, `--database-user=${p.db.username}`,
-        `--database-pass=${p.db.password}`, `--admin-user=${p.adminUser}`, `--admin-pass=${p.adminPassword}`, `--admin-email=${p.adminEmail}`,
-        `--data-dir=${path.join(siteDir, data)}`,
-      ], 'Ejecutando el instalador de Nextcloud', [p.adminPassword, p.db.password]);
-      const url = new URL(p.siteUrl);
-      await cli(ctx, run, dir, occ, ['config:system:set', 'trusted_domains', '0', `--value=${url.host}`], 'Configurando el dominio de confianza');
-      await cli(ctx, run, dir, occ, ['config:system:set', 'overwrite.cli.url', `--value=${p.siteUrl}`], 'Configurando la dirección pública');
-      await asSite(ctx, p.slug, { op: 'chmod', path: `${dest}/config/config.php`, mode: '600' });
-    }
+    await runInstaller(ctx, { slug: p.slug, phpVersion: p.phpVersion, account: p.account, work }, p, dest);
     await verifyHttp(ctx, p.app, p.siteUrl);
     return { installed: p.app, version: p.version, dryRun: false };
   } catch (e) {
@@ -404,8 +734,15 @@ export async function remove(ctx: Ctx, p: { id: string; slug: string; docRoot: s
   return { removed: true, filesDeleted: p.deleteFiles };
 }
 
+const match = (file: string, re: RegExp) => ({ file, read: (s: string) => re.exec(s)?.[1] ?? null });
 const VERSION_FILES: Record<AppId, { file: string; read: (s: string) => string | null }> = {
-  wordpress: { file: 'wp-includes/version.php', read: (s) => /\$wp_version\s*=\s*'([\d.]+)'/.exec(s)?.[1] ?? null },
+  wordpress: match('wp-includes/version.php', /\$wp_version\s*=\s*'([\d.]+)'/),
+  classicpress: match('wp-includes/version.php', /\$cp_version\s*=\s*'([\d.]+)'/),
+  woocommerce: match(`${WOO_PLUGIN}/woocommerce.php`, /\*\s*Version:\s*([\d.]+)/),
+  drupal: match('core/lib/Drupal.php', /const VERSION = '([\d.]+)'/),
+  prestashop: match('src/Core/Version.php', /const VERSION = '([\d.]+)'/),
+  opencart: match('index.php', /define\('VERSION',\s*'([\d.]+)'\)/),
+  grav: match('system/defines.php', /define\(['"]GRAV_VERSION['"],\s*['"]([\d.]+)['"]\)/),
   joomla: {
     file: 'libraries/src/Version.php',
     read: (s) => {
@@ -413,14 +750,14 @@ const VERSION_FILES: Record<AppId, { file: string; read: (s: string) => string |
       return n.every(Boolean) ? n.join('.') : null;
     },
   },
-  nextcloud: { file: 'version.php', read: (s) => /\$OC_VersionString\s*=\s*'([\d.]+)'/.exec(s)?.[1] ?? null },
+  nextcloud: match('version.php', /\$OC_VersionString\s*=\s*'([\d.]+)'/),
 };
 
 async function modifiedFiles(ctx: Ctx, p: { id: string; slug: string; docRoot: string; path: string; app: AppId }): Promise<{ manifest: Manifest | null; modified: string[] }> {
   const raw = await readIfExists(manifestFile(ctx, p.id));
   if (!raw) return { manifest: null, modified: [] };
   const manifest = JSON.parse(raw) as Manifest;
-  const now = (await hashTree(ctx, p.slug, rel(p.docRoot, p.path), p.app)).files;
+  const now = (await hashTree(ctx, p.slug, root(p.app, rel(p.docRoot, p.path)), p.app)).files;
   const modified = Object.entries(manifest.files)
     .filter(([file, hash]) => now[file] !== undefined && now[file] !== hash)
     .map(([file]) => file);
@@ -441,11 +778,13 @@ export async function status(ctx: Ctx, p: { id: string; slug: string; docRoot: s
 
 export async function update(
   ctx: Ctx,
-  p: { id: string; slug: string; docRoot: string; path: string; app: AppId; version: string; phpVersion: string; account: AccountLimits | null; overwriteModified: boolean },
+  p: { id: string; slug: string; docRoot: string; path: string; app: AppId; version: string; phpVersion: string; account: AccountLimits | null; overwriteModified: boolean; siteUrl: string },
 ) {
   const def = APPS[p.app];
   const dest = rel(p.docRoot, p.path);
   if (ctx.exec.isSandbox) return { updated: p.app, version: p.version, dryRun: true };
+  if (!def.updatable) throw new AgentError('APP_UPDATE', `${def.name} se actualiza con su propio método, no desde el panel`);
+  if ((await freeSpaceMb(ctx.siteDir(p.slug))) < def.diskMb * 1.5) throw new AgentError('NO_SPACE', `No hay espacio suficiente para actualizar (se necesitan unos ${Math.round(def.diskMb * 1.5)} MB libres)`);
   const current = await status(ctx, p);
   if (!current.present) throw new AgentError('APP_MISSING', `No se encuentra ${def.name} en /${dest}`);
   if (current.modifiedCount && !p.overwriteModified) {
@@ -464,8 +803,8 @@ export async function update(
   const dir = path.join(siteDir, dest);
   const run: PhpRun = { slug: p.slug, phpVersion: p.phpVersion, account: p.account, work };
   try {
-    await fetchInto(ctx, p.slug, p.app, p.version, stage);
-    const fresh = await hashTree(ctx, p.slug, stage, p.app);
+    const source = await fetchInto(ctx, p.slug, p.app, p.version, stage, true);
+    const fresh = await hashTree(ctx, p.slug, source, p.app);
     await asSite(ctx, p.slug, { op: 'stage', path: work });
     if (p.app === 'nextcloud') await cli(ctx, run, dir, path.join(dir, 'occ'), ['maintenance:mode', '--on'], 'Activando el modo de mantenimiento');
     // Se retiran los archivos de la versión anterior que ya no existen en la nueva.
@@ -473,10 +812,11 @@ export async function update(
     const old = raw ? (JSON.parse(raw) as Manifest).files : {};
     ctx.operation?.emit('Sustituyendo los archivos de la aplicación', { stage: 'installing' });
     for (const file of Object.keys(old)) {
-      if (!(file in fresh.files)) await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/${file}` }).catch(() => {});
+      if (!(file in fresh.files)) await asSite(ctx, p.slug, { op: 'remove', path: `${root(p.app, dest)}/${file}` }).catch(() => {});
     }
-    await asSite(ctx, p.slug, { op: 'deploy', from: stage, path: dest, overwrite: true, skip: MUTABLE[p.app] });
-    if (p.app === 'wordpress') await runPhp(ctx, run, WP_UPGRADE, { dir }, 'Actualizando la base de datos de WordPress');
+    await asSite(ctx, p.slug, { op: 'deploy', from: source, path: root(p.app, dest), overwrite: true, skip: MUTABLE[p.app] });
+    if (p.app === 'wordpress' || p.app === 'classicpress' || p.app === 'woocommerce') await runPhp(ctx, run, WP_UPGRADE, { dir }, 'Actualizando la base de datos');
+    else if (p.app === 'grav') await cli(ctx, run, dir, path.join(dir, 'bin/grav'), ['clear-cache'], 'Limpiando la caché de Grav');
     else if (p.app === 'joomla') {
       await asSite(ctx, p.slug, { op: 'remove', path: `${dest}/installation` }).catch(() => {});
       await cli(ctx, run, path.join(dir, 'cli'), path.join(dir, 'cli/joomla.php'), ['maintenance:database', '--fix', '--no-interaction'], 'Actualizando la base de datos de Joomla');
@@ -485,6 +825,7 @@ export async function update(
       await cli(ctx, run, dir, path.join(dir, 'occ'), ['maintenance:mode', '--off'], 'Desactivando el modo de mantenimiento');
     }
     await saveManifest(ctx, p.id, { app: p.app, version: p.version, files: fresh.files });
+    await verifyHttp(ctx, p.app, p.siteUrl);
     return { updated: p.app, version: p.version, dryRun: false };
   } finally {
     await asSite(ctx, p.slug, { op: 'remove', path: work }).catch(() => {});

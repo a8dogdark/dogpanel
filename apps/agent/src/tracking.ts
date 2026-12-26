@@ -64,6 +64,8 @@ async function unitJournal(ctx: Ctx, op: Operation, bin: string, args: readonly 
 
 const INSTALLS: Partial<Record<AgentAction, (p: Record<string, unknown>) => string>> = {
   'software.install': (p) => String(p.component),
+  'updates.check': () => 'búsqueda de actualizaciones',
+  'updates.apply': (p) => `actualización de ${(p.packages as string[]).length} paquete(s) del sistema`,
   'versions.phpInstall': (p) => `PHP ${String(p.version)}`,
   'versions.nodeInstall': (p) => `Node.js ${String(p.version)}`,
   'apps.install': (p) => `dependencias de ${String(p.slug)}`,
@@ -72,7 +74,7 @@ const INSTALLS: Partial<Record<AgentAction, (p: Record<string, unknown>) => stri
   'webapps.update': (p) => `actualización de ${String(p.app)} a ${String(p.version)}`,
 };
 /** Las que usan APT o DNF: van de una en una. */
-const PACKAGE_ACTIONS = new Set<AgentAction>(['software.install', 'versions.phpInstall', 'php.extensionInstall']);
+const PACKAGE_ACTIONS = new Set<AgentAction>(['updates.check', 'updates.apply', 'software.install', 'versions.phpInstall', 'php.extensionInstall']);
 
 /** Ejecuta una instalación anotando sistema, etapas y resultado. */
 export async function tracked<T>(ctx: Ctx, op: Operation, action: AgentAction, params: Record<string, unknown>, fn: () => Promise<T>): Promise<T> {
@@ -80,11 +82,12 @@ export async function tracked<T>(ctx: Ctx, op: Operation, action: AgentAction, p
   const usesPackages = PACKAGE_ACTIONS.has(action);
   ctx.operation = op;
   ctx.exec = traced(ctx, op, ctx.exec);
-  op.emit(`Instalación de ${label}`, { stage: 'preparing' });
+  const noun = action.startsWith('updates.') ? 'Operación' : 'Instalación';
+  op.emit(`${noun === 'Operación' ? 'Inicio de' : 'Instalación de'} ${label}`, { stage: 'preparing' });
   op.emit(`Sistema: ${ctx.platform.prettyName} (${ctx.platform.packageManager})`);
 
   const run = async (): Promise<T> => {
-    op.emit('Preparando la instalación', { stage: 'preparing' });
+    op.emit('Preparando', { stage: 'preparing' });
     const before = usesPackages ? await installedPackages(ctx) : null;
     const changes = async () => {
       if (!before) return [];
@@ -96,7 +99,7 @@ export async function tracked<T>(ctx: Ctx, op: Operation, action: AgentAction, p
       const added = await changes();
       if (added.length) op.emit(`Paquetes instalados o actualizados (${added.length}): ${added.join(', ')}`);
       else if (before) op.emit('No se instaló ningún paquete nuevo (ya estaban presentes)');
-      op.emit('Instalación completada', { stage: 'completed' });
+      op.emit(`${noun} completada`, { stage: 'completed' });
       return result;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -107,7 +110,7 @@ export async function tracked<T>(ctx: Ctx, op: Operation, action: AgentAction, p
       if (added.length) op.emit(`Instalación parcial: ${added.length} paquete(s) quedaron instalados antes del fallo: ${added.join(', ')}`, { level: 'warn' });
       else if (before) op.emit('No quedó ningún paquete nuevo instalado', { level: 'warn' });
       const code = op.exitCode ?? (e instanceof ExecError ? e.result.code : null);
-      op.emit(`Instalación fallida${code === null ? '' : ` (código de salida ${code})`}`, { level: 'error', stage: 'failed', exitCode: code });
+      op.emit(`${noun} fallida${code === null ? '' : ` (código de salida ${code})`}`, { level: 'error', stage: 'failed', exitCode: code });
       // El detalle técnico también se devuelve a la tarea, no solo al registro.
       if (e instanceof AgentError || e instanceof ExecError) throw e;
       throw new AgentError('INSTALL_FAILED', message);
