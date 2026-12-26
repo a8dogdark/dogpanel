@@ -1,3 +1,13 @@
+INFORME - ERRORES DE COMPILACIÓN EN apps/web/src/pages/Public.tsx
+Fecha: 2026-12-26.
+Causa: Public.tsx es un archivo antiguo. Se eliminó del proyecto al quitar el registro
+público, junto con los tipos que importa; la copia de /root/dogpanel-install conserva el
+archivo viejo. No se cambió código: corresponde borrarlo allí.
+Comprobado en /home/dogdark/Documentos/claud/dogpanel: apps/web compila y tsc no da errores.
+No comprobado: la copia de /root (sin permiso de lectura).
+
+===============================================================================
+
 INFORME - DOGPANEL: PLATAFORMA PRIVADA (PORTADA, CLIENTES, APLICACIONES Y ACTUALIZACIONES)
 Fecha: 2026-12-26. Nada publicado en GitHub. No se modificó ningún otro proyecto.
 Este encargo sustituye la web comercial y el registro público del anterior. Los informes
