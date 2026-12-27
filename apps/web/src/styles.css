@@ -1076,96 +1076,55 @@ pre,
   margin-bottom: 2px;
 }
 
-/* ---------- Portada institucional ---------- */
-.public {
+/* ---------- Portada de bienvenida ---------- */
+.welcome {
   min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-}
-.public__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px clamp(16px, 4vw, 40px);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.public__brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  font-size: 18px;
-  color: var(--text);
-  text-decoration: none;
-}
-.public__brand b {
-  color: var(--brand);
-}
-.public__main {
-  flex: 1;
-  width: 100%;
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 36px clamp(16px, 4vw, 40px) 48px;
-}
-.public__hero {
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
+  gap: 20px;
+  padding: 32px 20px;
   text-align: center;
-  margin-bottom: 40px;
+  background:
+    radial-gradient(60rem 36rem at 50% -8%, var(--brand-soft), transparent 70%),
+    radial-gradient(40rem 28rem at 100% 110%, var(--info-soft), transparent 70%),
+    var(--bg);
 }
-.public__hero h1 {
-  margin: 0;
-  font-size: clamp(34px, 7vw, 54px);
-  letter-spacing: 1px;
+.welcome svg {
+  width: clamp(84px, 18vw, 104px);
+  height: auto;
+  border-radius: 23px;
+  box-shadow: 0 18px 48px rgba(249, 115, 22, 0.35);
 }
-.public__hero h1 b {
+.welcome h1 {
+  margin: 8px 0 0;
+  font-size: clamp(40px, 10vw, 76px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
+}
+.welcome h1 b {
   color: var(--brand);
 }
-.public__hero p {
+.welcome__text {
+  max-width: 36ch;
+  text-wrap: balance;
   margin: 0;
-}
-.public__foot {
-  padding: 16px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-faint);
-  border-top: 1px solid var(--border);
-}
-.public__features {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 18px;
-}
-.public__feature {
-  padding: 22px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-}
-.public__feature svg {
-  color: var(--brand);
-}
-.public__feature h2 {
-  margin: 10px 0 6px;
-  font-size: 17px;
-}
-.public__feature p {
-  margin: 0;
+  font-size: clamp(16px, 2.6vw, 20px);
+  color: var(--text-muted);
 }
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 16px;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 10px 22px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
+  box-shadow: var(--shadow);
   font-weight: 600;
 }
 .status__dot {
@@ -1174,11 +1133,26 @@ pre,
   border-radius: 50%;
   background: var(--text-faint);
 }
+.status--up {
+  border-color: var(--ok);
+}
 .status--up .status__dot {
   background: var(--ok);
+  animation: status-pulse 2s ease-out infinite;
+}
+.status--down {
+  border-color: var(--danger);
 }
 .status--down .status__dot {
   background: var(--danger);
+}
+@keyframes status-pulse {
+  from {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
+  }
+  to {
+    box-shadow: 0 0 0 10px rgba(34, 197, 94, 0);
+  }
 }
 .client__bar {
   display: flex;

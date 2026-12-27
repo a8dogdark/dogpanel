@@ -1,3 +1,45 @@
+INFORME - PORTADA PÚBLICA DE BIENVENIDA
+Fecha: 2026-12-26. Pruebas solo en Ubuntu 26.04.1.
+
+Cambios
+- La portada muestra únicamente logotipo, nombre DOGPANEL, un mensaje de bienvenida y el
+  estado real del servidor (/api/public/status, cada 30 s). Sin botones, enlaces, tarjetas
+  ni pie.
+
+Archivos modificados
+- apps/web/src/pages/Landing.tsx
+- apps/web/src/styles.css (solo el bloque de la portada)
+- informe.txt
+
+Pruebas realizadas
+- Compilación, tipos y lint: correctos.
+- Pruebas unitarias e integración: 275 correctas, 1 fallida (la de ShellCheck, porque
+  ShellCheck no está instalado en este equipo; no se tocaron scripts).
+- Extremo a extremo: 8 de 8 correctas.
+- Navegador (Chromium, modo de pruebas local): escritorio claro y oscuro y móvil; sin
+  controles ni desbordamiento; «Servidor ONLINE», «Servidor no disponible» al detener el
+  agente o la API, y vuelta a ONLINE al arrancar el agente.
+
+Limitaciones
+- Al quitar «Ingresar», para iniciar sesión hay que escribir /login en la dirección. La misma
+  portada se ve en el puerto del panel cuando no hay sesión.
+- No probado en un servidor instalado, ni en AlmaLinux ni Raspberry Pi.
+
+===============================================================================
+
+INFORME - LA INSTALACIÓN EN ALMALINUX SEGUÍA FALLANDO EN Public.tsx
+Fecha: 2026-12-26.
+Causa: el commit 7e539cd, que borra los cuatro archivos antiguos, está en el clon
+/home/dogdark/Documentos/github/dogpanel pero no se había subido: GitHub seguía en 7b91a95.
+No hay releases publicadas, así que se instala el código de la rama main.
+Comprobado: el ZIP publicado reproduce los errores; el commit 7e539cd compila (build,
+typecheck y release) y coincide con el proyecto. No se cambió código.
+Actualización: subido por el usuario. La rama main publicada es 7e539cd y ya no contiene
+los cuatro archivos.
+No comprobado: instalación en una máquina AlmaLinux con ese commit.
+
+===============================================================================
+
 INFORME - ERRORES DE COMPILACIÓN EN apps/web/src/pages/Public.tsx
 Fecha: 2026-12-26.
 Causa: Public.tsx es un archivo antiguo. Se eliminó del proyecto al quitar el registro
