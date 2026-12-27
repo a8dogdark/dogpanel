@@ -63,9 +63,11 @@ export function LoginPage() {
         <Button type="submit" variant="primary" loading={busy} className="" style={{ width: '100%' }}>
           Iniciar sesión
         </Button>
-        <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
-          <Link to="/">Volver a la portada</Link>
-        </p>
+        {portal && (
+          <p className="small muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>
+            <Link to="/">Volver a la portada</Link>
+          </p>
+        )}
       </form>
     </div>
   );

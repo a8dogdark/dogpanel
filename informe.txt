@@ -1,3 +1,37 @@
+INFORME - EL PANEL (8443) NO MOSTRABA EL INICIO DE SESIÓN
+Fecha: 2026-12-27. Pruebas solo en Ubuntu 26.04.1.
+
+Causa
+- El cambio anterior de la portada: el panel usaba esa misma portada como "/" sin sesión, y al
+  quitar «Ingresar» no quedaba forma visible de llegar al inicio de sesión.
+
+Corrección
+- En el puerto del panel, "/" muestra directamente el formulario de inicio de sesión.
+- El puerto 80 sigue mostrando solo la bienvenida. El portal de clientes (443) no cambia:
+  bienvenida en "/" y acceso en "/login".
+- «Volver a la portada» se oculta en el panel (llevaba al mismo formulario).
+- Nginx no se modificó: ya redirige http://...:8443 a https://...:8443.
+
+Archivos modificados
+- apps/web/src/App.tsx
+- apps/web/src/pages/Auth.tsx (solo el enlace; la autenticación no cambia)
+- informe.txt
+
+Pruebas realizadas
+- Compilación, tipos y lint: correctos.
+- Unitarias e integración: 275 correctas, 1 fallida (ShellCheck no está instalado).
+- Extremo a extremo: 8 de 8.
+- Nginx 1.28.3 de Ubuntu con las plantillas del instalador, sin root, en modo de pruebas,
+  con midominio.com apuntando a este equipo y 8080/9443 en lugar de 80/443:
+  portada sin formularios ni botones; http y https en 8443 muestran el login; inicio de
+  sesión correcto hasta la pantalla de doble factor.
+
+No probado
+- El servidor instalado ni el dominio real. Hay que actualizarlo para que reciba el cambio.
+- AlmaLinux y Raspberry Pi.
+
+===============================================================================
+
 INFORME - PORTADA PÚBLICA DE BIENVENIDA
 Fecha: 2026-12-26. Pruebas solo en Ubuntu 26.04.1.
 

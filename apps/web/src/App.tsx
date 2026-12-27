@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from './lib/auth';
+import { useQuery } from './lib/hooks';
 import { Layout } from './components/Layout';
 import { Empty, Loading } from './components/ui';
 import { ChangePasswordPage, LoginPage } from './pages/Auth';
@@ -34,14 +35,21 @@ function Guard({ perm, children }: { perm: Permission; children: ReactNode }) {
   return <>{children}</>;
 }
 
+/** En el puerto del panel, "/" es el inicio de sesión; el portal de clientes (443) conserva la bienvenida. */
+function VisitorHome() {
+  const q = useQuery<{ portal: boolean }>('/public/config');
+  if (!q.data && !q.error) return <Loading />;
+  return q.data?.portal ? <LandingPage /> : <LoginPage />;
+}
+
 export function App() {
   const { me, loading } = useAuth();
   if (loading) return <Loading />;
-  // Visitantes sin sesión: la portada y el inicio de sesión. Nada más.
+  // Visitantes sin sesión: el inicio de sesión (y la bienvenida en el portal). Nada más.
   if (!me) {
     return (
       <Routes>
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={<VisitorHome />} />
         <Route path="*" element={<LoginPage />} />
       </Routes>
     );
