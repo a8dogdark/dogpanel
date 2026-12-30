@@ -36,6 +36,17 @@
 - "2 TB": verifique la naturaleza real con `lsblk -o NAME,SIZE,ROTA,TYPE,MOUNTPOINT` y `cat /sys/block/*/queue/rotational` (1 = HDD). El panel muestra el tipo detectado en `--check`.
 - Ya aloja sitios: ejecute primero `--check`. Si usa Apache en el puerto 80 deberá migrarlo a Nginx antes; si ya usa Nginx, DOGPANEL solo añade dos archivos en `conf.d` y valida con `nginx -t`.
 
+## .NET 8 y .NET 10
+
+Desde **Software** se instalan por separado «.NET 8» y «.NET 10» (paquetes `dotnet-sdk-X.0` y `aspnetcore-runtime-X.0` de AppStream). La instalación desde el panel está preparada **solo para AlmaLinux** (8.10, 9.x y 10.x con los repositorios al día); en las demás distribuciones solo se detectan. El 2026-12-30 se comprobó la instalación de los paquetes en imágenes aisladas de AlmaLinux 8.10, 9.9 y 10.3; **falta probarlo en una máquina real** (SELinux y agente).
+
+El panel **todavía no crea sitios ASP.NET**. Ya están disponibles `DOTNET_VERSIONS` (`packages/shared/src/runtime.ts`) y `dotnet` en `GET /versions`. Antes de añadir ese tipo de sitio hay que decidir:
+
+- Cómo se publica la aplicación (subir lo ya publicado o ejecutar `dotnet publish` en el servidor) y dónde se guarda la DLL de arranque.
+- Puerto y orden de arranque (`ASPNETCORE_URLS`), siguiendo el modelo de los sitios Node/Python (unidad systemd y proxy de Nginx).
+- Cómo se elige la versión por sitio (columna y migración nuevas) y si los planes permiten limitarlo (`PLAN_FEATURES`).
+- El endurecimiento de la unidad y SELinux: el JIT de .NET necesita memoria ejecutable, así que no admite `MemoryDenyWriteExecute`.
+
 ## Registro de pruebas reales
 
 | Fecha | Sistema (VM x86_64) | Resultado | Observaciones |

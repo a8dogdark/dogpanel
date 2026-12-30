@@ -114,6 +114,8 @@ export interface MailboxDTO {
 export interface VersionsDTO {
   node: { system: string; installed: string[] };
   php: string[];
+  /** Versiones de .NET con el runtime de ASP.NET Core instalado ('8', '10'). */
+  dotnet: string[];
   python: string | null;
   apache: boolean;
   memoryMb: number;

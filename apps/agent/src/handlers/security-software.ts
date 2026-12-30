@@ -128,6 +128,9 @@ const COMPONENTS: Record<string, Component> = {
     },
   },
   nodejs: { packages: { debian: ['nodejs', 'npm'], rhel: ['nodejs', 'npm'] } },
+  // Solo AlmaLinux (AppStream): en las demás distribuciones no se instala desde el panel.
+  dotnet8: { packages: { debian: [], rhel: ['dotnet-sdk-8.0', 'aspnetcore-runtime-8.0'] } },
+  dotnet10: { packages: { debian: [], rhel: ['dotnet-sdk-10.0', 'aspnetcore-runtime-10.0'] } },
   python: { packages: { debian: ['python3', 'python3-venv', 'python3-pip'], rhel: ['python3', 'python3-pip'] } },
   mariadb: { packages: { debian: ['mariadb-server', 'mariadb-client'], rhel: ['mariadb-server'] }, service: { debian: 'mariadb', rhel: 'mariadb' } },
   postgresql: { packages: { debian: ['postgresql'], rhel: ['postgresql-server'] }, service: { debian: 'postgresql', rhel: 'postgresql' } },
@@ -210,6 +213,9 @@ export async function softwareInstall(ctx: Ctx, p: { component: string }) {
   const fam = ctx.platform.family;
   if (fam === 'unknown') throw new AgentError('UNSUPPORTED', 'Gestor de paquetes no soportado');
   const id = p.component;
+  if (id.startsWith('dotnet') && ctx.platform.osId !== 'almalinux') {
+    throw new AgentError('UNSUPPORTED', 'La instalación de .NET desde el panel solo está preparada para AlmaLinux');
+  }
   let pkgs = c.packages[fam];
   let r;
   if (fam === 'debian') {

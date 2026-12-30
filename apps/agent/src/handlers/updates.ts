@@ -143,6 +143,8 @@ const COMPONENTS: Array<{ id: string; label: string; package: RegExp }> = [
   { id: 'postgresql', label: 'PostgreSQL', package: /^postgresql(-\d+|-server|\d+-server)?$/ },
   { id: 'redis', label: 'Redis / Valkey', package: /^(redis|redis-server|valkey|valkey-server)$/ },
   { id: 'nodejs', label: 'Node.js (sistema)', package: /^nodejs$/ },
+  { id: 'dotnet8', label: '.NET 8 SDK', package: /^dotnet-sdk-8\.0$/ },
+  { id: 'dotnet10', label: '.NET 10 SDK', package: /^dotnet-sdk-10\.0$/ },
   { id: 'python', label: 'Python', package: /^python3(\.\d+)?$/ },
   { id: 'certbot', label: 'Certbot', package: /^certbot$/ },
   { id: 'apache', label: 'Apache', package: /^(apache2|httpd)$/ },

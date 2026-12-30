@@ -162,7 +162,7 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST /services/:name/:action` | `action`: start \| stop \| restart \| reload |
 | `GET /logs/read?source&lines` | `source` de `GET /logs/sources` |
 | `POST /security/firewall/rules` | `{port, protocol: tcp\|udp, source: CIDR \| null}` (DELETE igual) |
-| `POST /software/install` | `{component: nginx\|php\|nodejs\|python\|mariadb\|postgresql\|certbot\|fail2ban\|openssl\|apache\|dbadmin\|dns\|mail}` |
+| `POST /software/install` | `{component: nginx\|php\|nodejs\|dotnet8\|dotnet10\|python\|mariadb\|postgresql\|certbot\|fail2ban\|openssl\|apache\|dbadmin\|dns\|mail}` |
 | `POST /users` | `{username, email?, role: admin\|operator\|viewer, password, mustChangePassword?}` |
 | `PATCH /users/:id` | `{email?, role?, isActive?, password?}` |
 
@@ -177,7 +177,7 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST /auth/mfa/setup` · `enable` · `verify` | QR (PNG), activación y verificación (`{code}` o `{recoveryCode}`) |
 | `GET /auth/mfa/status` · `POST /auth/mfa/recovery-codes` · `revoke` | Gestión propia (contraseña y código) |
 | `GET /mfa/users` · `POST /mfa/users/:id/reset` | Administración del 2FA |
-| `GET /versions` | versiones de PHP/Node instaladas y componentes (el cliente ve las de su plan) |
+| `GET /versions` | versiones de PHP/Node/.NET instaladas y componentes (el cliente ve las de su plan) |
 | `POST /versions/php` · `POST /versions/node` | `{version, extensions?}` → `{taskId}` (software:write) |
 | `GET /sites/:id/logs/:kind` | `access` \| `error` \| `app` \| `php-error` \| `apache-error` |
 | `POST /ssl/:id/custom` | `{certificate, privateKey}` (PEM) |

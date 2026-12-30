@@ -390,9 +390,9 @@ export interface OperationEvent {
   exitCode?: number | null;
 }
 
-/** Una versión concreta de PHP o Node.js. */
+/** Una versión concreta de PHP, Node.js o .NET. */
 export interface SoftwareRuntime {
-  kind: 'php' | 'node';
+  kind: 'php' | 'node' | 'dotnet';
   version: string;
   state: SoftwareState;
   detail: string | null;

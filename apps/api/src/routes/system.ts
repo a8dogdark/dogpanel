@@ -225,6 +225,7 @@ export async function systemRoutes(app: FastifyInstance) {
     const out: VersionsDTO = {
       node: { system: v.node.system, installed: v.node.installed },
       php: v.php,
+      dotnet: v.dotnet,
       python: v.python,
       apache: v.apache,
       memoryMb: v.memoryMb,

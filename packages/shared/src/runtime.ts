@@ -79,6 +79,9 @@ export const PLAN_FEATURE_LABEL: Record<PlanFeature, string> = {
 };
 
 export const NODE_VERSIONS = ['20', '22', '24'] as const;
+/** Versiones de .NET (SDK y runtime de ASP.NET Core) que administra el panel. */
+export const DOTNET_VERSIONS = ['8', '10'] as const;
+export type DotnetVersion = (typeof DOTNET_VERSIONS)[number];
 export const PHP_EXTRA_VERSIONS = ['8.1', '8.2', '8.3', '8.4'] as const;
 export const PHP_EXTENSIONS = ['bcmath', 'curl', 'gd', 'intl', 'mbstring', 'mysql', 'pgsql', 'sqlite3', 'xml', 'zip', 'soap', 'imagick', 'redis', 'opcache', 'apcu', 'gmp', 'ldap'] as const;
 

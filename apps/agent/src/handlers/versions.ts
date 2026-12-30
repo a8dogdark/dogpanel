@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { NODE_VERSIONS } from '@dogpanel/shared';
+import { DOTNET_VERSIONS, NODE_VERSIONS, type DotnetVersion } from '@dogpanel/shared';
 import { AgentError, RUNTIME_PATH, type Ctx } from '../context.js';
 import { hasBinary } from '../exec.js';
 import { exists } from '../fsutil.js';
@@ -21,6 +21,36 @@ export async function nodeVersions(): Promise<string[]> {
   return out;
 }
 
+export interface DotnetInstall {
+  sdk: string | null;
+  runtime: string | null;
+  aspnet: string | null;
+}
+
+/**
+ * Lo que informa el propio .NET ("--list-sdks" y "--list-runtimes"), por versión administrada.
+ * Las responde el lanzador nativo: no arrancan el entorno gestionado ni escriben en HOME.
+ */
+export function parseDotnetList(sdks: string, runtimes: string): Record<DotnetVersion, DotnetInstall> {
+  const last = (text: string, prefix: string, major: string) =>
+    [...text.matchAll(new RegExp(`^${prefix}(${major}\\.\\d+\\.\\S+) \\[`, 'gm'))].map((m) => m[1]!).at(-1) ?? null;
+  return Object.fromEntries(
+    DOTNET_VERSIONS.map((v) => [v, {
+      sdk: last(sdks, '', v),
+      runtime: last(runtimes, 'Microsoft\\.NETCore\\.App ', v),
+      aspnet: last(runtimes, 'Microsoft\\.AspNetCore\\.App ', v),
+    }]),
+  ) as Record<DotnetVersion, DotnetInstall>;
+}
+
+/** Versiones que pueden ejecutar una aplicación ASP.NET. */
+async function dotnetVersions(ctx: Ctx): Promise<string[]> {
+  if (!hasBinary('dotnet')) return [];
+  const r = await ctx.exec.run('dotnet', ['--list-runtimes'], { allowFailure: true, timeoutMs: 10_000 });
+  const found = parseDotnetList('', r.stdout);
+  return DOTNET_VERSIONS.filter((v) => found[v].aspnet);
+}
+
 /** PATH de una aplicación: primero la versión de Node.js elegida para ella. */
 export async function runtimePath(nodeVersion: string | null | undefined): Promise<string> {
   if (!nodeVersion) return RUNTIME_PATH;
@@ -36,6 +66,7 @@ export async function status(ctx: Ctx) {
   return {
     node: { system: process.versions.node, installed: await nodeVersions() },
     php: await detectPhpVersions(ctx.platform),
+    dotnet: await dotnetVersions(ctx),
     python: python || null,
     apache,
     components: await components(ctx),

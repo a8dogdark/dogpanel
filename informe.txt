@@ -892,3 +892,92 @@ No resueltos en este trabajo:
 Antes de venderlo a desconocidos: probarlo en un servidor público real (certificados y
 correo), activar "quota", desactivar o proteger el registro público y encargar una revisión
 de seguridad externa.
+
+
+================================================================================
+DOGPANEL — SOPORTE DE .NET 8 Y .NET 10 (2026-12-30)
+================================================================================
+
+ESTADO: implementado y comprobado en AlmaLinux (entorno aislado, no en un VPS).
+
+LO QUE HABÍA
+  - Inventario: apps/agent/src/software.ts (catálogo, versiones de PHP y Node.js).
+  - Instalación: handlers/security-software.ts -> "software.install", con registro,
+    bloqueo de paquetes y verificación posterior.
+  - No existía ninguna referencia a .NET.
+
+QUÉ QUEDA INTEGRADO
+  - En Software hay dos componentes nuevos: ".NET 8 (ASP.NET Core)" y ".NET 10
+    (ASP.NET Core)", cada uno con estado, versión y botón Instalar/Completar.
+  - Detección: "dotnet --list-sdks", "dotnet --list-runtimes" y paquetes. Completo =
+    SDK + runtime + ASP.NET Core; si falta algo aparece "incompleto".
+  - Instalación (solo AlmaLinux): dotnet-sdk-X.0 y aspnetcore-runtime-X.0.
+  - GET /versions incluye "dotnet" (versiones con ASP.NET Core) y la tarjeta de
+    versiones las muestra.
+  - Actualizaciones reconoce los SDK de .NET 8 y 10.
+  - "dotnet" añadido a la lista de programas permitidos del agente.
+  - Se reutilizan la ruta y la acción existentes: sin migraciones ni rutas nuevas.
+
+ARCHIVOS MODIFICADOS
+  packages/shared/src/runtime.ts, agent-protocol.ts, api-types.ts
+  apps/agent/src/exec.ts, software.ts
+  apps/agent/src/handlers/versions.ts, security-software.ts, updates.ts
+  apps/api/src/routes/system.ts
+  apps/web/src/pages/Server.tsx
+  docs/API.md, docs/COMPATIBILITY.md
+  informe.txt
+ARCHIVO NUEVO
+  tests/unit/dotnet.test.ts
+
+BASE PARA ASP.NET
+  Listo: DOTNET_VERSIONS, tipo DotnetVersion y versiones instaladas en /versions.
+  El panel todavía NO crea sitios ASP.NET. Decisiones pendientes (detalle en
+  docs/COMPATIBILITY.md): forma de publicar, puerto y unidad systemd, versión por
+  sitio (columna y migración), límites por plan y endurecimiento/SELinux.
+
+QUÉ NO SE CAMBIÓ
+  Tipos de sitio, base de datos, planes, instaladores, versión del proyecto,
+  dependencias y el flujo de Apache, Nginx, PHP, phpMyAdmin, Node.js y Python.
+  (software.ts, exec.ts y security-software.ts son compartidos con ellos; las pruebas
+  existentes siguen pasando.)
+
+COMPROBACIONES EN ALMALINUX (2026-12-30)
+  Entorno: imágenes oficiales de AlmaLinux (quay.io, suma SHA-256 verificada) aisladas
+  con bwrap sobre una copia del proyecto. Node.js 22.24.0, pnpm 12.23.0.
+
+  AlmaLinux 10.3
+    pnpm typecheck ........................ correcto
+    pnpm lint ............................. correcto
+    pnpm build ............................ correcto
+    pnpm test ............................. 282 de 282 (incluye ShellCheck)
+    tests/installer/lib.test.sh ........... 141 de 141
+    pnpm test:e2e (Chromium) .............. 8 de 8
+    Instalación dnf de .NET 8 y 10 ........ correcta (SDK 8.0.134 y 10.0.116)
+    Detección del panel con .NET real ..... ambos "instalado"; /versions da 8 y 10
+  AlmaLinux 9.9 y 8.10
+    Instalación dnf de .NET 8 y 10 ........ correcta, mismos SDK y runtimes
+    (compilación y pruebas del panel no ejecutadas en estas dos versiones)
+
+  Incidencias del entorno de prueba (no del proyecto): la primera ejecución de pruebas
+  falló 1 de 282 por faltar ShellCheck; algunos paquetes del sistema no relacionados
+  con .NET (util-linux, gstreamer1) no se pueden instalar sin root real.
+
+INSTALAR EN UN VPS
+  Copie la carpeta dogpanel al servidor y ejecute dentro de ella:
+    sudo bash installer/install.sh        (instalación nueva)
+  Panel ya instalado (haga copia antes): el mismo comando, sudo bash installer/install.sh,
+  y confirme "Reparar la instalación conservando datos y configuración".
+  CORRECCIÓN: update.sh NO sirve directamente desde esta carpeta: exige el paquete ya
+  compilado (pnpm release) y, al seguir en la versión 1.0.0, la opción --force.
+  Después: panel -> Software -> instalar ".NET 8" y ".NET 10".
+  La instalación con "curl ... | bash" descarga lo publicado en GitHub: no incluirá
+  .NET hasta que se suban estos cambios (y se regenere el paquete de versión, si hay).
+
+SIN PROBAR
+  Instalación completa en un VPS o máquina virtual (systemd, servicios, SELinux
+  enforcing y botón "Instalar" contra el agente real), arquitecturas ARM y detección
+  en Debian, Ubuntu, Raspberry Pi OS y Fedora.
+
+LIMPIEZA
+  Eliminado el entorno de prueba completo (imágenes, dependencias y compilaciones).
+  El proyecto queda sin node_modules ni dist, como estaba.

@@ -211,6 +211,8 @@ function VersionsCard({ onChange }: { onChange: () => Promise<unknown> }) {
         <dd>{q.data.php.join(', ') || 'ninguno'}</dd>
         <dt>Node.js</dt>
         <dd>{[q.data.node.system && `${q.data.node.system} (sistema)`, ...q.data.node.installed].filter(Boolean).join(', ') || 'ninguno'}</dd>
+        <dt>.NET (ASP.NET Core)</dt>
+        <dd>{q.data.dotnet.join(', ') || 'ninguno'}</dd>
         <dt>Equipo</dt>
         <dd>
           {q.data.arch} · {q.data.memoryMb} MB de RAM
@@ -270,7 +272,7 @@ export function SoftwarePage() {
                 {q.data.runtimes.map((v) => (
                   <Fragment key={`${v.kind}-${v.version}-${v.detail}`}>
                     <dt>
-                      {v.kind === 'php' ? 'PHP' : 'Node.js'} {v.version}
+                      {{ php: 'PHP', node: 'Node.js', dotnet: '.NET' }[v.kind]} {v.version}
                     </dt>
                     <dd>
                       <SoftwareBadge state={v.state} /> <span className="small muted">{v.detail}</span>

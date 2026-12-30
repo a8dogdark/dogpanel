@@ -1,11 +1,11 @@
 import path from 'node:path';
-import type { SoftwareComponent, SoftwareRuntime, SoftwareState } from '@dogpanel/shared';
+import { DOTNET_VERSIONS, type SoftwareComponent, type SoftwareRuntime, type SoftwareState } from '@dogpanel/shared';
 import type { Ctx } from './context.js';
 import { findOnPath } from './exec.js';
 import { exists } from './fsutil.js';
 import { unitStatus } from './handlers/services.js';
 import { components as readFlags } from './handlers/dnsmail.js';
-import { nodeVersions } from './handlers/versions.js';
+import { nodeVersions, parseDotnetList } from './handlers/versions.js';
 import { phpBinaries } from './platform.js';
 
 /**
@@ -372,6 +372,64 @@ export async function nodeRuntimes(ctx: Ctx, host: Host): Promise<SoftwareRuntim
   return out;
 }
 
+/**
+ * Cada versión de .NET presente, según sus paquetes y lo que informa el propio programa.
+ * Está completa con SDK, runtime y ASP.NET Core.
+ */
+export async function dotnetRuntimes(ctx: Ctx, host: Host): Promise<SoftwareRuntime[]> {
+  let sdks = '';
+  let runtimes = '';
+  let broken = false;
+  if (host.findBin('dotnet')) {
+    const list = async (arg: string) => {
+      const r = await ctx.exec.run('dotnet', [arg], { allowFailure: true, timeoutMs: 10_000 });
+      if (r.code !== 0 && !notRunnable(r.code, `${r.stderr}${r.stdout}`)) broken = true;
+      return r.stdout;
+    };
+    sdks = await list('--list-sdks');
+    runtimes = await list('--list-runtimes');
+  }
+  const found = parseDotnetList(sdks, runtimes);
+  const out: SoftwareRuntime[] = [];
+  for (const v of DOTNET_VERSIONS) {
+    const { sdk, runtime, aspnet } = found[v];
+    const names = [...host.packages.keys()].filter((n) => new RegExp(`^(dotnet-sdk|dotnet-runtime|aspnetcore-runtime)-${v}\\.0$`).test(n));
+    if (!names.length && !sdk && !runtime && !aspnet) continue;
+    const problems: string[] = [];
+    if (broken) problems.push('el programa dotnet no funciona');
+    if (!sdk) problems.push('falta el SDK');
+    if (!runtime) problems.push('falta el runtime de .NET');
+    if (!aspnet) problems.push('falta el runtime de ASP.NET Core');
+    for (const n of names) if (host.packages.get(n)?.broken) problems.push(`el paquete ${n} quedó a medio instalar`);
+    out.push({
+      kind: 'dotnet',
+      version: runtime ?? host.packages.get(names[0] ?? '')?.version ?? v,
+      state: problems.length ? 'incomplete' : 'installed',
+      detail: problems.join('; ') || `SDK ${sdk} · ASP.NET Core ${aspnet}`,
+      extensions: [],
+    });
+  }
+  return out;
+}
+
+/** Un componente por versión de .NET: cada una se instala y se comprueba por separado. */
+function dotnetComponents(ctx: Ctx, runtimes: SoftwareRuntime[]): SoftwareComponent[] {
+  // La instalación desde el panel solo está preparada en AlmaLinux; la detección, en todas.
+  const installable = ctx.platform.osId === 'almalinux';
+  return DOTNET_VERSIONS.map((v) => {
+    const r = runtimes.find((x) => x.version === v || x.version.startsWith(`${v}.`));
+    return {
+      id: `dotnet${v}`,
+      label: `.NET ${v} (ASP.NET Core)`,
+      state: r?.state ?? 'not_installed',
+      installed: Boolean(r),
+      installable,
+      version: r?.version ?? null,
+      detail: r ? r.detail : installable ? null : 'La instalación desde el panel solo está preparada en AlmaLinux',
+    };
+  });
+}
+
 const SEVERITY: SoftwareState[] = ['failed', 'config_error', 'incomplete', 'running', 'installed'];
 
 /** Resumen de varias versiones en un solo componente: manda el estado que más atención pide. */
@@ -397,9 +455,10 @@ function unverifiable(spec: Spec, error: unknown): SoftwareComponent {
 
 export async function inventory(ctx: Ctx): Promise<{ components: SoftwareComponent[]; runtimes: SoftwareRuntime[] }> {
   const host = await readHost(ctx);
-  const [php, node, rest] = await Promise.all([
+  const [php, node, dotnet, rest] = await Promise.all([
     phpRuntimes(ctx, host),
     nodeRuntimes(ctx, host),
+    dotnetRuntimes(ctx, host),
     Promise.all(CATALOG.map((s) => inspect(ctx, s, host).catch((e: unknown) => unverifiable(s, e)))),
   ]);
   const installable = ctx.platform.family !== 'unknown';
@@ -407,14 +466,15 @@ export async function inventory(ctx: Ctx): Promise<{ components: SoftwareCompone
     rest[0]!,
     summary('php', 'PHP-FPM', php, installable),
     summary('nodejs', 'Node.js', node, installable),
+    ...dotnetComponents(ctx, dotnet),
     ...rest.slice(1),
   ];
-  return { components, runtimes: [...php, ...node] };
+  return { components, runtimes: [...php, ...node, ...dotnet] };
 }
 
 export async function inspectById(ctx: Ctx, id: string): Promise<SoftwareComponent | null> {
   const spec = CATALOG.find((s) => s.id === id);
   if (spec) return inspect(ctx, spec, await readHost(ctx));
-  if (id === 'php' || id === 'nodejs') return (await inventory(ctx)).components.find((c) => c.id === id) ?? null;
+  if (id === 'php' || id === 'nodejs' || DOTNET_VERSIONS.some((v) => id === `dotnet${v}`)) return (await inventory(ctx)).components.find((c) => c.id === id) ?? null;
   return null;
 }
