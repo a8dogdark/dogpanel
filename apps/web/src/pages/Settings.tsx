@@ -9,6 +9,7 @@ import { useTheme } from '../components/Layout';
 import { Badge, Button, Card, Empty, ErrorBox, Loading, PageHead, StatusBadge, Tabs, useAction } from '../components/ui';
 import { PasswordForm } from './Auth';
 import { MfaSettings } from './Mfa';
+import { CloudflareCard } from './Cloudflare';
 
 interface PanelSettings {
   version: string;
@@ -19,6 +20,11 @@ interface PanelSettings {
   database: string;
 }
 
+const SETTINGS_TABS: Array<{ id: 'general' | 'integrations'; label: string }> = [
+  { id: 'general', label: 'General' },
+  { id: 'integrations', label: 'Integraciones' },
+];
+
 export function SettingsPage() {
   const { me } = useAuth();
   const settings = useQuery<PanelSettings>('/settings');
@@ -26,10 +32,23 @@ export function SettingsPage() {
   const sessions = useQuery<SessionDTO[]>('/auth/sessions');
   const [theme, toggle] = useTheme();
   const { run } = useAction();
+  const { can } = useAuth();
+  const [tab, setTab] = useState<'general' | 'integrations'>('general');
+
+  if (tab === 'integrations') {
+    return (
+      <div className="stack">
+        <PageHead title="Ajustes" subtitle="Integraciones del panel con servicios externos." />
+        <Tabs value={tab} onChange={setTab} tabs={SETTINGS_TABS} />
+        <CloudflareCard base="/integrations/cloudflare" title="Integraciones → Cloudflare" write />
+      </div>
+    );
+  }
 
   return (
     <div className="stack">
       <PageHead title="Ajustes" subtitle="Su cuenta, sesiones activas e información del panel." />
+      {can('settings:write') && <Tabs value={tab} onChange={setTab} tabs={SETTINGS_TABS} />}
       <div className="grid grid--2">
         <Card title="Cambiar contraseña" icon="lock">
           <PasswordForm />

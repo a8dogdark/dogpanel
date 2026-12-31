@@ -31,7 +31,7 @@ export function router(app: FastifyInstance) {
   return { get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PATCH'), del: add('DELETE') };
 }
 
-export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.proxy_target,
+export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.proxy_target, s.dotnet_version,
   s.enabled, s.force_https, s.ssl_enabled, s.ssl_cert_path, s.ssl_key_path, s.ssl_expires_at, s.status, s.last_error,
   s.created_at, s.updated_at, s.account_id, s.suspended,
   (SELECT p.app_memory_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS app_memory_mb,
@@ -78,6 +78,7 @@ export interface SiteRow {
   over_traffic: boolean;
   php_settings: PhpSettings;
   node_version: string | null;
+  dotnet_version: '8' | '10' | null;
   web_server: 'nginx' | 'apache';
   apache_port: number | null;
   ssl_custom: boolean;
@@ -135,6 +136,7 @@ export function siteDTO(r: SiteRow, sitesRoot = '/var/www/dogpanel'): SiteDTO {
     parentId: r.parent_id,
     phpSettings: r.php_settings ?? {},
     nodeVersion: r.node_version,
+    dotnetVersion: r.dotnet_version,
     webServer: r.web_server,
     sslCustom: r.ssl_custom,
     overQuota: r.over_quota,
@@ -191,6 +193,7 @@ export function buildSpec(s: SiteRow): SiteSpec {
     phpExtensionsOffByVersion: s.php_limits?.disabledExtensions ?? {},
     apps: s.apps ?? [],
     nodeVersion: s.node_version,
+    dotnetVersion: s.dotnet_version,
     webServer: s.web_server,
     apachePort: s.apache_port,
     clientMaxBodyMb: clientBodyMb(appliedPhpSettings(s)),

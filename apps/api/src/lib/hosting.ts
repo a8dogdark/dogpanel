@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { PLAN_FEATURE_LABEL, sliceName, type AccountLimits, type PlanFeature } from '@dogpanel/shared';
+import { PLAN_FEATURE_LABEL, PLAN_OPT_IN, sliceName, type AccountLimits, type PlanFeature, type PlanOptIn } from '@dogpanel/shared';
 import type { Db } from '../db.js';
 import { buildSpec, getSite } from '../routes/helpers.js';
 import { HttpError } from './errors.js';
@@ -20,11 +20,13 @@ export interface Features {
 }
 
 export async function planFeatures(db: Db, accountId: string): Promise<Features> {
-  const r = await db.query<{ disabled_features: PlanFeature[]; php_versions: string[] }>(
-    'SELECT p.disabled_features, p.php_versions FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = $1',
+  const r = await db.query<{ disabled_features: PlanFeature[]; enabled_features: PlanOptIn[]; php_versions: string[] }>(
+    'SELECT p.disabled_features, p.enabled_features, p.php_versions FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = $1',
     [accountId],
   );
-  return { disabled: r.rows[0]?.disabled_features ?? [], phpVersions: r.rows[0]?.php_versions ?? [] };
+  const enabled = r.rows[0]?.enabled_features ?? [];
+  const disabled = [...(r.rows[0]?.disabled_features ?? []), ...PLAN_OPT_IN.filter((f) => !enabled.includes(f))];
+  return { disabled, phpVersions: r.rows[0]?.php_versions ?? [] };
 }
 
 /** Rechaza la operación si el plan de la cuenta no incluye la función. Sin cuenta: personal del servidor. */

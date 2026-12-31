@@ -63,48 +63,66 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 `pnpm dev` crea el usuario `admin` y muestra su contraseña en la consola (o use `DOGPANEL_DEV_ADMIN_PASSWORD` en `.env`). Más detalles: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-## Instalación en un servidor Debian / Ubuntu / Raspberry Pi
+## Instalación
+
+**Sistemas compatibles:** Ubuntu (22.04 o posterior), Debian (11 o posterior) y AlmaLinux (8, 9 y 10), con systemd.
+
+**Requisitos:** un servidor con acceso a Internet y permisos de administrador (root, o un usuario con `sudo`). Al menos 1 GB de RAM (recomendado 2 GB).
+
+### 1. Descargar DOGPANEL desde GitHub
+
+En <https://github.com/a8dogdark/dogpanel> pulse **Code → Download ZIP**, abra el ZIP en su equipo y copie la carpeta `dogpanel-main` al servidor con su programa de transferencia (FileZilla, WinSCP o el gestor de archivos del proveedor).
+
+### 2. Entrar en la carpeta descargada
 
 ```bash
-# En su equipo:
-# En su equipo:
-mkdir -p /root/dogpanel-install
-cd /root/dogpanel-install
-apt-get update
-apt-get install -y curl unzip
-curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
-unzip dogpanel.zip
-rm dogpanel.zip
 cd dogpanel-main
+```
+
+### 3. Instalar
+
+```bash
 chmod +x installer/install.sh
 bash installer/install.sh
 ```
 
-Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).
+No hay que preparar nada antes. El instalador:
 
-## Instalación en un servidor AlmaLinux 8 / 9 / 10
+- detecta la distribución (y se detiene con el motivo si no es compatible);
+- instala lo que falte (`curl`, `unzip` y las dependencias del panel);
+- usa los archivos de la carpeta descargada y, si faltan los del instalador, descarga el proyecto por HTTPS;
+- compila, instala, configura los servicios y comprueba que el panel responde;
+- al terminar borra lo que generó (herramientas, cachés, `node_modules` y compilados) y muestra cómo acceder. No borra la carpeta que usted copió.
 
-Procedimiento para sistemas basados en **RPM y DNF**. Se usa el mismo instalador (`installer/install.sh`), que detecta AlmaLinux y su versión en `/etc/os-release`.
+Durante la instalación hace unas preguntas (acceso, puerto, administrador). Al terminar: `https://IP_DEL_SERVIDOR:8443`.
 
-```bash
-# En su servidor AlmaLinux (como root):
-mkdir -p /root/dogpanel-install
-cd /root/dogpanel-install
-command -v curl >/dev/null || dnf install -y curl
-dnf install -y unzip
-curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
-unzip dogpanel.zip
-rm dogpanel.zip
-cd dogpanel-main
-chmod +x installer/install.sh
-bash installer/install.sh
-```
+### Instalación nueva y actualización
 
-> `curl` solo se instala si falta: AlmaLinux 9 trae `curl-minimal`, y `dnf install curl` entra en conflicto con él.
+Son los mismos dos comandos. Si DOGPANEL ya está instalado, el instalador **actualiza** en lugar de instalar desde cero: descargue la versión nueva, entre en su carpeta y ejecútelos. Antes de cambiar nada respalda la configuración y la base de datos en `/var/backups/dogpanel/panel-upgrade-…`, y se detiene si no puede hacerlo o si detecta riesgo de perder datos.
 
-Al terminar: `https://IP_DEL_SERVIDOR:8443`. Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md#almalinux).
+Se conservan la base de datos, usuarios y clientes, planes y permisos, sitios, dominios, aplicaciones ASP.NET, Node.js y Python, versiones de runtimes instaladas, configuración, secretos, certificados, servicios, configuración de Nginx y Apache y los archivos de los usuarios.
+
+### Si el instalador informa un error
+
+1. Lea el mensaje: indica el paso y el motivo. El registro completo está en `/var/log/dogpanel/install.log`.
+2. Corrija la causa (conexión a Internet, espacio en disco, hora del sistema, puerto ocupado).
+3. Vuelva a ejecutar `bash installer/install.sh`; continúa de forma segura.
+
+Si era una actualización, el mensaje indica dónde quedó el respaldo (ver [docs/UPDATE.md](docs/UPDATE.md)). Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
 Con `firewalld` activo, el instalador abre el puerto del panel y, si publica la web pública, también `http` y `https`.
+
+## ASP.NET (.NET 8 y .NET 10)
+
+1. Instale «.NET 8» o «.NET 10» en **Software**.
+2. Publique su aplicación en su equipo: `dotnet publish -c Release`. **DOGPANEL no compila aplicaciones: ejecuta el resultado publicado.**
+3. Cree un sitio «ASP.NET (.NET)», suba el contenido publicado a `app/` y use el comando `dotnet MiApp.dll`.
+
+Los planes de clientes **no incluyen ASP.NET** hasta que el administrador lo marca en **Planes**.
+
+## Cloudflare (opcional)
+
+El administrador conecta su API Token en **Ajustes → Integraciones → Cloudflare**; cada propietario puede conectar el suyo por sitio en **Dominios → Cloudflare** si su plan incluye «Cloudflare propio». El token solo necesita el permiso `Zone → Zone → Read`, se guarda cifrado y no se vuelve a mostrar. DOGPANEL **no modifica** registros DNS, nameservers ni el proxy de Cloudflare.
 
 ## Componentes opcionales
 

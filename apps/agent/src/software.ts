@@ -414,8 +414,8 @@ export async function dotnetRuntimes(ctx: Ctx, host: Host): Promise<SoftwareRunt
 
 /** Un componente por versión de .NET: cada una se instala y se comprueba por separado. */
 function dotnetComponents(ctx: Ctx, runtimes: SoftwareRuntime[]): SoftwareComponent[] {
-  // La instalación desde el panel solo está preparada en AlmaLinux; la detección, en todas.
-  const installable = ctx.platform.osId === 'almalinux';
+  // La instalación desde el panel está preparada en estas distribuciones; la detección, en todas.
+  const installable = ['almalinux', 'ubuntu', 'debian'].includes(ctx.platform.osId);
   return DOTNET_VERSIONS.map((v) => {
     const r = runtimes.find((x) => x.version === v || x.version.startsWith(`${v}.`));
     return {
@@ -425,7 +425,7 @@ function dotnetComponents(ctx: Ctx, runtimes: SoftwareRuntime[]): SoftwareCompon
       installed: Boolean(r),
       installable,
       version: r?.version ?? null,
-      detail: r ? r.detail : installable ? null : 'La instalación desde el panel solo está preparada en AlmaLinux',
+      detail: r ? r.detail : installable ? null : 'La instalación desde el panel solo está preparada en AlmaLinux, Ubuntu y Debian',
     };
   });
 }

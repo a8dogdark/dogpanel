@@ -1,0 +1,114 @@
+DOGPANEL — Instalador, ASP.NET, Cloudflare y documentación
+Informe final · 2026-12-30 · versión 1.0.0 (sin cambios)
+
+1. ARCHIVOS
+Nuevos:
+  apps/api/src/lib/cloudflare.ts
+  apps/api/src/routes/cloudflare.ts
+  apps/web/src/pages/Cloudflare.tsx
+  packages/shared/src/cloudflare.ts
+  database/migrations/011_optin_cloudflare.sql
+  tests/integration/cloudflare.test.ts
+  informe-final-integraciones.txt
+Modificados:
+  installer/install.sh, installer/update.sh, installer/lib/configure.sh
+  apps/agent/src/software.ts, handlers/security-software.ts, handlers/sites.ts
+  apps/api/src/config.ts, lib/accounts.ts, lib/hosting.ts, routes/accounts.ts, routes/index.ts
+  apps/web/src/pages/Plans.tsx, Settings.tsx, Domains.tsx
+  packages/shared/src/runtime.ts, api-types.ts, index.ts
+  tests/installer/lib.test.sh, tests/integration/aspnet.test.ts, tests/unit/dotnet.test.ts
+  README.md, docs/INSTALLATION.md, docs/UPDATE.md, docs/COMPATIBILITY.md
+
+2. INSTALADOR
+El usuario ejecuta solo:
+  chmod +x installer/install.sh
+  bash installer/install.sh
+- Usa sudo si no es root.
+- Instala curl y unzip si faltan (apt en Ubuntu/Debian, dnf en AlmaLinux).
+- Usa los archivos descargados; si solo tiene install.sh, baja main.zip por HTTPS.
+- Integridad: comprueba el ZIP y, si se indica DOGPANEL_SHA256 o existe un .sha256, la suma.
+  GitHub NO publica suma para main.zip: en ese caso la garantía es HTTPS más la integridad del ZIP.
+- Si ya hay una instalación, actualiza: rechaza versiones anteriores, comprueba que no falte la
+  clave de cifrado, respalda configuración y base de datos, y solo entonces cambia algo.
+- Al terminar, fallar o interrumpirse borra lo que generó (descargas, herramientas, cachés,
+  node_modules, dist). NO borra la carpeta que copió el usuario: la petición de borrar "todo el
+  directorio" chocaba con la de no eliminar archivos del proyecto, y se optó por no borrar.
+- En la instalación nueva pregunta usuario, correo y contraseña del administrador.
+
+3. README
+Procedimiento: Code → Download ZIP en GitHub, copiar la carpeta al servidor con un programa de
+transferencia, entrar en ella y ejecutar los dos comandos. Explica sistemas, requisitos, qué hace
+el instalador, actualización, datos conservados y errores. INSTALLATION.md y UPDATE.md ya no
+contienen el procedimiento antiguo con curl/unzip.
+
+4. ASP.NET Y PLANES
+- .NET 8 y 10 se instalan desde Software en AlmaLinux (AppStream), Ubuntu (su archivo) y Debian
+  (repositorio oficial de Microsoft, que el panel añade).
+- Cada sitio tiene su usuario, unidad systemd, puerto en 127.0.0.1 y vhost Nginx.
+- "Iniciar"/"Reiniciar" ahora informa error si la aplicación se cae al arrancar (tarda unos 4 s).
+- DOGPANEL no compila: se publica con "dotnet publish" y se sube el resultado.
+- ASP.NET y "Cloudflare propio" son permisos aparte, DESACTIVADOS en todos los planes (existentes
+  y nuevos) hasta marcarlos. Node.js y Python no cambian. Los sitios ASP.NET que un cliente ya
+  tuviera siguen funcionando, pero no puede crear más sin el permiso.
+  Esto sustituye lo que decía informe-aspnet.txt ("activo por defecto").
+
+5. CLOUDFLARE
+- Administrador: Ajustes → Integraciones → Cloudflare. Propietario: Dominios → Cloudflare, por sitio.
+- Token cifrado (AES-256-GCM, clave derivada de la del panel); solo se muestran los 4 últimos
+  caracteres. Estados: Conectado, Token inválido, Permisos insuficientes, Error de comunicación,
+  No configurado. Solo se guarda un token que funcione.
+- Permiso necesario: Zone → Zone → Read.
+- Es de solo lectura (cuentas y zonas). No modifica DNS, nameservers ni proxy, y no hay ninguna
+  operación de escritura de registros.
+- Un sitio solo admite la zona de su dominio; un cliente recibe 404 en sitios ajenos.
+
+6. PRUEBAS REALIZADAS (máquinas virtuales x86_64 nuevas)
+                                        AlmaLinux 10.3   Ubuntu 24.04   Debian 13
+Instalación nueva, dos comandos         OK               OK             OK
+Actualización sin curl/unzip            OK               OK             OK
+Conserva secretos, config, BD, sitios,
+  certificados y runtimes               OK               OK             OK
+.NET 8 y 10 instalados desde el panel   OK               OK             OK
+ASP.NET: HTTP, HTTPS, inicio/parada,
+  registros, copia y restauración,
+  aislamiento, caída, eliminación       OK               OK             OK
+Reinicio del servidor                   OK               OK             OK
+Permisos de plan                        OK               OK             OK
+Cloudflare real con token inexistente   OK               OK             OK
+Tipos, lint, compilación, ShellCheck    OK               OK             OK
+Vitest                                  292/292          292/292        292/292
+Playwright                              8/8              8/8            8/8
+Pantallas nuevas en el panel instalado  OK               OK             OK
+Sin restos tras instalar/actualizar     OK               OK             OK
+SELinux enforcing: 0 denegaciones       OK               —              —
+
+Solo en Debian 13: URL inexistente, URL sin HTTPS, suma incorrecta, paquete dañado, actualización
+descargando un ZIP con suma correcta (servidor HTTPS local de prueba), distribución no compatible
+(simulada), fallo de red al compilar, interrupción con Ctrl+C (SIGINT) y recuperación.
+Solo en Ubuntu: ejecución como usuario con sudo.
+La descarga real desde GitHub se probó con --check (sin instalar).
+
+La prueba de Nginx que fallaba ahora admite "listen ... http2" y "http2 on"; no se quitó ninguna.
+
+Fallos encontrados y corregidos durante las pruebas:
+- Debian: instalar .NET fallaba porque APT no veía el paquete descargado en el /tmp del agente.
+- Una prueba unitaria nueva dependía del estado del equipo.
+
+7. PENDIENTE O SIN PROBAR
+- PUBLICAR: GitHub sigue con el código anterior. Hasta que suba estos cambios, "Download ZIP" no
+  incluye nada de este trabajo.
+- Cloudflare con un token VÁLIDO: no se disponía de uno. Conectado, zonas y permisos insuficientes
+  están probados solo con la API simulada.
+- AlmaLinux 8 y 9, Debian 11 y 12, Ubuntu 22.04 y 26.04, ARM/Raspberry Pi: sin probar en esta
+  entrega. .NET desde el panel no está habilitado en Raspberry Pi OS ni Fedora.
+- Sin VPS real: ni Let's Encrypt, ni firewall del proveedor, ni firewalld activo.
+- La actualización con install.sh respalda pero no revierte sola si falla a mitad
+  (ver docs/UPDATE.md). La reversión automática sigue en update.sh.
+- Justo tras guardar un certificado, Nginx puede tardar un par de segundos en aplicarlo.
+- Las claves de sesión de ASP.NET (Data Protection) quedan en la carpeta tmp/ del sitio.
+
+8. LIMPIEZA Y CONFIRMACIONES
+- Borrada .vmtest/ completa (máquinas virtuales, discos, imágenes, claves, scripts y registros) y
+  apagados sus procesos. El proyecto queda sin node_modules, dist ni registros.
+- No se publicó nada en GitHub: sin commits, releases ni subidas.
+- La versión de DOGPANEL sigue en 1.0.0.

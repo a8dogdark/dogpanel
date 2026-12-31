@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { APP_IDS, APPS, EXTENSION_CATALOG, UPLOAD_SIZES_MB, PLAN_FEATURE_LABEL, PLAN_FEATURES, type PlanDTO, type PlanFeature, type VersionsDTO } from '@dogpanel/shared';
+import { APP_IDS, APPS, EXTENSION_CATALOG, UPLOAD_SIZES_MB, PLAN_FEATURE_LABEL, PLAN_FEATURES, PLAN_OPT_IN, type PlanDTO, type PlanFeature, type PlanOptIn, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useQuery } from '../lib/hooks';
@@ -11,7 +11,7 @@ const LIMIT_MIN: Partial<Record<string, number>> = { diskMb: 1, appMemoryMb: 64,
 const LIMIT_FIELDS = [
   ['diskMb', 'Espacio en disco (MB)'],
   ['maxSites', 'Sitios web (dominio principal y adicionales)'],
-  ['maxApps', 'Aplicaciones Node.js/Python (0 = ninguna)'],
+  ['maxApps', 'Aplicaciones Node.js/Python/ASP.NET (0 = ninguna)'],
   ['appMemoryMb', 'Memoria por aplicación (MB; vacío = predeterminada)'],
   ['maxSubdomains', 'Subdominios y alias'],
   ['maxDatabases', 'Bases de datos'],
@@ -38,6 +38,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
     Object.fromEntries(LIMIT_FIELDS.map(([k]) => [k, plan?.[k] === null ? '' : plan?.[k] === undefined ? (k === 'maxApps' ? '0' : '') : String(plan[k])])) as Record<LimitKey, string>,
   );
   const [disabled, setDisabled] = useState<PlanFeature[]>(plan?.disabledFeatures ?? []);
+  const [enabled, setEnabled] = useState<PlanOptIn[]>(plan?.enabledFeatures ?? []);
   const [phpVersions, setPhpVersions] = useState<string[]>(plan?.phpVersions ?? []);
   const versions = useQuery<VersionsDTO>('/versions');
   const [maxUploadMb, setMaxUploadMb] = useState(plan?.maxUploadMb ?? 128);
@@ -56,6 +57,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
       const body: Record<string, unknown> = { name, description: description.trim() || null, priceCents: cents, currency: currency.trim().toUpperCase(), billingPeriod, active };
       for (const [k] of LIMIT_FIELDS) body[k] = limits[k].trim() === '' ? null : Number(limits[k]);
       body.disabledFeatures = disabled;
+      body.enabledFeatures = enabled;
       body.phpVersions = phpVersions;
       body.maxUploadMb = maxUploadMb;
       body.disabledExtensions = extOff;
@@ -109,7 +111,16 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
                 onChange={(on) => setDisabled(on ? disabled.filter((x) => x !== feat) : [...disabled, feat])}
               />
             ))}
+            {PLAN_OPT_IN.map((feat) => (
+              <Checkbox
+                key={feat}
+                label={PLAN_FEATURE_LABEL[feat]}
+                checked={enabled.includes(feat)}
+                onChange={(on) => setEnabled(on ? [...enabled, feat] : enabled.filter((x) => x !== feat))}
+              />
+            ))}
           </div>
+          <p className="small muted">ASP.NET y Cloudflare propio no están incluidos hasta que se marcan.</p>
         </fieldset>
         {versions.data && versions.data.php.length > 0 && (
           <fieldset className="field">

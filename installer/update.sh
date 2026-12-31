@@ -84,15 +84,7 @@ confirm "¿Actualizar DOGPANEL de ${OLD_VERSION} a ${DP_VERSION}?" s || { info "
 # ---------- Respaldo ----------
 title "Respaldo previo"
 BK="${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${OLD_VERSION}"
-install -d -m 0700 "$BK"
-tar -czf "${BK}/etc-dogpanel.tar.gz" -C / etc/dogpanel 2>>"$DP_LOG_FILE"
-for f in "${DP_UNIT_DIR}/dogpanel-api.service" "${DP_UNIT_DIR}/dogpanel-agent.service" "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_PUBLIC"; do
-  [[ -f "$f" ]] && cp -a "$f" "$BK/"
-done
-(cd / && runuser -u "$DP_USER" -- pg_dump -h /var/run/postgresql -Fc -d "$DP_USER") >"${BK}/dogpanel.dump" 2>>"$DP_LOG_FILE" \
-  || die "No se pudo respaldar la base de datos del panel; actualización abortada sin cambios."
-chmod 0600 "$BK"/*
-ok "Respaldo en ${BK} (configuración, unidades, Nginx y base de datos)"
+backup_panel "$BK"
 
 ROLLED_BACK=0
 rollback() {

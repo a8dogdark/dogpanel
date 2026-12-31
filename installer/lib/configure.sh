@@ -149,6 +149,32 @@ EOF
 
 # ---------- Código de la versión ----------
 
+# Respalda configuración, unidades, Nginx y base de datos del panel. Si no puede, aborta sin cambios.
+backup_panel() {
+  local bk="$1" f
+  install -d -m 0700 "$bk"
+  tar -czf "${bk}/etc-dogpanel.tar.gz" -C / "${DP_ETC#/}" 2>>"$DP_LOG_FILE" ||
+    die "No se pudo respaldar ${DP_ETC}; actualización abortada sin cambios."
+  for f in "${DP_UNIT_DIR}/dogpanel-api.service" "${DP_UNIT_DIR}/dogpanel-agent.service" "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_PUBLIC"; do
+    [[ ! -f "$f" ]] || cp -a "$f" "$bk/"
+  done
+  run_quiet systemctl start postgresql
+  (cd / && runuser -u "$DP_USER" -- pg_dump -h /var/run/postgresql -Fc -d "$DP_USER") >"${bk}/dogpanel.dump" 2>>"$DP_LOG_FILE" ||
+    die "No se pudo respaldar la base de datos del panel; actualización abortada sin cambios."
+  chmod 0600 "$bk"/*
+  ok "Respaldo en ${bk} (configuración, unidades, Nginx y base de datos)"
+}
+
+# Sin la clave original, los secretos cifrados que ya hay en la base de datos quedarían ilegibles.
+check_existing_data() {
+  [[ -s "${DP_ETC}/mfa.key" ]] && return 0
+  run_quiet systemctl start postgresql
+  local n
+  n="$( (cd / && runuser -u "$DP_USER" -- psql -X -h /var/run/postgresql -d "$DP_USER" -Atc "SELECT count(*) FROM users WHERE totp_secret IS NOT NULL") 2>/dev/null || echo 0)"
+  [[ ! "$n" =~ ^[1-9] ]] ||
+    die "Riesgo de pérdida de datos: falta ${DP_ETC}/mfa.key y la base de datos tiene secretos cifrados con ella. Restaure el archivo antes de continuar."
+}
+
 # Copia los artefactos a /opt/dogpanel/releases/<versión> y activa el enlace current.
 install_release() {
   local dest="${DP_PREFIX}/releases/${DP_VERSION}"

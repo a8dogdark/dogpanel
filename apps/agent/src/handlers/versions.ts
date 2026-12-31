@@ -44,7 +44,7 @@ export function parseDotnetList(sdks: string, runtimes: string): Record<DotnetVe
 }
 
 /** Versiones que pueden ejecutar una aplicación ASP.NET. */
-async function dotnetVersions(ctx: Ctx): Promise<string[]> {
+export async function dotnetVersions(ctx: Ctx): Promise<string[]> {
   if (!hasBinary('dotnet')) return [];
   const r = await ctx.exec.run('dotnet', ['--list-runtimes'], { allowFailure: true, timeoutMs: 10_000 });
   const found = parseDotnetList('', r.stdout);

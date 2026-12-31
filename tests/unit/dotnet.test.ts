@@ -1,5 +1,6 @@
-/** .NET 8 y 10: detección, paquetes de instalación y límite a AlmaLinux. */
+/** .NET 8 y 10: detección, paquetes de instalación y distribuciones admitidas. */
 import { describe, expect, it } from 'vitest';
+import { commandFitsType, renderAppUnit } from '@dogpanel/shared';
 import { createCtx, type AgentConfig, type Ctx } from '../../apps/agent/src/context.js';
 import { Executor } from '../../apps/agent/src/exec.js';
 import { softwareInstall } from '../../apps/agent/src/handlers/security-software.js';
@@ -52,9 +53,38 @@ describe('.NET', () => {
     expect(commands().some((c) => c.includes(`dotnet-sdk-${v}.0 aspnetcore-runtime-${v}.0`))).toBe(true);
   });
 
-  it.each([['debian', 'debian'], ['fedora', 'rhel']] as const)('%s: se rechaza sin ejecutar nada', async (osId, family) => {
+  it.each(['ubuntu', 'debian'])('%s instala SDK y ASP.NET Core con APT', async (osId) => {
+    const { ctx, commands } = await ctxFor(osId, 'debian');
+    // El resultado no puede depender de si este equipo ya tiene el repositorio añadido.
+    const run = ctx.exec.run.bind(ctx.exec);
+    ctx.exec.run = async (bin, args, opts) => (bin === 'dpkg-query' && args.includes('packages-microsoft-prod') ? { code: 1, stdout: '', stderr: '', dryRun: false } : run(bin, args, opts));
+    await softwareInstall(ctx, { component: 'dotnet10' });
+    expect(commands().some((c) => c.startsWith('apt-get install') && c.includes('dotnet-sdk-10.0 aspnetcore-runtime-10.0'))).toBe(true);
+    // Solo Debian necesita el repositorio de Microsoft.
+    expect(commands().some((c) => c.includes('packages.microsoft.com'))).toBe(osId === 'debian');
+  });
+
+  it.each([['raspbian', 'debian'], ['fedora', 'rhel']] as const)('%s: se rechaza sin ejecutar nada', async (osId, family) => {
     const { ctx, commands } = await ctxFor(osId, family);
     await expect(softwareInstall(ctx, { component: 'dotnet8' })).rejects.toThrow(/AlmaLinux/);
     expect(commands()).toEqual([]);
+  });
+});
+
+describe('sitios ASP.NET', () => {
+  const unit = (dotnetVersion?: '8' | '10') =>
+    renderAppUnit({ slug: 'a', domain: 'a.test', user: 'dp_a', workDir: '/s/a/app', command: dotnetVersion ? 'dotnet App.dll' : 'node s.js', port: 10001, memoryMaxMb: 256, dotnetVersion });
+
+  it('la unidad escucha en 127.0.0.1 y no salta de versión; la de Node no cambia', () => {
+    expect(unit('10')).toContain('# dp-dotnet: 10 App.dll');
+    expect(unit('10')).toContain('Environment=ASPNETCORE_URLS=http://127.0.0.1:10001');
+    expect(unit('10')).toContain('Environment=DOTNET_ROLL_FORWARD=LatestPatch');
+    expect(unit()).not.toMatch(/dotnet|ASPNETCORE/i);
+  });
+
+  it('"dotnet" solo en sitios ASP.NET, con una DLL dentro de app/', () => {
+    expect(commandFitsType('aspnet', 'dotnet bin/App.dll --x=1')).toBe(true);
+    for (const bad of ['dotnet ../App.dll', 'dotnet /tmp/App.dll', 'dotnet run', 'node server.js']) expect(commandFitsType('aspnet', bad)).toBe(false);
+    expect(commandFitsType('node', 'dotnet App.dll')).toBe(false);
   });
 });

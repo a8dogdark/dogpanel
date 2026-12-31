@@ -1,5 +1,18 @@
 # Actualización
 
+## Desde el proyecto descargado (procedimiento recomendado)
+
+Descargue la versión nueva, entre en su carpeta y ejecute:
+
+```bash
+chmod +x installer/install.sh
+bash installer/install.sh
+```
+
+El instalador detecta la instalación existente, comprueba riesgos de pérdida de datos, respalda configuración y base de datos en `/var/backups/dogpanel/panel-upgrade-…`, compila y actualiza. Esta vía **no revierte sola** si falla a mitad: corrija la causa y vuelva a ejecutarlo, o use el «Rollback manual» de más abajo.
+
+## Desde un paquete ya compilado (con rollback automático)
+
 ```bash
 # Copie y verifique el nuevo paquete en el servidor
 sha256sum -c dogpanel-1.1.0.tar.gz.sha256

@@ -3,6 +3,9 @@ import { asSite } from '../sitefs-run.js';
 import path from 'node:path';
 import {
   appUnitName,
+  commandFitsType,
+  COMMAND_MISMATCH,
+  dotnetAssembly,
   renderAppUnit,
   renderNginxVhost,
   phpSocket,
@@ -14,7 +17,7 @@ import {
   type SiteSpec,
 } from '@dogpanel/shared';
 import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
-import { runtimePath } from './versions.js';
+import { dotnetVersions, runtimePath } from './versions.js';
 import { runTransient } from '../transient.js';
 import { atomicWrite, exists, readIfExists } from '../fsutil.js';
 import { unitStatus } from './services.js';
@@ -177,8 +180,38 @@ async function writeVhostSafely(ctx: Ctx, slug: string, content: string | null):
   }
 }
 
+/**
+ * Comprueba que la aplicación publicada corresponda a la versión de .NET del sitio. Sin
+ * archivos todavía no hay nada que comprobar. Se lee con el usuario del sitio.
+ */
+async function checkDotnetTarget(ctx: Ctx, slug: string, version: string, dll: string): Promise<void> {
+  const file = `app/${dll.replace(/\.dll$/, '.runtimeconfig.json')}`;
+  let target: string | undefined;
+  try {
+    const r = await asSite<{ contentBase64: string }>(ctx, slug, { op: 'read', path: file, maxBytes: 65_536 });
+    const options = (JSON.parse(Buffer.from(r.contentBase64, 'base64').toString('utf8')) as {
+      runtimeOptions?: { framework?: { version?: string }; frameworks?: Array<{ version?: string }> };
+    }).runtimeOptions;
+    target = (options?.framework ?? options?.frameworks?.[0])?.version?.split('.')[0];
+  } catch {
+    return;
+  }
+  if (target && target !== version) {
+    throw new AgentError('DOTNET_MISMATCH', `La aplicación está publicada para .NET ${target} pero el sitio usa .NET ${version}`);
+  }
+}
+
 async function applyAppUnit(ctx: Ctx, spec: SiteSpec, user: string, dir: string) {
-  if (!spec.appCommand || !spec.appPort) throw new AgentError('APP_CONFIG', 'Las aplicaciones Node/Python requieren comando y puerto');
+  if (!spec.appCommand || !spec.appPort) throw new AgentError('APP_CONFIG', 'Las aplicaciones requieren comando y puerto');
+  if (!commandFitsType(spec.type, spec.appCommand)) throw new AgentError('APP_CONFIG', COMMAND_MISMATCH);
+  const dotnetVersion = spec.type === 'aspnet' ? spec.dotnetVersion : null;
+  if (spec.type === 'aspnet') {
+    if (!dotnetVersion) throw new AgentError('APP_CONFIG', 'Elija la versión de .NET del sitio');
+    if (ctx.config.mode === 'production' && !(await dotnetVersions(ctx)).includes(dotnetVersion)) {
+      throw new AgentError('DOTNET_NOT_INSTALLED', `.NET ${dotnetVersion} no está instalado en el servidor`);
+    }
+    await checkDotnetTarget(ctx, spec.slug, dotnetVersion, dotnetAssembly(spec.appCommand)!);
+  }
   const unit = renderAppUnit({
     path: await runtimePath(spec.nodeVersion),
     slug: spec.slug,
@@ -190,6 +223,7 @@ async function applyAppUnit(ctx: Ctx, spec: SiteSpec, user: string, dir: string)
     memoryMaxMb: spec.appMemoryMb ?? ctx.config.appMemoryMb,
     slice: spec.account?.slice ?? null,
     readOnly: spec.readOnly ?? false,
+    dotnetVersion,
   });
   const file = path.join(ctx.sys(PATHS.systemdDir), appUnitName(spec.slug));
   await atomicWrite(file, unit, 0o644);
@@ -419,10 +453,28 @@ export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 
   const unit = appUnitName(p.slug);
   const unitFile = path.join(ctx.sys(PATHS.systemdDir), unit);
   if (!(await exists(unitFile))) throw new AgentError('APP_NOT_FOUND', 'El sitio no tiene una aplicación de proceso configurada');
+  let dotnet = false;
+  if (p.action === 'start' || p.action === 'restart') {
+    const m = /^# dp-dotnet: (\d+) (\S+)$/m.exec((await readIfExists(unitFile)) ?? '');
+    if (m) await checkDotnetTarget(ctx, p.slug, m[1]!, m[2]!);
+    dotnet = Boolean(m);
+  }
   if (p.action !== 'status') {
     await ctx.exec.run('systemctl', [p.action, unit], { mutating: true, timeoutMs: 60_000 });
   }
+  if (dotnet && !ctx.exec.isSandbox) await ensureStaysUp(ctx, unit);
   return unitStatus(ctx, unit.replace(/\.service$/, ''));
+}
+
+/** ASP.NET: "iniciada" no basta; una aplicación que se cae al arrancar se informa como error. */
+async function ensureStaysUp(ctx: Ctx, unit: string): Promise<void> {
+  const show = async () => (await ctx.exec.run('systemctl', ['show', '-p', 'ActiveState', '-p', 'NRestarts', unit], { allowFailure: true })).stdout;
+  const before = /NRestarts=(\d+)/.exec(await show())?.[1] ?? '0';
+  await new Promise((r) => setTimeout(r, 4000));
+  const after = await show();
+  if (!/ActiveState=active/.test(after) || (/NRestarts=(\d+)/.exec(after)?.[1] ?? '0') !== before) {
+    throw new AgentError('APP_CRASHED', 'La aplicación se detiene al arrancar. Revise sus registros.');
+  }
 }
 
 /**

@@ -199,7 +199,12 @@ render_public_server "$tmp/http" 443 0; render_public_server "$tmp/https" 443 1
 t "web pública: 80 predeterminado" grep -q '^    listen 80 default_server;$' "$tmp/http"
 t "web pública: IPv6" grep -q 'listen \[::\]:80 default_server;' "$tmp/http"
 t "web pública: HTTP solo consulta" grep -q 'limit_except GET' "$tmp/http"
-t "web pública: HTTPS con TLS" grep -q 'listen 443 ssl http2 default_server;' "$tmp/https"
+# Nginx anterior a 1.25.1 declara HTTP/2 en "listen"; los posteriores, con la directiva "http2 on".
+https_http2() {
+  grep -q 'listen 443 ssl http2 default_server;' "$1" ||
+    { grep -q 'listen 443 ssl default_server;' "$1" && grep -qE '^[[:space:]]*http2 on;' "$1"; }
+}
+t "web pública: HTTPS con TLS y HTTP/2" https_http2 "$tmp/https"
 nt "web pública: HTTPS admite registro" grep -q 'limit_except' "$tmp/https"
 t "portal: marca las peticiones de la API" grep -q 'proxy_set_header X-DogPanel-Portal public;' "$tmp/https"
 t "portal: publica la aplicación de clientes" grep -q 'try_files $uri /index.html;' "$tmp/https"

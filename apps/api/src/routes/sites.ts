@@ -19,6 +19,9 @@ import {
   type SiteDTO,
   type SiteType,
   NODE_VERSIONS,
+  DOTNET_VERSIONS,
+  commandFitsType,
+  COMMAND_MISMATCH,
   phpSettingsSchema,
   dnsEntrySchema,
 } from '@dogpanel/shared';
@@ -40,6 +43,7 @@ const siteCreate = z
     forceHttps: z.boolean().optional(),
     webServer: z.enum(['nginx', 'apache']).optional(),
     nodeVersion: z.enum(NODE_VERSIONS).nullable().optional(),
+    dotnetVersion: z.enum(DOTNET_VERSIONS).nullable().optional(),
     /** Solo personal: asigna el sitio a una cuenta de hosting. */
     accountId: z.string().uuid().nullable().optional(),
   })
@@ -47,7 +51,9 @@ const siteCreate = z
     const rt = SITE_TYPE_INFO[v.type].runtime;
     if (rt === 'process') {
       if (!v.appCommand) ctx.addIssue({ code: 'custom', path: ['appCommand'], message: 'Requerido para aplicaciones Node/Python' });
+      else if (!commandFitsType(v.type, v.appCommand)) ctx.addIssue({ code: 'custom', path: ['appCommand'], message: COMMAND_MISMATCH });
     }
+    if (v.type === 'aspnet' && !v.dotnetVersion) ctx.addIssue({ code: 'custom', path: ['dotnetVersion'], message: 'Elija la versión de .NET' });
     if (rt === 'proxy' && !v.proxyTarget) ctx.addIssue({ code: 'custom', path: ['proxyTarget'], message: 'Requerido para proxy inverso' });
   });
 
@@ -60,6 +66,7 @@ const siteUpdate = z.object({
   forceHttps: z.boolean().optional(),
   webServer: z.enum(['nginx', 'apache']).optional(),
   nodeVersion: z.enum(NODE_VERSIONS).nullable().optional(),
+  dotnetVersion: z.enum(DOTNET_VERSIONS).optional(),
   phpSettings: phpSettingsSchema.optional(),
 });
 
@@ -114,7 +121,7 @@ export async function siteRoutes(app: FastifyInstance) {
     }
     const rtCheck = SITE_TYPE_INFO[b.type].runtime;
     if (rtCheck === 'php') await requireFeature(db, accountId, 'php');
-    if (b.type === 'node' || b.type === 'python') await requireFeature(db, accountId, b.type);
+    if (b.type === 'node' || b.type === 'python' || b.type === 'aspnet') await requireFeature(db, accountId, b.type);
     // Un subdominio hereda la versión de PHP de su dominio.
     const phpVersion = rtCheck === 'php' ? await phpFor(accountId, b.phpVersion ?? parent?.php_version ?? null) : null;
     const kind = parent ? 'subdomain' : await domainKind(accountId);
@@ -135,8 +142,8 @@ export async function siteRoutes(app: FastifyInstance) {
     let id: string;
     try {
       const res = await db.query<{ id: string }>(
-        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id, web_server, apache_port, node_version, kind, parent_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+        `INSERT INTO sites (domain, slug, type, doc_root, php_version, app_port, app_command, proxy_target, force_https, account_id, web_server, apache_port, node_version, kind, parent_id, dotnet_version)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
         [
           b.domain,
           slug,
@@ -153,6 +160,7 @@ export async function siteRoutes(app: FastifyInstance) {
           b.type === 'node' ? (b.nodeVersion ?? null) : null,
           kind,
           parent?.id ?? null,
+          b.type === 'aspnet' ? (b.dotnetVersion ?? null) : null,
         ],
       );
       id = res.rows[0]!.id;
@@ -195,7 +203,7 @@ export async function siteRoutes(app: FastifyInstance) {
     // Los proxies inversos permitirían a un cliente alcanzar servicios internos del servidor.
     if (rt === 'proxy') throw new HttpError(403, 'NOT_ALLOWED', 'Los proxies inversos solo los crea el administrador');
     return withAccountLock(scope, async () => {
-      if (b.type === 'node' || b.type === 'python') await requireFeature(db, scope, b.type);
+      if (b.type === 'node' || b.type === 'python' || b.type === 'aspnet') await requireFeature(db, scope, b.type);
       await enforceLimit(db, scope, parent ? 'subdomains' : 'sites');
       if (rt === 'process') await enforceLimit(db, scope, 'apps');
       await ensureDiskAvailable(app, scope);
@@ -233,6 +241,7 @@ export async function siteRoutes(app: FastifyInstance) {
       await requireFeature(db, s.account_id, 'apache');
       if (!(await app.agent.call<{ apache: boolean }>('versions.status', {})).apache) throw new HttpError(409, 'APACHE_NOT_INSTALLED', 'Apache no está instalado en el servidor');
     }
+    if (rt === 'process' && b.appCommand && !commandFitsType(s.type, b.appCommand)) throw new HttpError(422, 'VALIDATION', `appCommand: ${COMMAND_MISMATCH}`);
     const apachePort = b.webServer === 'apache' ? (s.apache_port ?? (await freeApachePort())) : null;
     if (scopeOf(req)) {
       b.appPort = undefined;
@@ -249,7 +258,7 @@ export async function siteRoutes(app: FastifyInstance) {
            web_server = COALESCE($11, web_server),
            apache_port = CASE WHEN $11::text IS NULL THEN apache_port ELSE $12::int END,
            node_version = CASE WHEN $13::boolean THEN $14 ELSE node_version END,
-           php_settings = COALESCE($15::jsonb, php_settings), updated_at = now()
+           php_settings = COALESCE($15::jsonb, php_settings), dotnet_version = COALESCE($16, dotnet_version), updated_at = now()
          WHERE id = $1`,
         [
           id,
@@ -267,6 +276,7 @@ export async function siteRoutes(app: FastifyInstance) {
           rt === 'process' && b.nodeVersion !== undefined,
           b.nodeVersion ?? null,
           rt === 'php' && b.phpSettings ? JSON.stringify(b.phpSettings) : null,
+          s.type === 'aspnet' ? (b.dotnetVersion ?? null) : null,
         ],
       );
     } catch (e) {

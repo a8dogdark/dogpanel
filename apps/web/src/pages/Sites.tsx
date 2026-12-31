@@ -38,6 +38,7 @@ interface SiteForm {
   forceHttps: boolean;
   webServer: 'nginx' | 'apache';
   nodeVersion: string;
+  dotnetVersion: string;
 }
 
 const emptyForm = (): SiteForm => ({
@@ -51,6 +52,7 @@ const emptyForm = (): SiteForm => ({
   forceHttps: true,
   webServer: 'nginx',
   nodeVersion: '',
+  dotnetVersion: '',
 });
 
 export const DOMAIN_KIND: Record<SiteDTO['kind'], string> = { primary: 'Principal', addon: 'Adicional', subdomain: 'Subdominio' };
@@ -69,6 +71,7 @@ function toPayload(f: SiteForm, includeDomain: boolean) {
     forceHttps: f.forceHttps,
     webServer: usesWebServer(f.type) ? f.webServer : undefined,
     nodeVersion: f.type === 'node' ? f.nodeVersion || null : undefined,
+    dotnetVersion: f.type === 'aspnet' ? f.dotnetVersion || undefined : undefined,
   };
 }
 
@@ -88,7 +91,10 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
           </Field>
           <Field label="Tipo de sitio">
             {(id) => (
-              <Select id={id} value={f.type} onChange={(e) => set({ type: e.target.value as SiteType })}>
+              <Select id={id} value={f.type} onChange={(e) => {
+                const type = e.target.value as SiteType;
+                set({ type, appCommand: type === 'aspnet' ? 'dotnet MiApp.dll' : 'node server.js' });
+              }}>
                 {types.map((t) => (
                   <option key={t} value={t}>
                     {SITE_TYPE_INFO[t].label}
@@ -119,11 +125,11 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
       {rt === 'process' && (
         <div className="form-grid">
           {!client && (
-            <Field label="Puerto interno" hint="La aplicación debe escuchar en 127.0.0.1 en este puerto (variable PORT).">
+            <Field label="Puerto interno" hint={f.type === 'aspnet' ? 'El panel configura ASP.NET para escuchar en 127.0.0.1 en este puerto.' : 'La aplicación debe escuchar en 127.0.0.1 en este puerto (variable PORT).'}>
               {(id) => <Input id={id} type="number" min={1024} max={65535} value={f.appPort} onChange={(e) => set({ appPort: e.target.value })} />}
             </Field>
           )}
-          <Field label="Comando de inicio" hint="Se ejecuta en app/ como usuario del sitio. Ej.: npm start, gunicorn app:app">
+          <Field label="Comando de inicio" hint={f.type === 'aspnet' ? 'DLL publicada, subida a app/. Ej.: dotnet MiApp.dll' : 'Se ejecuta en app/ como usuario del sitio. Ej.: npm start, gunicorn app:app'}>
             {(id) => <Input id={id} value={f.appCommand} onChange={(e) => set({ appCommand: e.target.value })} className="mono" />}
           </Field>
         </div>
@@ -131,6 +137,20 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
       {rt === 'proxy' && (
         <Field label="Destino del proxy" hint="Ej.: http://127.0.0.1:8080">
           {(id) => <Input id={id} value={f.proxyTarget} onChange={(e) => set({ proxyTarget: e.target.value })} className="mono" />}
+        </Field>
+      )}
+      {f.type === 'aspnet' && (
+        <Field label="Versión de .NET" hint="La misma para la que se publicó la aplicación.">
+          {(id) => (
+            <Select id={id} value={f.dotnetVersion} onChange={(e) => set({ dotnetVersion: e.target.value })} required>
+              <option value="">Elija una versión instalada</option>
+              {versions.data?.dotnet.map((v) => (
+                <option key={v} value={v}>
+                  .NET {v}
+                </option>
+              ))}
+            </Select>
+          )}
         </Field>
       )}
       {f.type === 'node' && (
@@ -256,6 +276,7 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
     forceHttps: site.forceHttps,
     webServer: site.webServer,
     nodeVersion: site.nodeVersion ?? '',
+    dotnetVersion: site.dotnetVersion ?? '',
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
@@ -315,6 +336,12 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
               <>
                 <dt>PHP</dt>
                 <dd>{site.phpVersion}</dd>
+              </>
+            )}
+            {site.dotnetVersion && (
+              <>
+                <dt>.NET</dt>
+                <dd>{site.dotnetVersion}</dd>
               </>
             )}
             {site.appCommand && (
@@ -511,6 +538,7 @@ export function SitesPage() {
 const GUIDES: Record<string, string> = {
   node: 'Suba el código a app/ (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
   python: 'Cree un entorno virtual en app/venv e indique el comando (ej.: venv/bin/gunicorn -b 127.0.0.1:$PORT app:app → use el puerto configurado).',
+  aspnet: 'Publique con «dotnet publish -c Release», suba el resultado a app/ (SFTP o Archivos) y use «Reiniciar».',
   react: 'Compile localmente (npm run build) y suba el contenido de dist/ a public_html/. Las rutas del SPA redirigen a index.html.',
   php: 'Suba los archivos a la carpeta pública del dominio. Cada sitio tiene su propio pool PHP-FPM con open_basedir.',
   laravel: 'Suba el proyecto a app/. El document root es app/public. Configure .env y ejecute las migraciones con una tarea cron puntual o por SSH.',
@@ -566,22 +594,24 @@ function AppRow({ s }: { s: SiteDTO }) {
                 <Button size="sm" icon="stop" loading={busy === 'stop'} onClick={() => void control('stop')}>
                   Detener
                 </Button>
-                <Button
-                  size="sm"
-                  icon="download"
-                  loading={busy === 'deps'}
-                  title={s.type === 'node' ? 'npm install en app/' : 'pip install -r requirements.txt en app/venv'}
-                  onClick={() =>
-                    void run('deps', async () => {
-                      const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/dependencies`);
-                      openConsole(taskId);
-                      const t = await waitForTask(taskId);
-                      if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
-                    }, 'Dependencias instaladas; reinicie la aplicación')
-                  }
-                >
-                  Instalar dependencias
-                </Button>
+                {s.type !== 'aspnet' && (
+                  <Button
+                    size="sm"
+                    icon="download"
+                    loading={busy === 'deps'}
+                    title={s.type === 'node' ? 'npm install en app/' : 'pip install -r requirements.txt en app/venv'}
+                    onClick={() =>
+                      void run('deps', async () => {
+                        const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/dependencies`);
+                        openConsole(taskId);
+                        const t = await waitForTask(taskId);
+                        if (t.status === 'failed') throw new Error(t.error ?? 'Falló la instalación');
+                      }, 'Dependencias instaladas; reinicie la aplicación')
+                    }
+                  >
+                    Instalar dependencias
+                  </Button>
+                )}
               </>
             )}
             <Link className="btn btn--sm" to={can('logs:read') ? `/logs?source=site:${s.slug}:app` : `/files?site=${s.id}`}>
@@ -604,14 +634,14 @@ export function AppsPage() {
   const apps = (q.data ?? []).filter((s) => s.type !== 'static' && s.type !== 'proxy');
   return (
     <div className="stack">
-      <PageHead title="Aplicaciones" subtitle="Node.js, Python, PHP, Laravel, WordPress y React. Cada aplicación se ejecuta con el usuario aislado de su sitio." />
+      <PageHead title="Aplicaciones" subtitle="Node.js, Python, ASP.NET, PHP, Laravel, WordPress y React. Cada aplicación se ejecuta con el usuario aislado de su sitio." />
       {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
       {!q.data ? (
         <Loading />
       ) : apps.length === 0 ? (
         <Card>
           <Empty icon="app" title="No hay aplicaciones">
-            Cree un sitio de tipo Node.js, Python, PHP, Laravel, WordPress o React en <Link to="/sites">Sitios web</Link>.
+            Cree un sitio de tipo Node.js, Python, ASP.NET, PHP, Laravel, WordPress o React en <Link to="/sites">Sitios web</Link>.
           </Empty>
         </Card>
       ) : (

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { ListeningPort } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
@@ -128,9 +129,9 @@ const COMPONENTS: Record<string, Component> = {
     },
   },
   nodejs: { packages: { debian: ['nodejs', 'npm'], rhel: ['nodejs', 'npm'] } },
-  // Solo AlmaLinux (AppStream): en las demás distribuciones no se instala desde el panel.
-  dotnet8: { packages: { debian: [], rhel: ['dotnet-sdk-8.0', 'aspnetcore-runtime-8.0'] } },
-  dotnet10: { packages: { debian: [], rhel: ['dotnet-sdk-10.0', 'aspnetcore-runtime-10.0'] } },
+  // AlmaLinux (AppStream), Ubuntu (archivo propio) y Debian (repositorio oficial de Microsoft).
+  dotnet8: { packages: { debian: ['dotnet-sdk-8.0', 'aspnetcore-runtime-8.0'], rhel: ['dotnet-sdk-8.0', 'aspnetcore-runtime-8.0'] } },
+  dotnet10: { packages: { debian: ['dotnet-sdk-10.0', 'aspnetcore-runtime-10.0'], rhel: ['dotnet-sdk-10.0', 'aspnetcore-runtime-10.0'] } },
   python: { packages: { debian: ['python3', 'python3-venv', 'python3-pip'], rhel: ['python3', 'python3-pip'] } },
   mariadb: { packages: { debian: ['mariadb-server', 'mariadb-client'], rhel: ['mariadb-server'] }, service: { debian: 'mariadb', rhel: 'mariadb' } },
   postgresql: { packages: { debian: ['postgresql'], rhel: ['postgresql-server'] }, service: { debian: 'postgresql', rhel: 'postgresql' } },
@@ -188,6 +189,28 @@ async function prepareAlmaInstall(ctx: Ctx, component: string, pkgs: string[]): 
   return pkgs;
 }
 
+const DOTNET_DISTROS = ['almalinux', 'ubuntu', 'debian'];
+
+/** Debian no distribuye .NET: se añade el repositorio oficial de Microsoft (paquetes firmados), por HTTPS. */
+async function addMicrosoftRepo(ctx: Ctx, env: Record<string, string>): Promise<void> {
+  const have = await ctx.exec.run('dpkg-query', ['-W', '-f=${Status}', 'packages-microsoft-prod'], { allowFailure: true });
+  if (have.stdout.includes('install ok installed')) return;
+  const major = ctx.platform.osVersion.split('.')[0] ?? '';
+  if (!/^\d{2}$/.test(major)) throw new AgentError('UNSUPPORTED', 'No se reconoce la versión de Debian');
+  // Fuera de /tmp: el del agente es privado y APT puede ejecutarse en otra unidad que no lo ve.
+  const dir = await fs.mkdtemp('/var/cache/dp-msrepo-');
+  try {
+    const deb = path.join(dir, 'packages-microsoft-prod.deb');
+    const url = `https://packages.microsoft.com/config/debian/${major}/packages-microsoft-prod.deb`;
+    await ctx.exec.run('curl', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '-o', deb, url], { mutating: true, timeoutMs: 120_000 });
+    await fs.chmod(dir, 0o755);
+    await ctx.exec.run('apt-get', ['install', '-y', '-q', deb], { mutating: true, env, timeoutMs: 600_000 });
+    await ctx.exec.run('apt-get', ['update', '-q'], { mutating: true, env, timeoutMs: 600_000 });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** El paquete de RHEL escucha en todas las interfaces; las bases de los clientes son locales. */
 async function bindMariadbLocal(): Promise<void> {
   const dir = '/etc/my.cnf.d';
@@ -213,14 +236,15 @@ export async function softwareInstall(ctx: Ctx, p: { component: string }) {
   const fam = ctx.platform.family;
   if (fam === 'unknown') throw new AgentError('UNSUPPORTED', 'Gestor de paquetes no soportado');
   const id = p.component;
-  if (id.startsWith('dotnet') && ctx.platform.osId !== 'almalinux') {
-    throw new AgentError('UNSUPPORTED', 'La instalación de .NET desde el panel solo está preparada para AlmaLinux');
+  if (id.startsWith('dotnet') && !DOTNET_DISTROS.includes(ctx.platform.osId)) {
+    throw new AgentError('UNSUPPORTED', 'La instalación de .NET desde el panel solo está preparada para AlmaLinux, Ubuntu y Debian');
   }
   let pkgs = c.packages[fam];
   let r;
   if (fam === 'debian') {
     const env = { DEBIAN_FRONTEND: 'noninteractive' };
     await ctx.exec.run('apt-get', ['update', '-q'], { mutating: true, env, timeoutMs: 600_000 });
+    if (id.startsWith('dotnet') && ctx.platform.osId === 'debian') await addMicrosoftRepo(ctx, env);
     r = await ctx.exec.run('apt-get', ['install', '-y', '-q', '--no-install-recommends', ...pkgs], { mutating: true, env, timeoutMs: 1_800_000 });
   } else {
     if (ctx.platform.osId === 'almalinux') pkgs = await prepareAlmaInstall(ctx, id, pkgs);

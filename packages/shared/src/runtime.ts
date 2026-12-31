@@ -63,11 +63,16 @@ export interface PhpRuntime {
 }
 
 export const PLAN_FEATURES = ['php', 'node', 'python', 'apache', 'ssl', 'databases', 'sftp', 'cron', 'backups', 'dns', 'mail'] as const;
-export type PlanFeature = (typeof PLAN_FEATURES)[number];
+/** Permisos que un plan NO incluye hasta que el administrador los activa. */
+export const PLAN_OPT_IN = ['aspnet', 'cloudflare'] as const;
+export type PlanOptIn = (typeof PLAN_OPT_IN)[number];
+export type PlanFeature = (typeof PLAN_FEATURES)[number] | PlanOptIn;
 export const PLAN_FEATURE_LABEL: Record<PlanFeature, string> = {
   php: 'PHP',
   node: 'Node.js',
   python: 'Python',
+  aspnet: 'ASP.NET',
+  cloudflare: 'Cloudflare propio',
   apache: 'Apache',
   ssl: 'Certificados SSL',
   databases: 'Bases de datos',

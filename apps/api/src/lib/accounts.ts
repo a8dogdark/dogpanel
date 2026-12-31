@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { AccountUsage, PlanFeature, PlanLimits } from '@dogpanel/shared';
+import type { AccountUsage, PlanFeature, PlanLimits, PlanOptIn } from '@dogpanel/shared';
 import type { Db } from '../db.js';
 import { HttpError, notFound } from './errors.js';
 
 /** Columnas de límites de un plan (alias p.). */
-export const PLAN_LIMIT_COLS = 'p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups, p.max_apps, p.app_memory_mb, p.cpu_percent, p.ram_mb, p.traffic_gb, p.disabled_features, p.php_versions, p.max_mailboxes, p.max_upload_mb, p.disabled_extensions, p.disabled_apps';
+export const PLAN_LIMIT_COLS = 'p.disk_mb, p.max_sites, p.max_subdomains, p.max_databases, p.max_sftp, p.max_cron, p.max_backups, p.max_apps, p.app_memory_mb, p.cpu_percent, p.ram_mb, p.traffic_gb, p.disabled_features, p.enabled_features, p.php_versions, p.max_mailboxes, p.max_upload_mb, p.disabled_extensions, p.disabled_apps';
 
 export interface PlanLimitRow {
   disk_mb: number | null;
@@ -20,6 +20,7 @@ export interface PlanLimitRow {
   ram_mb: number | null;
   traffic_gb: number | null;
   disabled_features: PlanFeature[];
+  enabled_features: PlanOptIn[];
   php_versions: string[];
   max_mailboxes: number | null;
   max_upload_mb: number;
@@ -41,6 +42,7 @@ export const limitsDTO = (r: PlanLimitRow): PlanLimits => ({
   ramMb: r.ram_mb,
   trafficGb: r.traffic_gb,
   disabledFeatures: r.disabled_features ?? [],
+  enabledFeatures: r.enabled_features ?? [],
   phpVersions: r.php_versions ?? [],
   maxMailboxes: r.max_mailboxes,
   maxUploadMb: r.max_upload_mb,
@@ -90,7 +92,7 @@ export async function accountUsage(db: Db, accountId: string): Promise<AccountUs
             (SELECT count(*) FROM sftp_accounts f JOIN sites s ON s.id = f.site_id WHERE s.account_id = a.id)::int AS sftp,
             (SELECT count(*) FROM cron_jobs c JOIN sites s ON s.id = c.site_id WHERE s.account_id = a.id)::int AS cron,
             (SELECT count(*) FROM backups WHERE account_id = a.id)::int AS backups,
-            (SELECT count(*) FROM sites WHERE account_id = a.id AND type IN ('node', 'python'))::int AS apps,
+            (SELECT count(*) FROM sites WHERE account_id = a.id AND type IN ('node', 'python', 'aspnet'))::int AS apps,
             a.disk_used_bytes, a.usage_checked_at, a.traffic_bytes
        FROM accounts a WHERE a.id = $1`,
     [accountId],

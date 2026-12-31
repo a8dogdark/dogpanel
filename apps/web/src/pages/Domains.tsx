@@ -6,6 +6,7 @@ import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Tabs, Textarea, useAction, useToast } from '../components/ui';
+import { SiteCloudflare } from './Cloudflare';
 
 type NewKind = 'addon' | 'subdomain' | 'alias';
 
@@ -230,7 +231,7 @@ function DnsTab() {
 
 export function DomainsPage() {
   const { can } = useAuth();
-  const [tab, setTab] = useState<'domains' | 'dns'>('domains');
+  const [tab, setTab] = useState<'domains' | 'dns' | 'cloudflare'>('domains');
   const sites = useQuery<SiteDTO[]>('/sites');
   const q = useQuery<DomainDTO[]>('/domains');
   const [adding, setAdding] = useState(false);
@@ -257,11 +258,14 @@ export function DomainsPage() {
           tabs={[
             { id: 'domains', label: 'Dominios' },
             { id: 'dns', label: 'Registros DNS' },
+            { id: 'cloudflare', label: 'Cloudflare' },
           ]}
         />
       )}
       {tab === 'dns' && can('dns:read') ? (
         <DnsTab />
+      ) : tab === 'cloudflare' && can('dns:read') ? (
+        sites.data ? <SiteCloudflare sites={sites.data} /> : <Loading />
       ) : (
         <Card flush>
           {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}

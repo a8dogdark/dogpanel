@@ -18,22 +18,16 @@ El instalador **se detiene sin hacer cambios** si algo no se cumple (sin systemd
 
 Componentes opcionales (`--components apache,mariadb,dbadmin,dns,mail`, o después con `dogpanel component add`): requisitos y puertos en [HOSTING.md](HOSTING.md#componentes-y-memoria). El panel añade además el paquete `nftables` para aislar a los clientes entre sí.
 
-## 2. Obtener el paquete
+## 2. Obtener e instalar
 
-En su equipo de desarrollo:
-
-```bash
-pnpm install && pnpm release
-scp release/dogpanel-1.0.0.tar.gz release/dogpanel-1.0.0.tar.gz.sha256 usuario@SERVIDOR:
-```
-
-En el servidor:
+Descargue el proyecto desde <https://github.com/a8dogdark/dogpanel> (**Code → Download ZIP**), copie la carpeta al servidor, entre en ella y ejecute:
 
 ```bash
-sha256sum -c dogpanel-1.0.0.tar.gz.sha256     # debe indicar: La suma coincide / OK
-tar -xzf dogpanel-1.0.0.tar.gz
-cd dogpanel-1.0.0
+chmod +x installer/install.sh
+bash installer/install.sh
 ```
+
+El instalador instala por sí mismo `curl`, `unzip` y el resto de dependencias, y usa `sudo` si no se ejecuta como root. Los mismos comandos actualizan una instalación existente (ver [UPDATE.md](UPDATE.md)).
 
 > No se utiliza `curl | bash`: el instalador es un archivo local que puede leer antes de ejecutarlo.
 
@@ -70,7 +64,7 @@ Después muestra el resumen completo (paquetes que faltan, puertos, directorios,
 |---|---|---|
 | 1 | Privilegios | Exige root; los servicios del panel no se ejecutan como root (salvo el agente) |
 | 2 | Compatibilidad | Distribución, arquitectura, systemd, gestor de paquetes |
-| 3 | Instalaciones previas | Ofrece reparar conservando datos (para actualizar use `update.sh`) |
+| 3 | Instalaciones previas | Si ya está instalado, actualiza: comprueba riesgos y respalda configuración y base de datos antes de cambiar nada |
 | 4 | Recursos | RAM, swap, disco, conflictos de puertos, artefactos del paquete |
 | 5 | Dependencias | Solo las que faltan (apt en la familia Debian, dnf en AlmaLinux/Fedora). Node.js del sistema si es ≥ 20.11; si no, binario oficial de nodejs.org **verificado por SHA-256** en `/opt/dogpanel/node` (no altera el Node del sistema) |
 | 6–7 | Directorios y usuario | Usuario de sistema `dogpanel` sin shell |
@@ -187,19 +181,7 @@ sudo journalctl -u dogpanel-api -u dogpanel-agent -n 100
 
 Lo anterior vale también para AlmaLinux; el instalador es el mismo. Esta sección recoge las diferencias.
 
-### Obtener e instalar
-
-```bash
-mkdir -p /root/dogpanel-install && cd /root/dogpanel-install
-command -v curl >/dev/null || dnf install -y curl
-dnf install -y unzip
-curl -L https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip -o dogpanel.zip
-unzip dogpanel.zip && cd dogpanel-main
-bash installer/install.sh --check     # diagnóstico sin cambios
-bash installer/install.sh
-```
-
-También sirve el paquete de versión de la [sección 2](#2-obtener-el-paquete).
+El procedimiento es el de la [sección 2](#2-obtener-e-instalar). `bash installer/install.sh --check` diagnostica sin cambios.
 
 ### Qué hace distinto el instalador
 
@@ -251,7 +233,7 @@ Nginx atiende los puertos 80 y 443 como sitio predeterminado (`/etc/nginx/conf.d
 
 ## 11. Servidores instalados con una versión anterior
 
-`sudo ./installer/update.sh` (desde el paquete nuevo) repara los sitios existentes: las aplicaciones Node.js y Python vuelven a poder escribir en su carpeta y en `logs/app.log`, `logs/` pasa a ser de `root` y Nginx deja de seguir enlaces simbólicos hacia archivos de otro propietario. No publica la web pública; para eso ejecute `sudo ./installer/install.sh --public-site`.
+Ejecute los dos comandos de la sección 2 desde la carpeta nueva. Se reparan los sitios existentes (las aplicaciones vuelven a poder escribir en su carpeta y en `logs/app.log`, `logs/` pasa a ser de `root` y Nginx deja de seguir enlaces simbólicos ajenos).
 
 ## Doble factor (2FA) obligatorio
 

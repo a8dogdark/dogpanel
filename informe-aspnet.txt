@@ -1,0 +1,130 @@
+DOGPANEL — VALIDACIÓN REAL DE ASP.NET (.NET 8 y .NET 10) EN ALMALINUX 10
+Fecha: 2026-12-30
+
+RESUMEN
+  Dos aplicaciones ASP.NET reales (.NET 8 y .NET 10) funcionan administradas por
+  DogPanel en una máquina virtual AlmaLinux 10.3 con SELinux enforcing.
+
+SOBRE EL ENTORNO (cambio respecto a lo pedido)
+  NO se usó Docker: no está instalado en el equipo e instalarlo habría modificado el
+  sistema. Las pruebas anteriores tampoco usaron Docker (usaron bwrap).
+  Se usó algo más completo: máquina virtual (QEMU/KVM) con la imagen oficial
+  AlmaLinux-10-GenericCloud (SHA-256 comprobada contra su CHECKSUM), lo que permite
+  systemd, usuarios por sitio, SELinux y el instalador real. QEMU se ejecutó desde
+  una imagen AlmaLinux aislada dentro de la carpeta; no se instaló nada en el equipo.
+
+1. ESTADO INICIAL
+  - Integrado antes: detección e instalación de .NET 8 y 10 desde Software.
+  - NO existía forma de alojar ASP.NET: ni tipo de sitio, ni comando "dotnet", ni
+    asociación de una aplicación con su runtime. Versión 1.0.0, sin repositorio git.
+
+2. ARCHIVOS REVISADOS
+  Manejadores de sitios, versiones y software del agente; rutas de sitios, ayudas,
+  archivos y sistema de la API; modelos compartidos; página de sitios; migraciones;
+  instalador (install.sh, lib/configure.sh); lanzador app-run; pruebas existentes.
+
+3. ARCHIVOS CREADOS Y MODIFICADOS EN ESTA TAREA
+  Creados:
+    database/migrations/010_aspnet_sites.sql     (columna sites.dotnet_version)
+    tests/integration/aspnet.test.ts
+    informe-aspnet.txt
+  Modificados:
+    packages/shared/src/sites.ts, runtime.ts, api-types.ts
+    apps/agent/src/handlers/sites.ts, versions.ts
+    apps/api/src/routes/sites.ts, helpers.ts
+    apps/api/src/lib/accounts.ts
+    apps/web/src/pages/Sites.tsx
+    tests/unit/dotnet.test.ts
+    docs/COMPATIBILITY.md
+  El apartado ASP.NET de informe.txt (tarea anterior) queda sustituido por este.
+
+4. CÓMO QUEDÓ LA GESTIÓN
+  - Tipo de sitio nuevo "ASP.NET (.NET)", con versión 8 o 10 por sitio.
+  - Se publica fuera del panel (dotnet publish -c Release), se sube a app/ (Archivos o
+    SFTP) y se usa el comando "dotnet MiApp.dll".
+  - Unidad systemd propia (usuario del sitio), ASPNETCORE_URLS en 127.0.0.1, cabeceras
+    de proxy activadas y DOTNET_ROLL_FORWARD=LatestPatch (no salta de versión).
+  - Si la aplicación está publicada para otra versión, el panel lo rechaza con el
+    mensaje correspondiente.
+  - "dotnet" solo se admite en sitios ASP.NET y solo con una DLL dentro de app/.
+  - Planes: función nueva "ASP.NET"; los sitios cuentan en el límite de aplicaciones.
+  - Las variables se pueden definir en app/.env.
+
+5 a 7. APLICACIONES Y HTTP (REAL, en la VM)
+  Aplicaciones mínimas propias, publicadas con los SDK instalados por el panel.
+  .NET 8  -> 200 "ASPNET-OK app8 .NET 8.0.34"   (usuario dp_net8_test, puerto 5008)
+  .NET 10 -> 200 "ASPNET-OK app10 .NET 10.0.16" (usuario dp_net10_test, puerto 5010)
+  IP real del visitante reenviada: correcto. HTTPS con certificado propio: correcto
+  (scheme=https). Error provocado en la aplicación: 500 y visible en su registro.
+  (El primer intento falló por un error del .csproj de prueba; el panel mostró la
+  unidad en auto-restart y Nginx devolvió 502.)
+
+8. ADMINISTRACIÓN DESDE DOGPANEL (REAL)
+  Por la API que usa la web, con login y 2FA:
+    instalar .NET 8 y 10 (tareas correctas)                             OK
+    detección: SDK 8.0.134 / ASP.NET 8.0.34; SDK 10.0.116 / 10.0.16     OK
+    alta, subida y extracción de archivos                               OK
+    estado, detener, iniciar, reiniciar; cada app independiente         OK
+    desactivar y activar sitio; borrar sitio (unidad, carpeta, usuario) OK
+    registros de aplicación y acceso                                    OK
+    copia de seguridad y restauración de una app dañada                 OK
+    actualizaciones: aparecen los SDK 8 y 10                            OK (no se aplicaron)
+    rechazos: sin versión, versión 9, ruta fuera de app/, "dotnet" en Node,
+    puerto repetido, Apache, dependencias, versión equivocada           OK
+  En la interfaz web real (navegador automático):
+    Software muestra 8 y 10; alta de un sitio ASP.NET desde el formulario; botones
+    Estado/Detener/Iniciar/Reiniciar; registro visible; 0 errores de JavaScript.
+  "Reconocer aplicaciones": el panel NO escanea carpetas en busca de aplicaciones;
+  se dan de alta como sitios, igual que Node y Python.
+
+9. SERVIDOR WEB
+  Nginx como proxy inverso (igual que Node/Python). Apache no se ofrece para
+  aplicaciones de proceso. Sin conflictos de puertos. Otros usuarios no pueden
+  conectar al puerto de una aplicación ni leer su carpeta (comprobado). SELinux
+  enforcing: 0 denegaciones. Todo siguió funcionando tras reiniciar la máquina.
+
+10. REGRESIÓN
+  Real, en la VM, antes y después de crear ASP.NET, tras reiniciar y tras reinstalar:
+    sitios estático, PHP 8.3, Apache, Node y Python; phpMyAdmin; panel; MariaDB,
+    PostgreSQL y demás servicios activos; ninguna unidad fallida.
+    Creación de bases MariaDB y PostgreSQL: correcta.
+  Reinstalación con install.sh sobre el panel existente: correcta, conserva sitios.
+  Automáticas (en la VM):
+    typecheck, lint, build ......... correctos
+    vitest ......................... 286 de 287
+    navegador (Playwright) ......... 8 de 8
+  El fallo de vitest es la prueba del instalador "web pública: HTTPS con TLS": espera
+  la sintaxis antigua y falla en equipos con Nginx moderno. Ocultando Nginx da 141 de
+  141. Es anterior a esta tarea; no se modificó.
+  SIMULADO (modo sandbox, no en la VM): límites de plan y cuentas de cliente.
+
+11. LO QUE FALTA O CONVIENE SABER
+  - El panel no compila ni ejecuta "dotnet publish"; no hay despliegue desde git.
+  - La función de plan "ASP.NET" queda ACTIVA en los planes existentes, también en
+    los que tenían Node y Python desactivados. Revise sus planes.
+  - Si al cambiar de versión hay incompatibilidad, se muestra el error pero el sitio
+    queda guardado con la versión nueva y en estado "error": vuelva a la anterior.
+  - "Iniciar" informa "active" aunque la aplicación falle segundos después (igual que
+    en Node y Python); use "Estado".
+  - Las claves de ASP.NET (DataProtection) se guardan en tmp/ del sitio: si se borra,
+    las sesiones se invalidan.
+  - Observado y no modificado: en un sitio PHP nuevo, la página de bienvenida
+    index.html tiene prioridad sobre index.php.
+  - No probado: sitios ASP.NET en AlmaLinux 8 y 9, Debian, Ubuntu, Fedora, ARM;
+    Let's Encrypt; firewalld activo (la imagen no lo trae activo); SFTP; correo y DNS;
+    VPS público; carga.
+
+12. ELIMINADO
+  Máquina virtual y sus discos, imagen GenericCloud, imagen AlmaLinux auxiliar, clave
+  SSH de prueba, aplicaciones de prueba y compilados, registros y capturas (todo estaba
+  en la carpeta temporal .vmtest, borrada). No se creó ningún contenedor, imagen,
+  volumen ni red de Docker. No quedan procesos de QEMU.
+
+13. PUBLICACIÓN
+  No se publicó nada en GitHub. Sin commits, releases, paquetes ni ZIP.
+
+14. ESTADO FINAL
+  Proyecto en versión 1.0.0, sin node_modules, dist, registros ni respaldos, listo
+  para copiar.
+  Actualizar un panel instalado: copiar la carpeta al servidor, hacer copia de
+  seguridad y ejecutar "sudo bash installer/install.sh".

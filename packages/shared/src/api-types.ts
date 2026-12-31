@@ -1,5 +1,5 @@
 import type { PhpSettings } from './php.js';
-import type { PlanFeature } from './runtime.js';
+import type { PlanFeature, PlanOptIn } from './runtime.js';
 import type { Permission, Role } from './rbac.js';
 import type { SiteType } from './sites.js';
 import type { ServiceStatus, SystemInfo, SystemMetrics } from './agent-protocol.js';
@@ -76,6 +76,7 @@ export interface SiteDTO {
   updatedAt: string;
   phpSettings: PhpSettings;
   nodeVersion: string | null;
+  dotnetVersion: '8' | '10' | null;
   webServer: 'nginx' | 'apache';
   sslCustom: boolean;
   overQuota: boolean;
@@ -263,6 +264,8 @@ export interface PlanLimits {
   ramMb: number | null;
   trafficGb: number | null;
   disabledFeatures: PlanFeature[];
+  /** Permisos opcionales activados (ASP.NET, Cloudflare). */
+  enabledFeatures: PlanOptIn[];
   /** Versiones de PHP permitidas; vacío = todas las instaladas. */
   phpVersions: string[];
   maxMailboxes: number | null;

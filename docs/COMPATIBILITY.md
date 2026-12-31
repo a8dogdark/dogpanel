@@ -38,14 +38,11 @@
 
 ## .NET 8 y .NET 10
 
-Desde **Software** se instalan por separado «.NET 8» y «.NET 10» (paquetes `dotnet-sdk-X.0` y `aspnetcore-runtime-X.0` de AppStream). La instalación desde el panel está preparada **solo para AlmaLinux** (8.10, 9.x y 10.x con los repositorios al día); en las demás distribuciones solo se detectan. El 2026-12-30 se comprobó la instalación de los paquetes en imágenes aisladas de AlmaLinux 8.10, 9.9 y 10.3; **falta probarlo en una máquina real** (SELinux y agente).
+Desde **Software** se instalan por separado «.NET 8» y «.NET 10» (`dotnet-sdk-X.0` y `aspnetcore-runtime-X.0`): en AlmaLinux desde AppStream, en Ubuntu desde su propio archivo y en Debian desde el repositorio oficial de Microsoft, que el panel añade. En Raspberry Pi OS y otras distribuciones solo se detectan.
 
-El panel **todavía no crea sitios ASP.NET**. Ya están disponibles `DOTNET_VERSIONS` (`packages/shared/src/runtime.ts`) y `dotnet` en `GET /versions`. Antes de añadir ese tipo de sitio hay que decidir:
+### Sitios ASP.NET
 
-- Cómo se publica la aplicación (subir lo ya publicado o ejecutar `dotnet publish` en el servidor) y dónde se guarda la DLL de arranque.
-- Puerto y orden de arranque (`ASPNETCORE_URLS`), siguiendo el modelo de los sitios Node/Python (unidad systemd y proxy de Nginx).
-- Cómo se elige la versión por sitio (columna y migración nuevas) y si los planes permiten limitarlo (`PLAN_FEATURES`).
-- El endurecimiento de la unidad y SELinux: el JIT de .NET necesita memoria ejecutable, así que no admite `MemoryDenyWriteExecute`.
+Tipo de sitio «ASP.NET (.NET)»: publique la aplicación (`dotnet publish -c Release`, dependiente del framework), súbala a `app/`, elija la versión de .NET y use el comando `dotnet MiApp.dll`. El panel crea una unidad systemd propia que escucha en `127.0.0.1` y Nginx hace de proxy. El panel no compila en el servidor y Apache no se ofrece para este tipo. Los planes no incluyen ASP.NET hasta que el administrador activa la función.
 
 ## Registro de pruebas reales
 

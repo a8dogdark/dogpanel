@@ -22,6 +22,8 @@ export interface ApiConfig {
   schedulerEnabled: boolean;
   /** Clave (32 bytes) que cifra los secretos del doble factor. No está en la base de datos. */
   mfaKey: Buffer;
+  /** Solo para pruebas: sustituye la comunicación con la API de Cloudflare. */
+  cloudflareFetch?: typeof fetch;
 }
 
 function env(name: string, def?: string): string {

@@ -11,6 +11,7 @@ import { mailRoutes } from './mail.js';
 import { phpRoutes } from './php.js';
 import { appRoutes } from './apps.js';
 import { updateRoutes } from './updates.js';
+import { cloudflareRoutes } from './cloudflare.js';
 
 /** Registra todos los módulos en el mismo contexto (comparten decoradores). */
 export async function registerRoutes(app: FastifyInstance) {
@@ -26,4 +27,5 @@ export async function registerRoutes(app: FastifyInstance) {
   await phpRoutes(app);
   await appRoutes(app);
   await updateRoutes(app);
+  await cloudflareRoutes(app);
 }

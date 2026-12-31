@@ -5,6 +5,7 @@ export * from './php.js';
 export * from './runtime.js';
 export * from './apps.js';
 export * from './dnsmail.js';
+export * from './cloudflare.js';
 export * from './sites.js';
 export * from './agent-protocol.js';
 export * from './format.js';

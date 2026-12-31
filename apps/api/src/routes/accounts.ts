@@ -5,6 +5,7 @@ import { APP_IDS, extensionNameSchema, UPLOAD_SIZES_MB,
   domainSchema,
   PANEL_USER_RE,
   PLAN_FEATURES,
+  PLAN_OPT_IN,
   type AccountDTO,
   type AccountUsage,
   type MyOverviewDTO,
@@ -28,6 +29,7 @@ const cpu = z.number().int().min(5).max(6400).nullable();
 const ram = z.number().int().min(64).max(1_048_576).nullable();
 const traffic = z.number().int().min(1).max(10_000_000).nullable();
 const features = z.array(z.enum(PLAN_FEATURES)).max(PLAN_FEATURES.length);
+const optIn = z.array(z.enum(PLAN_OPT_IN)).max(PLAN_OPT_IN.length);
 const phpList = z.array(z.string().regex(/^8\.\d$/)).max(10);
 const planName = z.string().trim().min(2).max(60);
 const planDesc = z.string().trim().max(300).nullable();
@@ -59,6 +61,7 @@ const planCreate = z.object({
   ramMb: ram.default(null),
   trafficGb: traffic.default(null),
   disabledFeatures: features.default([]),
+  enabledFeatures: optIn.default([]),
   phpVersions: phpList.default([]),
   maxMailboxes: limit.default(10),
   maxUploadMb: uploadSize.default(128),
@@ -86,6 +89,7 @@ const planUpdate = z.object({
   ramMb: ram.optional(),
   trafficGb: traffic.optional(),
   disabledFeatures: features.optional(),
+  enabledFeatures: optIn.optional(),
   phpVersions: phpList.optional(),
   maxMailboxes: limit.optional(),
   maxUploadMb: uploadSize.optional(),
@@ -175,9 +179,9 @@ export async function accountRoutes(app: FastifyInstance) {
         `INSERT INTO plans (name, description, disk_mb, max_sites, max_subdomains, max_databases, max_sftp, max_cron, max_backups,
                             price_cents, currency, billing_period, active, max_apps, app_memory_mb,
                             cpu_percent, ram_mb, traffic_gb, disabled_features, php_versions, max_mailboxes,
-                            max_upload_mb, disabled_extensions, disabled_apps)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
-        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.active, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps],
+                            max_upload_mb, disabled_extensions, disabled_apps, enabled_features)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
+        [b.name, b.description ?? null, b.diskMb, b.maxSites, b.maxSubdomains, b.maxDatabases, b.maxSftp, b.maxCron, b.maxBackups, b.priceCents, b.currency, b.billingPeriod, b.active, b.maxApps, b.appMemoryMb, b.cpuPercent, b.ramMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxMailboxes, b.maxUploadMb, b.disabledExtensions, b.disabledApps, b.enabledFeatures],
       );
       await audit(db, req, 'plans.create', b.name);
       const p = await db.query(`${PLAN_SQL} WHERE p.id = $1`, [res.rows[0]!.id]);
@@ -208,6 +212,7 @@ export async function accountRoutes(app: FastifyInstance) {
     if (b.ramMb !== undefined) cols.push(['ram_mb', b.ramMb]);
     if (b.trafficGb !== undefined) cols.push(['traffic_gb', b.trafficGb]);
     if (b.disabledFeatures !== undefined) cols.push(['disabled_features', b.disabledFeatures]);
+    if (b.enabledFeatures !== undefined) cols.push(['enabled_features', b.enabledFeatures]);
     if (b.phpVersions !== undefined) cols.push(['php_versions', b.phpVersions]);
     if (b.maxMailboxes !== undefined) cols.push(['max_mailboxes', b.maxMailboxes]);
     if (b.maxUploadMb !== undefined) cols.push(['max_upload_mb', b.maxUploadMb]);
@@ -227,7 +232,7 @@ export async function accountRoutes(app: FastifyInstance) {
     }
     await audit(db, req, 'plans.update', id, true, b);
     // Los límites viven en el sistema (unidades systemd, cron, SFTP): hay que volver a aplicarlos.
-    const system = [b.appMemoryMb, b.cpuPercent, b.ramMb, b.diskMb, b.trafficGb, b.disabledFeatures, b.phpVersions, b.maxUploadMb, b.disabledExtensions];
+    const system = [b.appMemoryMb, b.cpuPercent, b.ramMb, b.diskMb, b.trafficGb, b.disabledFeatures, b.enabledFeatures, b.phpVersions, b.maxUploadMb, b.disabledExtensions];
     if (system.some((v) => v !== undefined)) await reapplyPlan(req, id);
     return planDTO((await db.query(`${PLAN_SQL} WHERE p.id = $1`, [id])).rows[0]!);
   });

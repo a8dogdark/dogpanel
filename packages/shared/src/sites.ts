@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { appBindingSchema, renderAppLocations } from './apps.js';
 import { phpSettingsSchema } from './php.js';
-import { accountLimitsSchema } from './runtime.js';
+import { accountLimitsSchema, DOTNET_VERSIONS, type DotnetVersion } from './runtime.js';
 import { appPortSchema, domainSchema, isSafeRelativePath, phpVersionSchema, slugSchema } from './validation.js';
 
-export const SITE_TYPES = ['static', 'react', 'php', 'laravel', 'wordpress', 'node', 'python', 'proxy'] as const;
+export const SITE_TYPES = ['static', 'react', 'php', 'laravel', 'wordpress', 'node', 'python', 'aspnet', 'proxy'] as const;
 export type SiteType = (typeof SITE_TYPES)[number];
 
 export const SITE_TYPE_INFO: Record<SiteType, { label: string; runtime: 'nginx' | 'php' | 'process' | 'proxy'; defaultDocRoot: string }> = {
@@ -15,17 +15,18 @@ export const SITE_TYPE_INFO: Record<SiteType, { label: string; runtime: 'nginx' 
   wordpress: { label: 'WordPress', runtime: 'php', defaultDocRoot: 'public_html' },
   node: { label: 'Node.js', runtime: 'process', defaultDocRoot: 'public' },
   python: { label: 'Python (WSGI/ASGI)', runtime: 'process', defaultDocRoot: 'public' },
+  aspnet: { label: 'ASP.NET (.NET)', runtime: 'process', defaultDocRoot: 'public' },
   proxy: { label: 'Proxy inverso', runtime: 'proxy', defaultDocRoot: 'public' },
 };
 
 /**
- * Comando de una aplicación de proceso (Node/Python). Se ejecuta como el
+ * Comando de una aplicación de proceso (Node/Python/ASP.NET). Se ejecuta como el
  * usuario sin privilegios del sitio. Juego de caracteres restringido: sin
  * $, %, comillas, ; | & ` ni saltos de línea, para que no pueda alterar la
  * unidad systemd ni introducir expansión de shell.
  */
 export const APP_COMMAND_RE = /^[A-Za-z0-9 _./:=@+,-]{1,300}$/;
-export const APP_COMMAND_FIRST = ['node', 'npm', 'pnpm', 'yarn', 'npx', 'python3', 'python', 'gunicorn', 'uvicorn', 'bun'];
+export const APP_COMMAND_FIRST = ['node', 'npm', 'pnpm', 'yarn', 'npx', 'python3', 'python', 'gunicorn', 'uvicorn', 'bun', 'dotnet'];
 
 export const appCommandSchema = z
   .string()
@@ -35,6 +36,22 @@ export const appCommandSchema = z
     const first = c.split(/\s+/)[0] ?? '';
     return APP_COMMAND_FIRST.includes(first) || /^(\.\/)?(venv\/bin|\.venv\/bin|node_modules\/\.bin)\/[A-Za-z0-9_.-]+$/.test(first);
   }, `El comando debe comenzar con: ${APP_COMMAND_FIRST.join(', ')} o un ejecutable de venv/node_modules`);
+
+/** ASP.NET: se ejecuta la DLL publicada, con una ruta relativa a app/. */
+const DOTNET_COMMAND_RE = /^dotnet ([A-Za-z0-9_][A-Za-z0-9_./-]*\.dll)( |$)/;
+
+/** DLL que arranca un comando de ASP.NET; null si el comando no es válido. */
+export function dotnetAssembly(command: string): string | null {
+  const dll = DOTNET_COMMAND_RE.exec(command.trim())?.[1];
+  return dll && isSafeRelativePath(dll) ? dll : null;
+}
+
+/** "dotnet" es exclusivo de los sitios ASP.NET (así no se esquivan los límites del plan). */
+export function commandFitsType(type: string, command: string): boolean {
+  return type === 'aspnet' ? dotnetAssembly(command) !== null : command.trim().split(/\s+/)[0] !== 'dotnet';
+}
+
+export const COMMAND_MISMATCH = 'ASP.NET usa «dotnet Aplicacion.dll»; los demás tipos no admiten dotnet';
 
 /** Destino de proxy: http(s)://host:puerto[/ruta] con host loopback, IP o dominio válido. */
 export const proxyTargetSchema = z
@@ -78,6 +95,7 @@ export const siteSpecSchema = z.object({
   overTraffic: z.boolean().optional(),
   phpSettings: phpSettingsSchema.optional(),
   nodeVersion: z.string().regex(/^\d{2}$/).nullable().optional(),
+  dotnetVersion: z.enum(DOTNET_VERSIONS).nullable().optional(),
   webServer: z.enum(['nginx', 'apache']).optional(),
   apachePort: appPortSchema.nullable().optional(),
   clientMaxBodyMb: z.number().int().min(1).max(1100).default(64),
@@ -126,6 +144,7 @@ function locationBlock(spec: SiteSpec, paths: RenderPaths): string {
     }
     case 'node':
     case 'python':
+    case 'aspnet':
     case 'proxy': {
       const target = spec.type === 'proxy' ? spec.proxyTarget : `http://127.0.0.1:${spec.appPort ?? 3000}`;
       return `    root ${root};\n\n    location / {\n        proxy_pass ${target};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $connection_upgrade_dp;\n        proxy_read_timeout 300s;\n    }\n`;
@@ -231,7 +250,7 @@ ${body}${tail}}
 /** Lanzador que carga .env sin privilegios (lo instala el instalador). */
 export const APP_LAUNCHER = '/usr/lib/dogpanel/app-run';
 
-/** Unidad systemd para una aplicación Node.js / Python del sitio. */
+/** Unidad systemd para una aplicación Node.js / Python / ASP.NET del sitio. */
 export function renderAppUnit(opts: {
   slug: string;
   domain: string;
@@ -244,12 +263,22 @@ export function renderAppUnit(opts: {
   path?: string;
   slice?: string | null;
   readOnly?: boolean;
+  /** Solo ASP.NET: versión de .NET del sitio. */
+  dotnetVersion?: DotnetVersion | null;
 }): string {
   const cmd = appCommandSchema.parse(opts.command);
   const [first, ...rest] = cmd.split(/\s+/);
   const exec = first && (first.includes('/') ? `${opts.workDir}/${first.replace(/^\.\//, '')}` : `/usr/bin/env ${first}`);
   // Carpeta del sitio. Se calcula aquí porque systemd rechaza rutas con "..".
   const siteDir = opts.workDir.replace(/\/+[^/]+\/*$/, '');
+  // ASP.NET no lee PORT ni HOST. LatestPatch: recibe parches, pero nunca salta de versión.
+  const dotnet = opts.dotnetVersion
+    ? `# dp-dotnet: ${opts.dotnetVersion} ${dotnetAssembly(cmd)}
+Environment=ASPNETCORE_URLS=http://127.0.0.1:${opts.port}
+Environment=ASPNETCORE_FORWARDEDHEADERS_ENABLED=true
+Environment=DOTNET_ROLL_FORWARD=LatestPatch
+`
+    : '';
   return `# Generado por DOGPANEL — aplicación de ${opts.domain}
 # dp-port: ${opts.port} ${opts.user}
 [Unit]
@@ -269,7 +298,7 @@ Environment=HOST=127.0.0.1
 Environment=NODE_ENV=production
 # El usuario del sitio no puede escribir en la raíz del sitio: cachés de npm/pip y similares van a tmp/.
 Environment=HOME=${siteDir}/tmp
-${opts.path ? `Environment=PATH=${opts.path}\n` : ''}# Sin búfer: la salida de Python llega a app.log al momento.
+${opts.path ? `Environment=PATH=${opts.path}\n` : ''}${dotnet}# Sin búfer: la salida de Python llega a app.log al momento.
 Environment=PYTHONUNBUFFERED=1
 # .env lo lee el lanzador, ya con el usuario del sitio. systemd no debe leerlo: lo haría como
 # root y un enlace simbólico le entregaría las variables de otro cliente.

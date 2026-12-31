@@ -38,6 +38,9 @@ BUNDLE_DIR=""
 TPL_DIR=""
 
 DP_BUILD_SWAP=""
+# Carpeta de trabajo de la compilación y carpetas que la compilación creará dentro del paquete.
+DP_BUILD_WORK=""
+DP_BUILD_OUTPUTS=()
 
 # Desactiva y borra el swap temporal creado para compilar (equipos de poca RAM).
 release_build_swap() {
@@ -47,8 +50,20 @@ release_build_swap() {
   DP_BUILD_SWAP=""
 }
 
+# Borra solo lo que creó la compilación: herramientas, cachés, node_modules y dist.
+cleanup_build() {
+  local path
+  for path in "${DP_BUILD_OUTPUTS[@]+"${DP_BUILD_OUTPUTS[@]}"}"; do
+    rm -rf -- "$path"
+  done
+  DP_BUILD_OUTPUTS=()
+  [[ -z "${DP_BUILD_WORK:-}" ]] || rm -rf -- "$DP_BUILD_WORK"
+  DP_BUILD_WORK=""
+}
+
 cleanup_download() {
   release_build_swap
+  cleanup_build
   if [[ -n "${DP_DOWNLOAD_DIR:-}" &&
         -d "$DP_DOWNLOAD_DIR" &&
         "$DP_REMOTE_INSTALL" == 1 ]]; then
@@ -57,6 +72,9 @@ cleanup_download() {
 }
 
 trap cleanup_download EXIT
+# Al interrumpir (Ctrl+C, cierre de la sesión) también se limpia.
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 installer_die() {
   printf '\nERROR: %s\n' "$*" >&2
@@ -67,87 +85,96 @@ installer_info() {
   printf '[DOGPANEL] %s\n' "$*"
 }
 
-installer_download() {
-  command -v curl >/dev/null 2>&1 ||
-    installer_die "Se necesita curl para descargar DOGPANEL."
-
-  command -v tar >/dev/null 2>&1 ||
-    installer_die "Se necesita tar para extraer DOGPANEL."
-
-  # Si no se indica otra URL: primero el paquete ya compilado de la última versión publicada
-  # (no hace falta compilar, ideal para una Raspberry Pi de 2 GB) y, si no existe, el código fuente.
-  local -a urls=()
-
-  if [[ -n "${DOGPANEL_RELEASE_URL:-}" ]]; then
-    urls=("$DOGPANEL_RELEASE_URL")
-  else
-    urls=(
-      "https://github.com/a8dogdark/dogpanel/releases/latest/download/dogpanel-release.tar.gz"
-      "https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.tar.gz"
-    )
-  fi
-
-  local url
-
-  for url in "${urls[@]}"; do
-    [[ "$url" == https://* || "$url" == http://* ]] ||
-      installer_die "La URL del paquete debe utilizar HTTP o HTTPS."
+# Privilegios y herramientas mínimas (curl y unzip). El usuario no instala nada a mano.
+installer_bootstrap() {
+  local arg
+  for arg in "${DP_ORIGINAL_ARGS[@]+"${DP_ORIGINAL_ARGS[@]}"}"; do
+    case "$arg" in -h|--help|--check) return 0 ;; esac
   done
 
-  DP_DOWNLOAD_DIR="$(mktemp -d /tmp/dogpanel-install.XXXXXX)"
+  if [[ "${EUID}" -ne 0 ]]; then
+    command -v sudo >/dev/null 2>&1 && [[ -f "$SCRIPT_SOURCE" ]] ||
+      installer_die "Se necesitan privilegios de administrador: entre como root y vuelva a ejecutar: bash installer/install.sh"
+    installer_info "Se necesitan privilegios de administrador; se usará sudo."
+    exec sudo bash "$SCRIPT_SOURCE" "${DP_ORIGINAL_ARGS[@]+"${DP_ORIGINAL_ARGS[@]}"}"
+  fi
+
+  if command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local id=""
+  [[ ! -r /etc/os-release ]] || id="$(. /etc/os-release && printf '%s' "${ID:-}")"
+
+  installer_info "Instalando las herramientas necesarias (curl, unzip)..."
+
+  case "$id" in
+    ubuntu|debian|raspbian)
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update ||
+        installer_die "apt-get update falló. Revise la conexión a Internet y los repositorios."
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y curl unzip ||
+        installer_die "No se pudieron instalar curl y unzip."
+      ;;
+    almalinux|fedora)
+      command -v curl >/dev/null 2>&1 || dnf install -y curl ||
+        installer_die "No se pudo instalar curl. Revise la conexión a Internet y los repositorios."
+      command -v unzip >/dev/null 2>&1 || dnf install -y unzip ||
+        installer_die "No se pudo instalar unzip."
+      ;;
+    *)
+      installer_die "Distribución no compatible (${id:-desconocida}). DOGPANEL se instala en Ubuntu, Debian y AlmaLinux."
+      ;;
+  esac
+}
+
+installer_download() {
+  # Código oficial del proyecto. DOGPANEL_RELEASE_URL permite usar otro paquete (.zip o .tar.gz) propio.
+  local url="${DOGPANEL_RELEASE_URL:-https://github.com/a8dogdark/dogpanel/archive/refs/heads/main.zip}"
+
+  [[ "$url" == https://* ]] ||
+    installer_die "La URL del paquete debe utilizar HTTPS."
+
+  # En /var/tmp: /tmp puede estar en memoria y ser demasiado pequeña para compilar.
+  DP_DOWNLOAD_DIR="$(mktemp -d /var/tmp/dogpanel-install.XXXXXX)"
   chmod 0700 "$DP_DOWNLOAD_DIR"
 
-  local archive="${DP_DOWNLOAD_DIR}/dogpanel.tar.gz"
-  local got=0
+  local archive="${DP_DOWNLOAD_DIR}/dogpanel.pkg"
 
-  installer_info "Descargando DOGPANEL..."
+  installer_info "Descargando DOGPANEL desde ${url}"
 
-  for url in "${urls[@]}"; do
-    if curl \
-      --fail \
-      --silent \
-      --show-error \
-      --location \
-      --retry 3 \
-      --connect-timeout 15 \
-      --max-time 900 \
-      "$url" \
-      -o "$archive" 2>/dev/null; then
-      got=1
-      break
-    fi
-
-    installer_info "No disponible: ${url} (se prueba la siguiente opción)"
-  done
-
-  (( got )) ||
-    installer_die "No se pudo descargar el paquete. Revise la conexión a internet y que la hora del sistema sea correcta."
-
-  # Integridad: si el paquete publica su suma SHA-256, debe coincidir.
-  local want
-  want="$(curl -fsSL --max-time 20 "${url}.sha256" 2>/dev/null | awk '{print $1; exit}' || true)"
-
-  if [[ "$want" =~ ^[a-f0-9]{64}$ ]]; then
-    [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$want" ]] ||
-      installer_die "La suma SHA-256 del paquete NO coincide; instalación abortada."
-
-    installer_info "Suma SHA-256 del paquete verificada."
-  fi
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --connect-timeout 15 --max-time 900 "$url" -o "$archive" ||
+    installer_die "No se pudo descargar DOGPANEL (vea el mensaje de curl). Revise la conexión a Internet y la hora del sistema."
 
   [[ -s "$archive" ]] ||
     installer_die "El paquete descargado está vacío."
 
-  tar -tzf "$archive" >/dev/null 2>&1 ||
-    installer_die "El archivo descargado no es un paquete TAR.GZ válido."
+  # Integridad: suma SHA-256 indicada o publicada junto al paquete; siempre, la comprobación del archivo.
+  local want="${DOGPANEL_SHA256:-}"
+  [[ -n "$want" ]] ||
+    want="$(curl -fsSL --proto '=https' --max-time 20 "${url}.sha256" 2>/dev/null | awk '{print $1; exit}' || true)"
+
+  if [[ "$want" =~ ^[a-f0-9]{64}$ ]]; then
+    [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$want" ]] ||
+      installer_die "La suma SHA-256 del paquete NO coincide; instalación abortada."
+    installer_info "Suma SHA-256 del paquete verificada."
+  elif [[ -n "${DOGPANEL_SHA256:-}" ]]; then
+    installer_die "DOGPANEL_SHA256 no es una suma SHA-256 válida."
+  fi
 
   mkdir -p "${DP_DOWNLOAD_DIR}/extract"
 
-  tar \
-    --extract \
-    --gzip \
-    --file "$archive" \
-    --directory "${DP_DOWNLOAD_DIR}/extract" \
-    --no-same-owner
+  if unzip -tqq "$archive" >/dev/null 2>&1; then
+    unzip -q "$archive" -d "${DP_DOWNLOAD_DIR}/extract" ||
+      installer_die "No se pudo descomprimir el paquete."
+  elif tar -tzf "$archive" >/dev/null 2>&1; then
+    tar -xzf "$archive" -C "${DP_DOWNLOAD_DIR}/extract" --no-same-owner ||
+      installer_die "No se pudo extraer el paquete."
+  else
+    installer_die "La descarga está dañada o no es un paquete ZIP o TAR.GZ."
+  fi
+
+  rm -f -- "$archive"
 
   local found=""
 
@@ -245,6 +272,7 @@ installer_prepare() {
 # PREPARAR ENTORNO
 # =============================================================================
 
+installer_bootstrap
 installer_prepare
 
 # Bibliotecas del instalador.
@@ -505,6 +533,7 @@ fi
 # =============================================================================
 
 CURRENT_STEP="inicio"
+UPDATE_BACKUP=""
 
 on_error() {
   local code=$?
@@ -517,6 +546,8 @@ on_error() {
 
   error "La instalación falló en el paso: ${CURRENT_STEP} (línea ${line}, código ${code})."
   error "Registro completo: ${logfile}"
+  [[ -z "${UPDATE_BACKUP:-}" ]] ||
+    error "Era una actualización: el respaldo previo (configuración y base de datos) está en ${UPDATE_BACKUP} (ver docs/UPDATE.md)."
 
   cat >&2 <<EOF
 
@@ -1027,7 +1058,18 @@ create_build_swap() {
 build_from_source() {
   local nodebin tools pnpm_ver
 
-  tools="${DP_PREFIX}/buildtools"
+  # Herramientas y cachés en una carpeta temporal que se borra al terminar (también si falla).
+  DP_BUILD_WORK="$(mktemp -d /var/tmp/dogpanel-build.XXXXXX)"
+  tools="${DP_BUILD_WORK}/tools"
+  rm -rf -- "${DP_PREFIX}/buildtools" # restos de instaladores anteriores
+
+  local part out
+  DP_BUILD_OUTPUTS=()
+  for part in "$BUNDLE_DIR" "$BUNDLE_DIR"/apps/* "$BUNDLE_DIR"/packages/*; do
+    for out in node_modules dist; do
+      [[ -e "${part}/${out}" ]] || DP_BUILD_OUTPUTS+=("${part}/${out}")
+    done
+  done
 
   # El paquete "nodejs" de la distribución no siempre trae npm: en ese caso se
   # usa el Node.js oficial (verificado por SHA-256), que incluye npm.
@@ -1046,7 +1088,7 @@ build_from_source() {
 
   mkdir -p "$tools"
 
-  ( export PATH="${nodebin}:${PATH}"
+  ( export PATH="${nodebin}:${PATH}" npm_config_cache="${DP_BUILD_WORK}/npm"
     npm install --prefix "$tools" --no-audit --no-fund --loglevel=error "pnpm@${pnpm_ver}" ) \
     >>"$DP_LOG_FILE" 2>&1 ||
     die "No se pudo instalar pnpm. Revise ${DP_LOG_FILE}."
@@ -1062,8 +1104,10 @@ build_from_source() {
     export HOME="${HOME:-/root}"
     export PATH="${tools}/node_modules/.bin:${nodebin}:${PATH}"
     export CI=true
+    export npm_config_cache="${DP_BUILD_WORK}/npm" XDG_CACHE_HOME="${DP_BUILD_WORK}/cache"
+    export XDG_DATA_HOME="${DP_BUILD_WORK}/data" XDG_STATE_HOME="${DP_BUILD_WORK}/state"
     (( HW_RAM_MB >= 3000 )) || export NODE_OPTIONS="--max-old-space-size=1024"
-    pnpm install --frozen-lockfile --network-concurrency=4
+    pnpm install --frozen-lockfile --network-concurrency=4 --store-dir "${DP_BUILD_WORK}/store"
     pnpm -r --workspace-concurrency=1 --filter "./apps/*" build
   ) >>"$DP_LOG_FILE" 2>&1 || {
     release_build_swap
@@ -1258,9 +1302,13 @@ main() {
 
   case "$PREV_INSTALL" in
     1)
-      warn "DOGPANEL ${PREV_VERSION} ya está instalado."
+      warn "DOGPANEL ${PREV_VERSION:-?} ya está instalado: se ACTUALIZARÁ (no se instala desde cero)."
+      info "Se conservan la base de datos, clientes, planes, sitios, certificados, secretos y configuración."
 
-      confirm "¿Reparar la instalación conservando datos y configuración?" n ||
+      [[ -z "$PREV_VERSION" ]] || ver_ge "$(bundle_version)" "$PREV_VERSION" ||
+        die "El paquete ($(bundle_version)) es anterior a la versión instalada (${PREV_VERSION}). No se modifica nada."
+
+      confirm "¿Actualizar conservando datos y configuración?" s ||
         {
           info "Operación cancelada."
           exit 0
@@ -1339,6 +1387,15 @@ main() {
       info "Instalación cancelada."
       exit 0
     }
+
+  # Antes de tocar nada en una instalación existente: comprobar riesgos y respaldar.
+  if [[ "$PREV_INSTALL" != 0 ]]; then
+    check_existing_data
+  fi
+  if [[ "$PREV_INSTALL" == 1 ]]; then
+    UPDATE_BACKUP="${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${PREV_VERSION:-previa}"
+    backup_panel "$UPDATE_BACKUP"
+  fi
 
   step "Instalar dependencias"
 
