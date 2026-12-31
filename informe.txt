@@ -981,3 +981,54 @@ SIN PROBAR
 LIMPIEZA
   Eliminado el entorno de prueba completo (imágenes, dependencias y compilaciones).
   El proyecto queda sin node_modules ni dist, como estaba.
+
+
+==============================================================================
+CORRECCIÓN DE VERSIÓN 1.0.1 · 2026-12-31
+==============================================================================
+
+PUBLICADO
+  Commit 5e4f37b en main (GitHub). La copia local quedó igual, salvo este informe,
+  que no se incluyó en el commit.
+
+ARCHIVOS MODIFICADOS (12)
+  package.json, apps/{api,agent,web}/package.json, packages/{shared,config}/package.json,
+  packages/shared/src/index.ts, installer/install.sh, apps/api/src/routes/system.ts,
+  README.md, CHANGELOG.md, tests/integration/panel-update.test.ts.
+  minimumVersion sigue en 1.0.0. installer/update.sh no necesitó cambios.
+
+PRUEBAS EJECUTADAS
+  9/9 de tests/unit/release.test.ts y tests/integration/panel-update.test.ts.
+  Bloque de decisión de update.sh con las funciones reales del instalador:
+  instalada 1.0.0 -> ofrece 1.0.1; instalada 1.0.1 -> ya está actualizado.
+  release-metadata.mjs genera metadatos coherentes con 1.0.1.
+
+PENDIENTE / LIMITACIONES
+  - No se ejecutó update.sh completo ni se actualizó ninguna instalación.
+  - El panel (Actualizar DOGPANEL) NO detectará 1.0.1: falta release.json en main
+    y la release v1.0.1 en GitHub (docs/UPDATE.md, «Publicar una versión nueva»).
+  - update.sh exige el paquete compilado (dist/ generado con pnpm release o build);
+    el ZIP del código fuente de main no basta.
+
+
+==============================================================================
+PUBLICACIÓN 1.0.1 · PAQUETE PREPARADO · 2026-12-31
+==============================================================================
+
+GENERADO (pnpm release, desde main 5e4f37b) en dogpanel/release/
+  dogpanel-1.0.1.tar.gz, dogpanel-1.0.1.tar.gz.sha256, release.json
+
+PRUEBAS
+  pnpm test: 301/302; la que falló fue por no tener ShellCheck y, con ShellCheck,
+  su archivo pasó 4/4. typecheck correcto. update.test.sh 25/25, lib.test.sh 141/141.
+  VM AlmaLinux 9.9 x86_64, SELinux enforcing: instalada 1.0.0 (commit 74882cb) y
+  actualizada a 1.0.1 con las rutas del botón del panel, con GitHub simulado dentro
+  de la VM. Conservados TLS, clave 2FA, usuario y ajustes propios; servicios activos.
+  NO probado: ARM/Raspberry Pi, AlmaLinux 10, ni actualizar desde una 1.0.0 anterior
+  al botón del panel.
+
+PENDIENTE
+  1. Crear en GitHub la release v1.0.1 y adjuntar release/dogpanel-1.0.1.tar.gz
+     (ese mismo archivo, sin regenerarlo).
+  2. Ejecutar installer/scripts/publish-metadata.sh y hacer commit y push de
+     release.json en la raíz de main. No se publicó antes a propósito.
