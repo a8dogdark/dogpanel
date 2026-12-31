@@ -118,6 +118,7 @@ test('todas las secciones cargan sin errores', async ({ page }) => {
     ['Software', 'Software'],
     ['Usuarios', 'Usuarios del panel'],
     ['Ajustes', 'Ajustes'],
+    ['Actualizar DOGPANEL', 'Actualización de DOGPANEL'],
   ];
   for (const [link, heading] of sections) {
     await page.getByRole('link', { name: link, exact: true }).click();

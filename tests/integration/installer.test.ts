@@ -10,6 +10,11 @@ describe('instalador', () => {
     expect(r.stdout + r.stderr).toMatch(/0 fallidas/);
     expect(r.status).toBe(0);
   });
+  it('limpieza, validación de paquetes y rollback (tests/installer/update.test.sh)', () => {
+    const r = spawnSync('bash', [path.join(root, 'tests/installer/update.test.sh')], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    expect(r.stdout + r.stderr).toMatch(/0 fallidas/);
+    expect(r.status).toBe(0);
+  });
   it('sintaxis y ShellCheck', () => {
     const r = spawnSync('bash', [path.join(root, 'installer/scripts/check-scripts.sh')], { encoding: 'utf8' });
     expect(r.stdout + r.stderr).toContain('ShellCheck: OK');

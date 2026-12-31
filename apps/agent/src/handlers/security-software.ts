@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { ListeningPort } from '@dogpanel/shared';
@@ -198,7 +199,8 @@ async function addMicrosoftRepo(ctx: Ctx, env: Record<string, string>): Promise<
   const major = ctx.platform.osVersion.split('.')[0] ?? '';
   if (!/^\d{2}$/.test(major)) throw new AgentError('UNSUPPORTED', 'No se reconoce la versión de Debian');
   // Fuera de /tmp: el del agente es privado y APT puede ejecutarse en otra unidad que no lo ve.
-  const dir = await fs.mkdtemp('/var/cache/dp-msrepo-');
+  // En modo sandbox nada se ejecuta y no hay por qué (ni permisos para) escribir en /var/cache.
+  const dir = await fs.mkdtemp(path.join(ctx.exec.isSandbox ? os.tmpdir() : '/var/cache', 'dp-msrepo-'));
   try {
     const deb = path.join(dir, 'packages-microsoft-prod.deb');
     const url = `https://packages.microsoft.com/config/debian/${major}/packages-microsoft-prod.deb`;

@@ -20,7 +20,14 @@ async function main() {
       redact: ['req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.body.password'],
     },
   });
-  const stop = config.schedulerEnabled ? startScheduler(db, agent, (m) => app.log.info(m), () => enforceUsage(app, (m) => app.log.info(m))) : () => {};
+  // Si la API arranca en plena actualización, sigue sin admitir cambios hasta que termine.
+  await app.maintenance.refresh();
+  const stop = config.schedulerEnabled
+    ? startScheduler(db, agent, (m) => app.log.info(m), () => enforceUsage(app, (m) => app.log.info(m)), {
+        paused: () => app.maintenance.isActive(),
+        releaseFetch: config.releaseFetch,
+      })
+    : () => {};
   await app.listen({ host: config.host, port: config.port });
   app.log.info(`DOGPANEL API escuchando en http://${config.host}:${config.port} (bd=${db.kind})`);
 

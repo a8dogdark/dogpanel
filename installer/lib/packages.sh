@@ -63,7 +63,7 @@ pkg_install() {
       fi
       run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get install -y -q --no-install-recommends \
         "${APT_PROGRESS[@]}" \
-        -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" \
+        -o APT::Keep-Downloaded-Packages=false -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" \
         || die "No se pudieron instalar: ${missing[*]} (ver $DP_LOG_FILE)"
       ;;
     dnf)

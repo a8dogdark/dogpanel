@@ -1,6 +1,7 @@
 import { cronMatches, parseCron, type SystemMetrics } from '@dogpanel/shared';
 import type { Db } from './db.js';
 import type { AgentClient } from './lib/agent-client.js';
+import { CHECK_EVERY_MS, checkRelease, readRelease } from './lib/panel-release.js';
 import { applyRetention, makeRoomForScheduled, performBackup } from './lib/backup-runner.js';
 
 /**
@@ -9,7 +10,13 @@ import { applyRetention, makeRoomForScheduled, performBackup } from './lib/backu
  *  - ejecuta backups programados y aplica la retención;
  *  - limpia sesiones expiradas, tareas y auditoría antigua.
  */
-export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) => void, usage?: () => Promise<void>): () => void {
+export function startScheduler(
+  db: Db,
+  agent: AgentClient,
+  log: (msg: string) => void,
+  usage?: () => Promise<void>,
+  panel: { paused?: () => Promise<boolean>; releaseFetch?: typeof fetch } = {},
+): () => void {
   let running = false;
   const running_backups = new Set<string>();
 
@@ -67,6 +74,13 @@ export function startScheduler(db: Db, agent: AgentClient, log: (msg: string) =>
     running = true;
     const now = new Date();
     try {
+      // Durante la actualización del panel no se escribe nada en la base de datos.
+      if (await panel.paused?.()) return;
+      // Versiones nuevas de DOGPANEL: solo se detectan; instalar lo autoriza un administrador.
+      const { checkedAt } = await readRelease(db);
+      if (!checkedAt || now.getTime() - Date.parse(checkedAt) >= CHECK_EVERY_MS) {
+        await checkRelease(db, panel.releaseFetch).catch((e: unknown) => log(`Versiones de DOGPANEL: ${e instanceof Error ? e.message : e}`));
+      }
       await sampleMetrics().catch((e: unknown) => log(`Métricas: ${e instanceof Error ? e.message : e}`));
       await runSchedules(now).catch((e: unknown) => log(`Programador de backups: ${e instanceof Error ? e.message : e}`));
       // Disco y tráfico de las cuentas, cada 5 minutos.

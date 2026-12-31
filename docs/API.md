@@ -188,3 +188,14 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 `POST/PATCH /sites` admiten `webServer` (`nginx`\|`apache`), `nodeVersion` y `phpSettings`; los planes, `cpuPercent`, `ramMb`, `trafficGb`, `disabledFeatures`, `phpVersions` y `maxMailboxes`.
 
 Los tipos TypeScript de las respuestas están en `packages/shared/src/api-types.ts`.
+
+## Actualización de DOGPANEL
+
+Solo administradores (`panel:update`). Durante una actualización las demás peticiones de escritura responden 503 `UPDATING` (salvo `/auth/*`).
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/panel-update` | Versión instalada y publicada, estado, progreso e historial |
+| `GET` | `/api/panel-update/notice` | `{ version }` si hay una versión nueva instalable |
+| `POST` | `/api/panel-update/check` | Consulta los metadatos oficiales |
+| `POST` | `/api/panel-update/apply` | `{ version }` autorizada; 202 si se inicia |

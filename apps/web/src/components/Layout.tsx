@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from '../lib/auth';
+import { useQuery } from '../lib/hooks';
 import { SecurityNotices } from '../pages/Mfa';
 import { Icon, Logo, type IconName } from './Icon';
 import { Button } from './ui';
@@ -66,6 +67,7 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
     group: 'Panel',
     items: [
       { to: '/users', label: 'Usuarios', icon: 'users', perm: 'users:read' },
+      { to: '/panel-update', label: 'Actualizar DOGPANEL', icon: 'download', perm: 'panel:update' },
       { to: '/settings', label: 'Ajustes', icon: 'cog', perm: 'dashboard:read' },
     ],
   },
@@ -92,6 +94,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const loc = useLocation();
+  // Aviso de versión nueva, solo para administradores.
+  const notice = useQuery<{ version: string | null }>(can('panel:update') ? '/panel-update/notice' : null, { interval: 600_000 });
   const current = NAV.flatMap((g) => g.items).find((i) => (i.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(i.to)));
 
   return (
@@ -149,6 +153,12 @@ export function Layout({ children }: { children: ReactNode }) {
         </header>
         <main className="content">
           <SecurityNotices />
+          {notice.data?.version && loc.pathname !== '/panel-update' && (
+            <div className="banner" role="status">
+              <Icon name="download" />
+              Hay una versión nueva de DOGPANEL ({notice.data.version}).&nbsp;<Link to="/panel-update">Ver los cambios</Link>
+            </div>
+          )}
           {children}
         </main>
       </div>

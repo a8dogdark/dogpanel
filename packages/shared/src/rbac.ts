@@ -29,6 +29,8 @@ export const PERMISSIONS = [
   'security:read', 'security:write',
   'services:read', 'services:control',
   'software:read', 'software:write',
+  // Actualizar el propio DOGPANEL: no termina en ":read", así que solo lo tiene el administrador.
+  'panel:update',
   'users:read', 'users:write',
   'audit:read',
   'tasks:read',

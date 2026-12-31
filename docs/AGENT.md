@@ -36,6 +36,8 @@ El agente (`apps/agent`, servicio `dogpanel-agent`) es el único componente con 
 
 Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama exec/shell/command/run/eval y que cada acción tiene manejador (el tipo `Registry` lo impone además en compilación).
 
+`panel.status` y `panel.update` actualizan el propio DOGPANEL: el agente solo recibe un número de versión y lanza `installer/self-update.sh` en la unidad `dogpanel-selfupdate` ([UPDATE.md](UPDATE.md)).
+
 ## Ejecutor
 
 `apps/agent/src/exec.ts`:

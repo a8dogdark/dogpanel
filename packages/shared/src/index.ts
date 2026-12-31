@@ -13,3 +13,4 @@ export * from './api-types.js';
 
 export const DOGPANEL_VERSION = '1.0.0';
 export * from './updates.js';
+export * from './release.js';

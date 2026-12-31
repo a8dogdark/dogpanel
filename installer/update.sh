@@ -24,6 +24,7 @@ TPL_DIR="${SCRIPT_DIR}/templates"
 . "${SCRIPT_DIR}/lib/packages.sh"
 . "${SCRIPT_DIR}/lib/configure.sh"
 . "${SCRIPT_DIR}/lib/almalinux.sh"
+. "${SCRIPT_DIR}/lib/recovery.sh"
 
 OPT_FORCE=0
 while (( $# )); do
@@ -39,6 +40,7 @@ done
 require_root "$@"
 cd /
 [[ -f "$DP_CONF" ]] || die "No se encontró una instalación de DOGPANEL (${DP_CONF}). Use install.sh."
+update_lock
 DP_LOG_FILE="${DP_LOGDIR}/update.log"
 touch "$DP_LOG_FILE"; chmod 0640 "$DP_LOG_FILE"
 log_raw "======== Actualización iniciada ========"
@@ -53,7 +55,7 @@ PANEL_PORT="$(conf_get DP_PANEL_PORT)"
 API_PORT="$(conf_get DP_API_PORT)"
 ACCESS_IP="$(conf_get DP_ACCESS_IP)"
 ACCESS_IP_URL="$ACCESS_IP"
-ALLOWED_SOURCES="$(conf_get DP_ALLOWED)"
+ALLOWED_SOURCES="$(current_allowed_sources)" || die "No se pudo determinar desde dónde se accede al panel; no se cambia nada."
 MAX_UPLOAD_MB="$(sed -n 's/^DOGPANEL_MAX_UPLOAD_MB=//p' "$DP_ENV" 2>/dev/null || echo 50)"
 MAX_UPLOAD_MB="${MAX_UPLOAD_MB:-50}"
 PUBLIC_SITE="$(conf_get DP_PUBLIC_SITE 2>/dev/null || true)"
@@ -82,44 +84,23 @@ ver_ge "$(node_version_of "$NODE_BIN")" "$NODE_MIN" || die "Node.js en ${NODE_BI
 confirm "¿Actualizar DOGPANEL de ${OLD_VERSION} a ${DP_VERSION}?" s || { info "Cancelado."; exit 0; }
 
 # ---------- Respaldo ----------
-title "Respaldo previo"
-BK="${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${OLD_VERSION}"
-backup_panel "$BK"
+# Cualquier salida con error (también «die» o una interrupción) pasa por aquí y revierte.
+trap 'rollback_on_exit $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
-ROLLED_BACK=0
-rollback() {
-  # Un fallo dentro de una subshell llega aquí primero: se deja que aborte el script principal,
-  # que es quien debe revertir (si no, la actualización continuaría tras el rollback).
-  (( BASH_SUBSHELL == 0 )) || return 0
-  trap - ERR
-  [[ "$ROLLED_BACK" == 1 ]] && return
-  ROLLED_BACK=1
-  error "La actualización falló. Revirtiendo a ${OLD_VERSION}…"
-  systemctl stop dogpanel-api.service dogpanel-agent.service >>"$DP_LOG_FILE" 2>&1 || true
-  ln -sfn "$OLD_RELEASE" "${DP_PREFIX}/current"
-  tar -xzf "${BK}/etc-dogpanel.tar.gz" -C / >>"$DP_LOG_FILE" 2>&1 || true
-  for f in dogpanel-api.service dogpanel-agent.service; do [[ -f "${BK}/${f}" ]] && cp -a "${BK}/${f}" "${DP_UNIT_DIR}/${f}"; done
-  [[ -f "${BK}/$(basename "$DP_NGINX_PANEL")" ]] && cp -a "${BK}/$(basename "$DP_NGINX_PANEL")" "$DP_NGINX_PANEL"
-  [[ -f "${BK}/$(basename "$DP_NGINX_SITES")" ]] && cp -a "${BK}/$(basename "$DP_NGINX_SITES")" "$DP_NGINX_SITES"
-  if [[ -f "${BK}/$(basename "$DP_NGINX_PUBLIC")" ]]; then cp -a "${BK}/$(basename "$DP_NGINX_PUBLIC")" "$DP_NGINX_PUBLIC"
-  else rm -f "$DP_NGINX_PUBLIC"; restore_stock_default_site; fi
-  systemctl daemon-reload || true
-  # La copia solo la puede leer root: se entrega por la entrada estándar.
-  if (cd / && runuser -u "$DP_USER" -- pg_restore -h /var/run/postgresql --clean --if-exists -d "$DP_USER") <"${BK}/dogpanel.dump" >>"$DP_LOG_FILE" 2>&1; then
-    ok "Base de datos restaurada"
-  else
-    warn "pg_restore informó errores; revise ${DP_LOG_FILE}. Respaldo: ${BK}/dogpanel.dump"
-  fi
-  nginx -t >>"$DP_LOG_FILE" 2>&1 && systemctl reload nginx || true
-  systemctl start dogpanel-agent.service dogpanel-api.service || true
-  conf_set DP_VERSION "$OLD_VERSION"
-  error "Rollback completado: DOGPANEL ${OLD_VERSION} restaurado. Registro: ${DP_LOG_FILE}"
-  exit 1
-}
-trap rollback ERR
+title "Respaldo previo"
+progress backup
+BK="${DP_BACKUP_PATH:-${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${OLD_VERSION}}"
+# Desde el panel la API sigue en marcha (en solo lectura) para mostrar el progreso.
+[[ "${DP_FROM_PANEL:-0}" == 1 ]] || stop_api_for_backup
+backup_panel "$BK"
+rollback_arm "$BK"
 
 # ---------- Actualización ----------
 title "Instalando ${DP_VERSION}"
+progress applying
+conf_set DP_ALLOWED "$ALLOWED_SOURCES"
 # shellcheck disable=SC2046
 pkg_install $(pkgs_hosting) nftables
 install_release
@@ -133,19 +114,22 @@ if [[ "$PUBLIC_SITE" == 1 ]]; then
   configure_public_site
   conf_set DP_PUBLIC_DEFAULT_DISABLED "${PUBLIC_DEFAULT_DISABLED:-0}"
 fi
-repair_sites
 install_support_files
+progress migrating
 run_migrations
+progress restarting
 start_services
 conf_set DP_VERSION "$DP_VERSION"
 conf_set DP_UPDATED_AT "$(date -u +%FT%TZ)"
 
 title "Verificación"
-if ! health_check; then
-  error "Prueba de salud fallida (API=${HEALTH_API} HTTPS=${HEALTH_HTTPS} UI=${HEALTH_UI})"
-  rollback
-fi
-trap - ERR
+progress verifying
+health_check || die "Prueba de salud fallida (API=${HEALTH_API} HTTPS=${HEALTH_HTTPS} UI=${HEALTH_UI})"
+rollback_disarm
+drop_failed_database
+# Las reparaciones de sitios no se pueden revertir: solo con la actualización ya confirmada.
+( repair_sites ) || warn "Alguna reparación de sitios no se completó; ver ${DP_LOG_FILE}."
+progress finished
 [[ -n "$PUBLIC_SITE" ]] || info "Nuevo: web pública en los puertos 80/443. Para publicarla: sudo bash ${DP_PREFIX}/current/installer/install.sh --public-site"
 ok "Servicios activos y panel respondiendo en https://${ACCESS_IP_URL}:${PANEL_PORT}"
 
@@ -158,4 +142,4 @@ done
 
 printf '\n%s\n' "${C_GREEN}${C_BOLD}  ✔ DOGPANEL actualizado a ${DP_VERSION}${C_RESET}"
 echo "  Respaldo previo: ${BK}"
-echo "  Revertir manualmente: ln -sfn ${OLD_RELEASE} ${DP_PREFIX}/current && pg_restore (ver docs/UPDATE.md)"
+echo "  Recuperación manual: ver docs/UPDATE.md"

@@ -54,7 +54,9 @@ Tipo de sitio «ASP.NET (.NET)»: publique la aplicación (`dotnet publish -c Re
 | 2026-12-25 | AlmaLinux 8.10 | 125 comprobaciones, reinicio | SELinux *enforcing*, `/proc` con `hidepid=2` |
 | 2026-12-25 | AlmaLinux 10.3 | 125 comprobaciones, reinicio | SELinux *enforcing* |
 
-No probado: hardware Raspberry Pi/ARM, Debian 11/12, Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.
+No probado: hardware Raspberry Pi/ARM, Debian 11 (Debian 12 solo instalador y actualizador, ver abajo), Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.
+
+**Instalador y actualizador de un solo archivo** (30-12-2026), en máquinas virtuales x86_64 con Ubuntu 24.04, Debian 12 y AlmaLinux 9.9 (SELinux en modo estricto), con GitHub simulado dentro de cada máquina: instalación nueva con los tres comandos, actualización desde el panel, fallos de hash, descarga, contenido, migración, servicios, Nginx y salud con recuperación, `kill -9` y reinicio en seco a mitad de una migración, autorizaciones simultáneas, permisos de operador y reejecución de `install.sh`. No se ha probado contra GitHub real ni en ARM.
 
 **No probado en máquina real:** certificados de Let's Encrypt (sin dominio público), MariaDB, WordPress, desinstalación, Raspberry Pi y arquitecturas ARM.
 

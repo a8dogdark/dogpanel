@@ -1,7 +1,9 @@
-import { checkPasswordPolicy, PANEL_USER_RE } from '@dogpanel/shared';
+import { readFileSync } from 'node:fs';
+import { checkPasswordPolicy, compareSemver, evaluateRelease, PANEL_USER_RE } from '@dogpanel/shared';
 import { loadConfig } from './config.js';
 import { createDb, migrate } from './db.js';
 import { notify, resetMfa } from './lib/mfa.js';
+import { hostFacts, parseManifest } from './lib/panel-release.js';
 import { hashPassword, randomServicePassword } from './lib/password.js';
 
 /**
@@ -12,6 +14,8 @@ import { hashPassword, randomServicePassword } from './lib/password.js';
  *   mfa-reset <user>        Quita el doble factor. Lee de stdin el nombre del usuario como confirmación.
  *   seed-dev                (Solo desarrollo) crea un admin de prueba.
  *   check                   Verifica la conexión con la base de datos.
+ *   release-verify <release.json> <instalada> <aprobada>
+ *                           Valida los metadatos para self-update.sh e imprime URL, SHA-256 y tamaño.
  *
  * Las contraseñas SIEMPRE se leen de stdin, nunca de argv (no aparecen en `ps` ni en el historial).
  */
@@ -29,6 +33,17 @@ function fail(msg: string): never {
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
+  // No necesita base de datos ni secretos.
+  if (cmd === 'release-verify') {
+    const [file = '', installed = '', approved = ''] = args;
+    const m = parseManifest(readFileSync(file, 'utf8'));
+    if (m.version !== approved) fail(`La versión publicada (${m.version}) no es la autorizada (${approved})`);
+    if (compareSemver(m.version, installed) <= 0) fail(`La versión ${m.version} no es posterior a la instalada (${installed})`);
+    const result = evaluateRelease(m, installed, hostFacts());
+    if (result.state !== 'available') fail(result.reasons.join('; '));
+    console.log([m.package.url, m.package.sha256, m.package.size].join('\n'));
+    return;
+  }
   const config = loadConfig({ agentSecret: 'x'.repeat(32), mfaKey: Buffer.alloc(32) });
   const db = await createDb(config.databaseUrl);
   try {

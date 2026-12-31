@@ -1,4 +1,5 @@
 import { packageListSchema } from './updates.js';
+import { semverSchema } from './release.js';
 import { z } from 'zod';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
@@ -102,6 +103,9 @@ export const AGENT_ACTIONS = {
   'updates.check': z.object({ operationId }).strict(),
   'updates.preview': z.object({ packages: packageListSchema }).strict(),
   'updates.apply': z.object({ operationId, packages: packageListSchema }).strict(),
+  // Actualización del propio panel: solo se admite un número de versión.
+  'panel.status': z.object({}).strict(),
+  'panel.update': z.object({ version: semverSchema }).strict(),
   'webapps.versions': z.object({ app: z.enum(APP_IDS) }).strict(),
   'webapps.status': z.object({ slug: slugSchema, id: z.string().uuid(), docRoot: docRootSchema, path: appPathSchema, app: z.enum(APP_IDS) }).strict(),
   'webapps.update': z

@@ -31,6 +31,10 @@ DP_INSTALLER_VERSION="1.0.0"
 DP_DOWNLOAD_DIR=""
 DP_REMOTE_INSTALL=0
 DP_ORIGINAL_ARGS=("$@")
+# install.sh descargado suelto: se borra al terminar (también si falla).
+DP_SELF=""
+DP_TMP=""
+DP_LOG_FILE="${DP_LOG_FILE:-/dev/null}"
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR=""
@@ -61,6 +65,7 @@ cleanup_build() {
   DP_BUILD_WORK=""
 }
 
+# Borra lo creado por este proceso y nada más.
 cleanup_download() {
   release_build_swap
   cleanup_build
@@ -69,15 +74,35 @@ cleanup_download() {
         "$DP_REMOTE_INSTALL" == 1 ]]; then
     rm -rf -- "$DP_DOWNLOAD_DIR"
   fi
+  [[ -z "${DP_TMP:-}" ]] || rm -rf -- "$DP_TMP"
+  if [[ -n "${DP_NEW_RELEASE:-}" ]]; then rm -rf -- "${DP_NEW_RELEASE}.tmp"; fi
+  if [[ -n "${DP_PREFIX:-}" && "${DP_LOCK_HELD:-0}" == 1 ]]; then
+    rm -rf -- "${DP_PREFIX}/node.new" "${DP_PREFIX}/node.old"
+  fi
+  if [[ -n "$DP_SELF" && -f "$DP_SELF" && ! -L "$DP_SELF" ]]; then
+    rm -f -- "$DP_SELF"
+  fi
 }
 
-trap cleanup_download EXIT
+on_exit() {
+  local code=$?
+  # Primero se recupera la versión anterior; después se limpian los temporales.
+  if declare -F rollback_on_exit >/dev/null; then rollback_on_exit "$code"; fi
+  cleanup_download
+}
+
+trap on_exit EXIT
 # Al interrumpir (Ctrl+C, cierre de la sesión) también se limpia.
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 installer_die() {
   printf '\nERROR: %s\n' "$*" >&2
+  # Antes de tener el proyecto no hay registro de instalación: el fallo se conserva aquí.
+  if [[ "$EUID" -eq 0 ]] && mkdir -p /var/log/dogpanel 2>/dev/null; then
+    printf '%s ERROR %s\n' "$(date '+%F %T')" "$*" >>/var/log/dogpanel/install.log 2>/dev/null &&
+      printf 'Registrado en /var/log/dogpanel/install.log\n' >&2
+  fi
   exit 1
 }
 
@@ -112,7 +137,7 @@ installer_bootstrap() {
     ubuntu|debian|raspbian)
       DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update ||
         installer_die "apt-get update falló. Revise la conexión a Internet y los repositorios."
-      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y curl unzip ||
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -o APT::Keep-Downloaded-Packages=false install -y curl unzip ||
         installer_die "No se pudieron instalar curl y unzip."
       ;;
     almalinux|fedora)
@@ -272,6 +297,18 @@ installer_prepare() {
 # PREPARAR ENTORNO
 # =============================================================================
 
+# Un instalador suelto (no el de una carpeta del proyecto) es un temporal más.
+installer_mark_self() {
+  local arg dir
+  [[ "$EUID" -eq 0 && -f "$SCRIPT_SOURCE" && "$(basename "$SCRIPT_SOURCE")" == install.sh ]] || return 0
+  for arg in "${DP_ORIGINAL_ARGS[@]+"${DP_ORIGINAL_ARGS[@]}"}"; do
+    case "$arg" in -h|--help|--check) return 0 ;; esac
+  done
+  dir="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+  [[ -f "${dir}/lib/common.sh" || -f "${dir}/installer/lib/common.sh" ]] || DP_SELF="${dir}/install.sh"
+}
+
+installer_mark_self
 installer_bootstrap
 installer_prepare
 
@@ -283,6 +320,7 @@ installer_prepare
 # Particularidades de AlmaLinux. Condicional: un paquete de versión anterior descargado no lo incluye.
 declare -F is_alma >/dev/null || is_alma() { return 1; }
 if [[ -f "${SCRIPT_DIR}/lib/almalinux.sh" ]]; then . "${SCRIPT_DIR}/lib/almalinux.sh"; fi
+. "${SCRIPT_DIR}/lib/recovery.sh"
 
 # =============================================================================
 # OPCIONES
@@ -547,7 +585,7 @@ on_error() {
   error "La instalación falló en el paso: ${CURRENT_STEP} (línea ${line}, código ${code})."
   error "Registro completo: ${logfile}"
   [[ -z "${UPDATE_BACKUP:-}" ]] ||
-    error "Era una actualización: el respaldo previo (configuración y base de datos) está en ${UPDATE_BACKUP} (ver docs/UPDATE.md)."
+    error "Era una actualización: se recupera la versión anterior. Respaldo previo: ${UPDATE_BACKUP} (ver docs/UPDATE.md)."
 
   cat >&2 <<EOF
 
@@ -574,6 +612,31 @@ step() {
   printf '\n%s\n' "${C_BOLD}[${STEP_N}/${STEP_TOTAL}]${C_RESET} ${C_BOLD}$*${C_RESET}"
 
   log_raw "---- PASO ${STEP_N}/${STEP_TOTAL}: $*"
+}
+
+keep_previous_choices() {
+  local v asked_allow="$OPT_ALLOW"
+  DP_ENV_RESET=""
+  [[ -z "$OPT_PORT$OPT_ACCESS_IP" ]] || DP_ENV_RESET="DOGPANEL_PUBLIC_URL"
+  [[ -z "$OPT_PROFILE" ]] || DP_ENV_RESET+=" DOGPANEL_PHP_MAX_CHILDREN DOGPANEL_APP_MEMORY_MB"
+  if [[ -z "$OPT_ALLOW" ]]; then
+    v="$(current_allowed_sources)" ||
+      die "No se pudo determinar desde dónde se accede al panel. Indíquelo con --allow (no se cambió nada)."
+    OPT_ALLOW="${v// /,}"
+  fi
+  [[ -n "$OPT_PROFILE" ]] || OPT_PROFILE="$(conf_get DP_PROFILE || true)"
+  # Las reglas del firewall ya están como el administrador las dejó.
+  [[ -n "$OPT_PUBLIC_SITE$OPT_PORT$asked_allow" ]] || OPT_NO_FIREWALL=1
+  # Nunca se publica al actualizar lo que no estaba publicado.
+  if [[ -z "$OPT_PUBLIC_SITE" ]]; then
+    OPT_PUBLIC_SITE="$(conf_get DP_PUBLIC_SITE || true)"
+    [[ -n "$OPT_PUBLIC_SITE" ]] || { [[ -f "$DP_NGINX_PUBLIC" ]] && OPT_PUBLIC_SITE=1 || OPT_PUBLIC_SITE=0; }
+  fi
+  # Lo ya instalado se conserva; no se añade lo que no se eligió en su día.
+  [[ -n "$OPT_CERTBOT" ]] || OPT_CERTBOT=0
+  [[ -n "$OPT_FAIL2BAN" ]] || OPT_FAIL2BAN=0
+  v="$(sed -n 's/^DOGPANEL_MAX_UPLOAD_MB=//p' "$DP_ENV" 2>/dev/null || true)"
+  [[ ! "$v" =~ ^[0-9]+$ ]] || MAX_UPLOAD_MB="$v"
 }
 
 # =============================================================================
@@ -1104,6 +1167,7 @@ build_from_source() {
     export HOME="${HOME:-/root}"
     export PATH="${tools}/node_modules/.bin:${nodebin}:${PATH}"
     export CI=true
+    export TMPDIR="${DP_BUILD_WORK}"
     export npm_config_cache="${DP_BUILD_WORK}/npm" XDG_CACHE_HOME="${DP_BUILD_WORK}/cache"
     export XDG_DATA_HOME="${DP_BUILD_WORK}/data" XDG_STATE_HOME="${DP_BUILD_WORK}/state"
     (( HW_RAM_MB >= 3000 )) || export NODE_OPTIONS="--max-old-space-size=1024"
@@ -1250,6 +1314,10 @@ main() {
 
   cd /
 
+  update_lock
+  DP_TMP="$(command mktemp -d /var/tmp/dogpanel-tmp.XXXXXX)"
+  export DP_TMP
+
   install -d -m 0771 "$DP_LOGDIR"
 
   DP_LOG_FILE="${DP_LOGDIR}/install.log"
@@ -1358,6 +1426,11 @@ main() {
 
   ok "Recursos suficientes. DOGPANEL ${DP_VERSION}."
 
+  # Al actualizar se mantiene lo elegido al instalar, salvo que se indique otra cosa.
+  if [[ "$PREV_INSTALL" == 1 ]]; then
+    keep_previous_choices
+  fi
+
   # Por defecto todo es automático y solo se pregunta usuario y contraseña.
   # Con --interactive se pregunta todo; con --yes no se pregunta nada.
   if [[ "$OPT_INTERACTIVE" != 1 ]]; then
@@ -1394,8 +1467,11 @@ main() {
   fi
   if [[ "$PREV_INSTALL" == 1 ]]; then
     UPDATE_BACKUP="${DP_BACKUPS}/panel-upgrade-$(date +%Y%m%d-%H%M%S)-${PREV_VERSION:-previa}"
+    stop_api_for_backup
     backup_panel "$UPDATE_BACKUP"
+    rollback_arm "$UPDATE_BACKUP"
   fi
+  DP_NEW_RELEASE="${DP_PREFIX}/releases/${DP_VERSION}"
 
   step "Instalar dependencias"
 
@@ -1513,7 +1589,8 @@ main() {
   chmod 0640 "$DP_ENV" "${DP_ETC}/agent.key" "${DP_ETC}/mfa.key"
   chmod 0600 "${DP_ETC}/tls/panel.key"
 
-  repair_sites
+  # Al actualizar se hace al final: no se puede revertir y solo procede si todo lo demás funcionó.
+  [[ "$PREV_INSTALL" == 1 ]] || repair_sites
 
   ok "Permisos aplicados."
 
@@ -1566,11 +1643,12 @@ main() {
   conf_set DP_ALLOWED "$ALLOWED_SOURCES"
   conf_set DP_PUBLIC_SITE "$PUBLIC_SITE"
   conf_set DP_PUBLIC_DEFAULT_DISABLED "${PUBLIC_DEFAULT_DISABLED:-0}"
-  conf_set DP_FW_APPLIED "${FW_APPLIED:-}"
+  conf_set DP_FW_APPLIED "${FW_APPLIED:-$(conf_get DP_FW_APPLIED || true)}"
   conf_set DP_OS "${OS_ID} ${OS_VERSION}"
   conf_set DP_ARCH "$ARCH"
-  conf_set DP_PG_INITIALIZED "$PG_CREATED"
-  conf_set DP_PKGS_INSTALLED "${INSTALLED_PACKAGES[*]:-}"
+  (( PG_CREATED == 0 )) && conf_get DP_PG_INITIALIZED >/dev/null || conf_set DP_PG_INITIALIZED "$PG_CREATED"
+  # shellcheck disable=SC2046  # la lista guardada se separa por palabras
+  conf_set DP_PKGS_INSTALLED "$(printf '%s\n' $(conf_get DP_PKGS_INSTALLED || true) "${INSTALLED_PACKAGES[@]+"${INSTALLED_PACKAGES[@]}"}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
   conf_set DP_COMPAT_MODE "$COMPAT_MODE"
 
   conf_set DP_INSTALLED_AT \
@@ -1603,6 +1681,15 @@ main() {
 
     error "Prueba de salud fallida."
     error "API=${HEALTH_API} HTTPS=${HEALTH_HTTPS} UI=${HEALTH_UI}"
+  fi
+
+  # Una actualización que no responde se revierte; si todo va bien, queda confirmada.
+  if (( all_ok )); then
+    rollback_disarm
+    if [[ "$PREV_INSTALL" == 1 ]]; then
+      drop_failed_database
+      ( repair_sites ) || warn "Alguna reparación de sitios no se completó; ver ${DP_LOG_FILE}."
+    fi
   fi
 
   if [[ -n "$OPT_COMPONENTS" ]]; then

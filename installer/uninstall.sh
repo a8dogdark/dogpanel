@@ -29,6 +29,8 @@ done
 
 require_root "$@"
 cd /
+# No se desinstala a mitad de una actualización.
+if command -v flock >/dev/null 2>&1; then exec 9>/run/dogpanel-update.lock; flock -n 9 || die "Hay una instalación o actualización en curso."; fi
 DP_LOG_FILE="/var/log/dogpanel-uninstall.log"
 touch "$DP_LOG_FILE"; chmod 0640 "$DP_LOG_FILE"
 banner
@@ -91,6 +93,8 @@ for s in dogpanel-api dogpanel-agent; do
   rm -f "${DP_UNIT_DIR}/${s}.service"
   rm -rf "${DP_UNIT_DIR}/${s}.service.d"
 done
+run_quiet systemctl disable dogpanel-recover.service
+rm -f "${DP_UNIT_DIR}/dogpanel-recover.service"
 run_quiet systemctl daemon-reload
 ok "Servicios del panel retirados"
 
@@ -154,7 +158,7 @@ ok "Programa y configuración del panel eliminados"
 if [[ "$OPT_PURGE" == 1 ]]; then
   (cd / && runuser -u postgres -- psql -X -q -c "DROP DATABASE IF EXISTS ${DP_USER} WITH (FORCE)" -c "DROP ROLE IF EXISTS ${DP_USER}") >>"$DP_LOG_FILE" 2>&1 \
     || warn "No se pudo eliminar la base de datos del panel (¿PostgreSQL detenido?)"
-  rm -rf "$DP_STATE"
+  rm -rf "$DP_STATE" /var/lib/dogpanel-update
   find "$DP_LOGDIR" -maxdepth 1 -type f -name '*.log*' -delete 2>/dev/null || true
   rm -f "$DP_CONF"
   if getent passwd "$DP_USER" >/dev/null; then run_quiet userdel "$DP_USER"; fi

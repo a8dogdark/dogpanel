@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DOGPANEL_VERSION, type HostFacts } from '@dogpanel/shared';
 
 export interface ApiConfig {
   env: 'production' | 'development' | 'test';
@@ -24,6 +25,11 @@ export interface ApiConfig {
   mfaKey: Buffer;
   /** Solo para pruebas: sustituye la comunicación con la API de Cloudflare. */
   cloudflareFetch?: typeof fetch;
+  /** Versión instalada del panel. */
+  version: string;
+  /** Solo para pruebas: sustituyen la consulta de versiones publicadas y los datos del servidor. */
+  releaseFetch?: typeof fetch;
+  hostFacts?: HostFacts;
 }
 
 function env(name: string, def?: string): string {
@@ -67,6 +73,7 @@ export function loadConfig(overrides: Partial<ApiConfig> = {}): ApiConfig {
   const nodeEnv = (process.env.NODE_ENV ?? 'development') as ApiConfig['env'];
   const base: ApiConfig = {
     env: nodeEnv,
+    version: env('DOGPANEL_VERSION', DOGPANEL_VERSION),
     host: env('DOGPANEL_API_HOST', '127.0.0.1'),
     port: Number(env('DOGPANEL_API_PORT', '3100')),
     databaseUrl: env('DATABASE_URL', nodeEnv === 'production' ? undefined : 'pglite:.dev/pgdata'),

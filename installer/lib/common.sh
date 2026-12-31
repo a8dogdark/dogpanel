@@ -82,6 +82,16 @@ run_quiet() { run "$@" || true; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Con DP_TMP definido (install.sh), los temporales nacen en su carpeta y se borran con ella.
+# shellcheck disable=SC2120
+mktemp() {
+  if [[ -n "${DP_TMP:-}" && -d "$DP_TMP" ]] && [[ $# -eq 0 || "$*" == "-d" ]]; then
+    command mktemp -p "$DP_TMP" "$@"
+  else
+    command mktemp "$@"
+  fi
+}
+
 # AlmaLinux tiene particularidades propias (ver lib/almalinux.sh); Debian y Fedora no pasan por ellas.
 is_alma() { [[ "${OS_ID:-}" == "almalinux" ]]; }
 

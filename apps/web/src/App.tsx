@@ -19,6 +19,7 @@ import { LogsPage } from './pages/Logs';
 import { MailPage } from './pages/Mail';
 import { ServicesPage, SoftwarePage, WebServerPage } from './pages/Server';
 import { UpdatesPage } from './pages/Updates';
+import { PanelUpdatePage } from './pages/PanelUpdate';
 import { SecurityPage } from './pages/Security';
 import { UsersPage } from './pages/Users';
 import { ClientsPage } from './pages/Clients';
@@ -80,6 +81,7 @@ export function App() {
     ['/security', 'security:read', <SecurityPage />],
     ['/software', 'software:read', <SoftwarePage />],
     ['/updates', 'software:read', <UpdatesPage />],
+    ['/panel-update', 'panel:update', <PanelUpdatePage />],
     ['/users', 'users:read', <UsersPage />],
     ['/settings', 'dashboard:read', <SettingsPage />],
   ];

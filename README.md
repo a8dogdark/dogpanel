@@ -46,7 +46,7 @@ dogpanel/
 │   ├── shared/   Validadores, RBAC, protocolo del agente, generador de vhosts, cron, tipos
 │   └── config/   tsconfig base
 ├── database/migrations/   Esquema SQL
-├── installer/    install.sh · update.sh · uninstall.sh · lib/ · templates/ · scripts/
+├── installer/    install.sh · update.sh · self-update.sh · uninstall.sh · lib/ · templates/ · scripts/
 ├── docs/         Documentación
 ├── tests/        unit · integration · installer · e2e (Playwright)
 └── scripts/      dev.mjs (entorno local) · e2e-server.mjs
@@ -67,38 +67,42 @@ pnpm dev            # agente (sandbox) + API + web → http://127.0.0.1:5173
 
 **Sistemas compatibles:** Ubuntu (22.04 o posterior), Debian (11 o posterior) y AlmaLinux (8, 9 y 10), con systemd.
 
-**Requisitos:** un servidor con acceso a Internet y permisos de administrador (root, o un usuario con `sudo`). Al menos 1 GB de RAM (recomendado 2 GB).
+**Requisitos:** un servidor con acceso a Internet, acceso como `root` y `curl`. Al menos 1 GB de RAM (recomendado 2 GB).
 
-### 1. Descargar DOGPANEL desde GitHub
+**Los tres comandos se ejecutan como usuario `root`** (entre en el servidor como `root`, o pase a `root` con `su -` o `sudo -i`):
 
-En <https://github.com/a8dogdark/dogpanel> pulse **Code → Download ZIP**, abra el ZIP en su equipo y copie la carpeta `dogpanel-main` al servidor con su programa de transferencia (FileZilla, WinSCP o el gestor de archivos del proveedor).
-
-### 2. Entrar en la carpeta descargada
+**Paso 1. Descargar el instalador:**
 
 ```bash
-cd dogpanel-main
+curl -fL https://raw.githubusercontent.com/a8dogdark/dogpanel/main/installer/install.sh -o install.sh
 ```
 
-### 3. Instalar
+**Paso 2. Dar permisos de ejecución:**
 
 ```bash
-chmod +x installer/install.sh
-bash installer/install.sh
+chmod +x install.sh
+```
+
+**Paso 3. Ejecutar el instalador:**
+
+```bash
+bash install.sh
 ```
 
 No hay que preparar nada antes. El instalador:
 
-- detecta la distribución (y se detiene con el motivo si no es compatible);
-- instala lo que falte (`curl`, `unzip` y las dependencias del panel);
-- usa los archivos de la carpeta descargada y, si faltan los del instalador, descarga el proyecto por HTTPS;
-- compila, instala, configura los servicios y comprueba que el panel responde;
-- al terminar borra lo que generó (herramientas, cachés, `node_modules` y compilados) y muestra cómo acceder. No borra la carpeta que usted copió.
+- detecta la distribución y la arquitectura (y se detiene con el motivo si no son compatibles);
+- instala las dependencias, descarga el código completo, lo descomprime y lo compila;
+- prepara la base de datos, configura los servicios y comprueba que el panel responde;
+- al terminar, **también si falla**, borra `install.sh`, la descarga, la carpeta extraída y los temporales de compilación. No toca la instalación, sus datos ni los respaldos; el registro queda en `/var/log/dogpanel/install.log`.
 
-Durante la instalación hace unas preguntas (acceso, puerto, administrador). Al terminar: `https://IP_DEL_SERVIDOR:8443`.
+Durante la instalación pregunta el usuario y la contraseña del administrador. Al terminar: `https://IP_DEL_SERVIDOR:8443`.
 
 ### Instalación nueva y actualización
 
-Son los mismos dos comandos. Si DOGPANEL ya está instalado, el instalador **actualiza** en lugar de instalar desde cero: descargue la versión nueva, entre en su carpeta y ejecútelos. Antes de cambiar nada respalda la configuración y la base de datos en `/var/backups/dogpanel/panel-upgrade-…`, y se detiene si no puede hacerlo o si detecta riesgo de perder datos.
+Un servidor ya instalado se actualiza desde el propio panel, en **Actualizar DOGPANEL** (solo administradores): avisa de las versiones nuevas y la instala cuando usted la autoriza. Ver [docs/UPDATE.md](docs/UPDATE.md).
+
+También sirven los tres comandos anteriores: si DOGPANEL ya está instalado, el instalador **actualiza** en lugar de instalar desde cero. Antes de cambiar nada respalda el programa, la configuración y la base de datos en `/var/backups/dogpanel/panel-upgrade-…`, y si algo falla recupera la versión anterior.
 
 Se conservan la base de datos, usuarios y clientes, planes y permisos, sitios, dominios, aplicaciones ASP.NET, Node.js y Python, versiones de runtimes instaladas, configuración, secretos, certificados, servicios, configuración de Nginx y Apache y los archivos de los usuarios.
 
@@ -106,7 +110,7 @@ Se conservan la base de datos, usuarios y clientes, planes y permisos, sitios, d
 
 1. Lea el mensaje: indica el paso y el motivo. El registro completo está en `/var/log/dogpanel/install.log`.
 2. Corrija la causa (conexión a Internet, espacio en disco, hora del sistema, puerto ocupado).
-3. Vuelva a ejecutar `bash installer/install.sh`; continúa de forma segura.
+3. Vuelva a ejecutar los tres comandos (el instalador se habrá borrado); continúa de forma segura.
 
 Si era una actualización, el mensaje indica dónde quedó el respaldo (ver [docs/UPDATE.md](docs/UPDATE.md)). Guía completa: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
@@ -135,7 +139,7 @@ Además del panel, el instalador publica en `http://IP_DEL_SERVIDOR` (y en cualq
 - El panel sigue en `https://IP_DEL_SERVIDOR:8443`; la web pública no expone el inicio de sesión ni la API de administración.
 - Los planes aparecen cuando el administrador activa el registro y marca planes como públicos (**Planes**). Mientras tanto se muestra la presentación.
 - El registro y el pago se hacen siempre por HTTPS (443, con el certificado del panel; sustitúyalo por uno de una CA para evitar el aviso del navegador).
-- En un servidor ya instalado: `sudo bash installer/install.sh --public-site` desde el paquete nuevo.
+- En un servidor ya instalado: descargue el instalador como arriba y ejecute `bash install.sh --public-site`.
 
 ## Comandos
 
@@ -147,7 +151,8 @@ Además del panel, el instalador publica en `http://IP_DEL_SERVIDOR` (y en cualq
 | `pnpm test` | Pruebas unitarias, de integración y del instalador (Vitest) |
 | `pnpm test:e2e` | Pruebas de interfaz (Playwright) |
 | `pnpm shellcheck` | Sintaxis + ShellCheck de los scripts del instalador |
-| `pnpm release` | Paquete instalable en `release/` |
+| `pnpm release` | Paquete instalable y sus metadatos en `release/` |
+| `pnpm release:publish` | Anuncia la versión cuando el paquete ya está en GitHub ([UPDATE.md](docs/UPDATE.md#publicar)) |
 
 ## Pruebas
 

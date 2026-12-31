@@ -9,6 +9,7 @@ import type { ApiConfig } from './config.js';
 import type { Db } from './db.js';
 import type { AgentClient } from './lib/agent-client.js';
 import { HttpError, zodToHttp } from './lib/errors.js';
+import { createMaintenance, type Maintenance } from './lib/maintenance.js';
 import { cookieName, fromPortal, loadSession, type SessionInfo, type SessionUser } from './lib/services.js';
 import { registerRoutes } from './routes/index.js';
 
@@ -17,6 +18,7 @@ declare module 'fastify' {
     db: Db;
     agent: AgentClient;
     cfg: ApiConfig;
+    maintenance: Maintenance;
   }
   interface FastifyRequest {
     user: SessionUser | null;
@@ -53,6 +55,7 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
   app.decorate('db', opts.db);
   app.decorate('agent', opts.agent);
   app.decorate('cfg', opts.config);
+  app.decorate('maintenance', createMaintenance(opts.agent));
   app.decorateRequest('user', null);
   app.decorateRequest('session', null);
 
@@ -126,6 +129,10 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
     }
     if (cfg?.perm && !can(session.user.role, cfg.perm)) {
       throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
+    }
+    // Con el panel actualizándose no se admiten cambios (iniciar y cerrar sesión sí).
+    if (MUTATING.has(req.method) && !req.url.startsWith('/api/auth/') && !req.url.startsWith('/api/panel-update/') && (await app.maintenance.isActive())) {
+      throw new HttpError(503, 'UPDATING', 'DOGPANEL se está actualizando: vuelva a intentarlo en unos minutos');
     }
   });
 

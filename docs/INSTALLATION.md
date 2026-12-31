@@ -20,26 +20,29 @@ Componentes opcionales (`--components apache,mariadb,dbadmin,dns,mail`, o despu�
 
 ## 2. Obtener e instalar
 
-Descargue el proyecto desde <https://github.com/a8dogdark/dogpanel> (**Code → Download ZIP**), copie la carpeta al servidor, entre en ella y ejecute:
+Como `root`:
 
 ```bash
-chmod +x installer/install.sh
-bash installer/install.sh
+curl -fL https://raw.githubusercontent.com/a8dogdark/dogpanel/main/installer/install.sh -o install.sh
+chmod +x install.sh
+bash install.sh
 ```
 
-El instalador instala por sí mismo `curl`, `unzip` y el resto de dependencias, y usa `sudo` si no se ejecuta como root. Los mismos comandos actualizan una instalación existente (ver [UPDATE.md](UPDATE.md)).
+El instalador instala por sí mismo el resto de dependencias, descarga el proyecto y, al terminar (también si falla), se borra junto con sus temporales. Los mismos comandos actualizan una instalación existente (ver [UPDATE.md](UPDATE.md)). Si no tiene `curl`, instálelo antes desde su distribución.
 
 > No se utiliza `curl | bash`: el instalador es un archivo local que puede leer antes de ejecutarlo.
 
 ## 3. Diagnóstico previo (sin cambios)
 
 ```bash
-./installer/install.sh --check
+bash install.sh --check      # con --check no se borra nada
 ```
 
 No requiere root ni modifica nada. Muestra distribución, versión, arquitectura, kernel, CPU, RAM, disco (y si es SSD/HDD), virtualización, firewall, SELinux, IPs, software existente (Node.js, Nginx, Apache, PostgreSQL, MariaDB, PHP, Python, Docker, Fail2ban, SSH), instalaciones previas, perfil recomendado y conflictos.
 
 ## 4. Instalación interactiva
+
+Las opciones de esta sección se añaden a `bash install.sh`, o a la copia instalada en `/opt/dogpanel/current/installer/install.sh`.
 
 ```bash
 sudo ./installer/install.sh
@@ -181,7 +184,7 @@ sudo journalctl -u dogpanel-api -u dogpanel-agent -n 100
 
 Lo anterior vale también para AlmaLinux; el instalador es el mismo. Esta sección recoge las diferencias.
 
-El procedimiento es el de la [sección 2](#2-obtener-e-instalar). `bash installer/install.sh --check` diagnostica sin cambios.
+El procedimiento es el de la [sección 2](#2-obtener-e-instalar). `bash install.sh --check` diagnostica sin cambios.
 
 ### Qué hace distinto el instalador
 

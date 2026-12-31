@@ -139,6 +139,7 @@ DOGPANEL_PANEL_PORT=${PANEL_PORT}
 DOGPANEL_PHP_MAX_CHILDREN=${PHP_MAX_CHILDREN}
 DOGPANEL_APP_MEMORY_MB=${APP_MEMORY_MB}
 EOF
+  preserve_env_settings "$DP_ENV" "$tmp"
   if [[ -f "$DP_ENV" ]] && ! diff -q <(grep -v '^#' "$DP_ENV") <(grep -v '^#' "$tmp") >/dev/null; then
     backup_file "$DP_ENV" >/dev/null
   fi
@@ -147,23 +148,30 @@ EOF
   ok "Variables de entorno escritas en ${DP_ENV} (0640 root:${DP_USER})"
 }
 
-# ---------- Código de la versión ----------
-
-# Respalda configuración, unidades, Nginx y base de datos del panel. Si no puede, aborta sin cambios.
-backup_panel() {
-  local bk="$1" f
-  install -d -m 0700 "$bk"
-  tar -czf "${bk}/etc-dogpanel.tar.gz" -C / "${DP_ETC#/}" 2>>"$DP_LOG_FILE" ||
-    die "No se pudo respaldar ${DP_ETC}; actualización abortada sin cambios."
-  for f in "${DP_UNIT_DIR}/dogpanel-api.service" "${DP_UNIT_DIR}/dogpanel-agent.service" "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_PUBLIC"; do
-    [[ ! -f "$f" ]] || cp -a "$f" "$bk/"
-  done
-  run_quiet systemctl start postgresql
-  (cd / && runuser -u "$DP_USER" -- pg_dump -h /var/run/postgresql -Fc -d "$DP_USER") >"${bk}/dogpanel.dump" 2>>"$DP_LOG_FILE" ||
-    die "No se pudo respaldar la base de datos del panel; actualización abortada sin cambios."
-  chmod 0600 "$bk"/*
-  ok "Respaldo en ${bk} (configuración, unidades, Nginx y base de datos)"
+# Al actualizar se mantienen los ajustes que el administrador puede haber cambiado y las variables
+# añadidas a mano. El resto (rutas, puertos, versión) lo decide el instalador.
+preserve_env_settings() {
+  local old="$1" new="$2" line key
+  [[ -f "$old" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
+    key="${line%%=*}"
+    if ! grep -q "^${key}=" "$new"; then
+      printf '%s\n' "$line" >>"$new"
+      continue
+    fi
+    # DP_ENV_RESET: claves que el administrador ha pedido recalcular (--port, --profile...).
+    [[ " ${DP_ENV_RESET:-} " != *" ${key} "* ]] || continue
+    case "$key" in
+      DOGPANEL_PUBLIC_URL|DOGPANEL_PHP_MAX_CHILDREN|DOGPANEL_APP_MEMORY_MB|DOGPANEL_SESSION_TTL_HOURS|DOGPANEL_SESSION_IDLE_MINUTES|DOGPANEL_LOG_LEVEL|DOGPANEL_TRUST_PROXY|DOGPANEL_COOKIE_SECURE|DOGPANEL_SCHEDULER|DOGPANEL_MAX_UPLOAD_MB)
+        LINE="$line" KEY="$key=" awk 'index($0, ENVIRON["KEY"]) == 1 { print ENVIRON["LINE"]; next } { print }' "$new" >"${new}.merge"
+        cat "${new}.merge" >"$new"
+        rm -f -- "${new}.merge" ;;
+    esac
+  done <"$old"
 }
+
+# ---------- Código de la versión ----------
 
 # Sin la clave original, los secretos cifrados que ya hay en la base de datos quedarían ilegibles.
 check_existing_data() {
@@ -259,6 +267,21 @@ write_units() {
 }
 
 # ---------- Nginx ----------
+
+# Desde dónde se puede entrar AHORA al panel, para no abrirlo más al actualizar: manda lo que Nginx
+# restringe (pudo cambiarse a mano); si no restringe, lo guardado en la instalación.
+current_allowed_sources() {
+  local live
+  if [[ -f "$DP_NGINX_PANEL" ]] && grep -Eq '^[[:space:]]*deny[[:space:]]+all;' "$DP_NGINX_PANEL"; then
+    live="$(sed -n 's/^[[:space:]]*allow[[:space:]]\+\([^;]*\);.*/\1/p' "$DP_NGINX_PANEL" | grep -vxE '127\.0\.0\.1|::1' | tr '\n' ' ' | sed 's/ $//' || true)"
+    printf '%s' "${live:-127.0.0.1}"
+    return 0
+  fi
+  if conf_get DP_ALLOWED; then return 0; fi
+  # Sin dato guardado solo es «cualquiera» si Nginx ya lo publica sin restricción.
+  [[ -f "$DP_NGINX_PANEL" ]] || return 1
+  printf 'any'
+}
 
 nginx_allow_rules() {
   local out="" src
