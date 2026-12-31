@@ -2,7 +2,7 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.0**. Probado en máquinas virtuales x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi ni ARM, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
+> Estado: **1.0.1**. Probado en máquinas virtuales x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi ni ARM, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
