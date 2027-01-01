@@ -2,11 +2,21 @@
   "schema": 1,
   "name": "DOGPANEL",
   "id": "dogpanel",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "minimumVersion": "1.0.0",
-  "publishedAt": "2027-01-01T17:18:54.968Z",
-  "description": "Los sitios nuevos ya no crean las carpetas app ni deploy: el usuario elige los nombres de sus proyectos.",
+  "publishedAt": "2027-01-01T21:13:47.284Z",
+  "description": "Editor de archivos, creación de archivos nuevos y avance visible al descomprimir.",
   "changelog": [
+    {
+      "version": "1.0.6",
+      "date": "2027-01-01",
+      "changes": [
+        "Las barras de subida desaparecen cuando el servidor confirma cada archivo; solo se ven las transferencias en curso y los errores.",
+        "La descompresión se ejecuta en segundo plano y muestra su avance (porcentaje en ZIP, indicador de actividad en tar), el resultado o el error.",
+        "Editor integrado con numeración de líneas y resaltado de sintaxis. Guarda de forma atómica, conserva los permisos y avisa si el archivo cambió en el servidor.",
+        "«Nuevo archivo» crea archivos vacíos sin pisar los existentes y los abre en el editor."
+      ]
+    },
     {
       "version": "1.0.5",
       "date": "2027-01-01",
@@ -75,9 +85,9 @@
     }
   ],
   "package": {
-    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.5/dogpanel-1.0.5.tar.gz",
-    "sha256": "2a3a82d5ad879850999d6bd2e1b0b976a3c4976e1024a2ea81f54e7323e00153",
-    "size": 1384863
+    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.6/dogpanel-1.0.6.tar.gz",
+    "sha256": "37fb491453840fb3803769b52f525817a09fb1a3fcdd64840500d6cb38bf80f6",
+    "size": 1666375
   },
   "requirements": {
     "node": "20.11.0",
