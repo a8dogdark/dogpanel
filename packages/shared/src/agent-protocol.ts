@@ -207,7 +207,10 @@ export const AGENT_ACTIONS = {
   'files.chmod': fileTarget.extend({ mode: fileModeSchema }).strict(),
   'files.copy': fileTarget.extend({ dest: relPathSchema }).strict(),
   'files.move': fileTarget.extend({ dest: relPathSchema }).strict(),
-  'files.extract': fileTarget.extend({ overwrite: z.boolean().default(false), maxBytes: z.number().int().min(0).optional() }).strict(),
+  'files.extract': fileTarget.extend({ overwrite: z.boolean().default(false), maxBytes: z.number().int().min(0).optional(), job: z.string().regex(/^[a-f0-9]{32}$/).optional() }).strict(),
+  'files.extractProgress': z.object({ job: z.string().regex(/^[a-f0-9]{32}$/) }).strict(),
+  /** Guardado del editor: reemplazo atómico que conserva permisos; `baseHash` detecta conflictos. */
+  'files.save': fileTarget.extend({ contentBase64: z.string().max(3 * 1024 * 1024), baseHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
 
   // SSL
   'ssl.issue': z.object({ slug: slugSchema, domains: z.array(domainSchema).min(1).max(50), email: z.string().email().nullable() }).strict(),

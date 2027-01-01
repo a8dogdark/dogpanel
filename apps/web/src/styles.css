@@ -1389,3 +1389,20 @@ pre,
 .uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .uploads__name { font-weight: 600; overflow-wrap: anywhere; }
 .uploads progress { flex: 1 1 140px; height: 8px; accent-color: var(--brand); }
+
+/* Editor de archivos a pantalla completa (por debajo de los diálogos). */
+.editor { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--bg-elev); }
+.editor__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.editor__name { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-weight: 700; overflow-wrap: anywhere; }
+.editor__dirty { color: var(--brand); font-size: 12px; font-weight: 600; }
+.editor__path { overflow-wrap: anywhere; }
+.editor__code { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.tok-keyword { color: #c678dd; }
+.tok-string, .tok-string2 { color: #5aa469; }
+.tok-number, .tok-bool, .tok-atom { color: #d19a66; }
+.tok-comment { color: #8a909c; font-style: italic; }
+.tok-typeName, .tok-className, .tok-namespace { color: #d4a24c; }
+.tok-propertyName, .tok-definition, .tok-attributeName { color: #4d97d9; }
+.tok-tagName, .tok-meta, .tok-macroName { color: #e06c75; }
+.tok-heading { font-weight: 700; }
+.tok-link, .tok-url { text-decoration: underline; }

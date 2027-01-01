@@ -33,7 +33,11 @@ No se crean `app` ni `deploy`: cada usuario crea en «Archivos» las carpetas de
 
 `acme` aparece al pedir un certificado, `backups` al exportar una base de datos y `tmp` al compilar o programar una tarea. Las carpetas de dominios anteriores no se borran. Con Apache se crea además `tmp`.
 
-El administrador de archivos se abre en la raíz del dominio. En la raíz se pueden crear carpetas, no subir archivos (es de `root`, como exige SFTP).
+El administrador de archivos se abre en la raíz del dominio. En la raíz se pueden crear carpetas, no subir ni crear archivos (es de `root`, como exige SFTP).
+
+**Editor.** «Editar» (o clic en el nombre) abre archivos de texto UTF-8 de hasta 2 MB; los binarios y otras codificaciones se rechazan. Guarda con el botón o Ctrl+S mediante un temporal que reemplaza al original: conserva permisos y grupo, no guarda sobre archivos de solo lectura y pide confirmación si el archivo cambió en el servidor. «Nuevo archivo» crea uno vacío y lo abre.
+
+**Descompresión.** Sigue en el servidor aunque se cambie de página. Los ZIP muestran porcentaje; los tar, solo actividad. Si el panel se reinicia a medias, hay que repetirla.
 
 ### Cuota de almacenamiento y límites de PHP
 

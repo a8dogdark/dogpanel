@@ -162,7 +162,14 @@ export async function zipSize(file: string): Promise<number> {
 }
 
 /** Extrae `file` dentro de `dest` (carpeta vacía). */
-export async function extractZip(file: string, dest: string, maxBytes: number, room: (bytes: number) => Promise<void>): Promise<{ links: number }> {
+export async function extractZip(
+  file: string,
+  dest: string,
+  maxBytes: number,
+  room: (bytes: number) => Promise<void>,
+  /** Bytes descomprimidos hasta ahora y en total: base del porcentaje. */
+  progress: (done: number, total: number) => void = () => {},
+): Promise<{ links: number }> {
   const fh = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = await fh.stat();
@@ -171,6 +178,7 @@ export async function extractZip(file: string, dest: string, maxBytes: number, r
     const total = entries.reduce((n, e) => n + (e.dir ? 0 : e.size), 0);
     if (total > maxBytes) throw new ZipError('TOO_LARGE', `No hay espacio suficiente: el contenido descomprimido ocupa ${Math.ceil(total / 1048576)} MB y quedan ${Math.floor(maxBytes / 1048576)} MB disponibles`);
     await room(total);
+    let written = 0;
     for (const e of entries) {
       const target = path.join(dest, e.name);
       try {
@@ -190,6 +198,7 @@ export async function extractZip(file: string, dest: string, maxBytes: number, r
             size += chunk.length;
             if (size > e.size) return done(bad(`Tamaño incoherente en ${e.name}`));
             for (const b of chunk) crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8);
+            progress((written += chunk.length), total);
             done(null, chunk);
           },
         });

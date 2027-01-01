@@ -495,3 +495,16 @@ export interface AppInstallDTO {
   updateAvailable: string | null;
   createdAt: string;
 }
+
+/** Extracción en segundo plano de un archivo comprimido. */
+export interface ExtractJobDTO {
+  id: string;
+  /** Ruta del archivo comprimido dentro del sitio. */
+  path: string;
+  status: 'running' | 'done' | 'error';
+  phase: 'checking' | 'extracting' | 'installing';
+  /** null cuando no se puede calcular un porcentaje fiable. */
+  percent: number | null;
+  result?: { added: number; files: string[]; skippedCount: number; skipped: string[]; links: number };
+  error?: string;
+}

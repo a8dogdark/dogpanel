@@ -3,7 +3,7 @@ import type { FileEntry } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
 import { exists } from '../fsutil.js';
 import { asSite } from '../sitefs-run.js';
-import type { RawEntry, SiteFsOp, UploadPart } from '../sitefs.js';
+import type { ExtractProgress, RawEntry, SiteFsOp, UploadPart } from '../sitefs.js';
 import { createTopFolder, removeTopFolder } from '../site-folders.js';
 
 /**
@@ -27,9 +27,9 @@ async function uidName(uid: number): Promise<string> {
   return uidCache.get(uid) ?? String(uid);
 }
 
-async function op<T>(ctx: Ctx, slug: string, q: SiteFsOp): Promise<T> {
+async function op<T>(ctx: Ctx, slug: string, q: SiteFsOp, onProgress?: (p: ExtractProgress) => void): Promise<T> {
   if (!(await exists(ctx.siteDir(slug)))) throw new AgentError('SITE_NOT_FOUND', 'La carpeta del sitio no existe');
-  return asSite<T>(ctx, slug, q);
+  return asSite<T>(ctx, slug, q, onProgress);
 }
 
 export async function list(ctx: Ctx, p: { slug: string; path: string }) {
@@ -78,8 +78,24 @@ export async function move(ctx: Ctx, p: { slug: string; path: string; dest: stri
   return op(ctx, p.slug, { op: 'move', path: p.path, dest: p.dest });
 }
 
-export async function extract(ctx: Ctx, p: { slug: string; path: string; overwrite: boolean; maxBytes?: number }) {
-  return op<{ added: number; skippedCount: number; skipped: string[]; links: number }>(ctx, p.slug, { op: 'extract', path: p.path, overwrite: p.overwrite, maxBytes: p.maxBytes });
+/** Avance de las extracciones en curso, por identificador de trabajo. */
+const extracting = new Map<string, ExtractProgress>();
+
+export async function extract(ctx: Ctx, p: { slug: string; path: string; overwrite: boolean; maxBytes?: number; job?: string }) {
+  const q: SiteFsOp = { op: 'extract', path: p.path, overwrite: p.overwrite, maxBytes: p.maxBytes };
+  try {
+    return await op<{ added: number; files: string[]; skippedCount: number; skipped: string[]; links: number }>(ctx, p.slug, q, p.job ? (x) => extracting.set(p.job!, x) : undefined);
+  } finally {
+    if (p.job) extracting.delete(p.job);
+  }
+}
+
+export async function extractProgress(_ctx: Ctx, p: { job: string }) {
+  return extracting.get(p.job) ?? null;
+}
+
+export async function save(ctx: Ctx, p: { slug: string; path: string; contentBase64: string; baseHash?: string }) {
+  return op<{ hash: string; size: number }>(ctx, p.slug, { op: 'save', path: p.path, contentBase64: p.contentBase64, baseHash: p.baseHash });
 }
 
 export async function remove(ctx: Ctx, p: { slug: string; path: string }) {

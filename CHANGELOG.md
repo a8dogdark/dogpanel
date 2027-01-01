@@ -3,6 +3,15 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.6 - 2027-01-01
+
+Editor de archivos, creación de archivos nuevos y avance visible al descomprimir.
+
+- Las barras de subida desaparecen cuando el servidor confirma cada archivo; solo se ven las transferencias en curso y los errores.
+- La descompresión se ejecuta en segundo plano y muestra su avance (porcentaje en ZIP, indicador de actividad en tar), el resultado o el error.
+- Editor integrado con numeración de líneas y resaltado de sintaxis. Guarda de forma atómica, conserva los permisos y avisa si el archivo cambió en el servidor.
+- «Nuevo archivo» crea archivos vacíos sin pisar los existentes y los abre en el editor.
+
 ## 1.0.5 - 2027-01-01
 
 Los sitios nuevos ya no crean las carpetas app ni deploy: el usuario elige los nombres de sus proyectos.

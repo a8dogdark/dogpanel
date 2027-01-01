@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import jsQR from 'jsqr';
@@ -223,4 +224,106 @@ test('consola de instalación: progreso, cerrar, recargar e historial', async ({
   await page.getByRole('button', { name: 'Ver consola' }).first().click();
   await expect(consola).toContainText('Instalación de Node.js');
   await expect(consola).toContainText('Sistema:');
+});
+
+test('administrador de archivos: subidas, editor, archivo nuevo y descompresión', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && !m.text().includes('Failed to load resource') && errors.push(m.text()));
+  await login(page);
+  await page.getByRole('link', { name: 'Archivos' }).click();
+  await page.getByLabel('Sitio').selectOption({ label: 'mi-e2e.test' });
+  await page.getByRole('button', { name: 'public_html', exact: true }).first().click();
+
+  // La barra desaparece al confirmarse la subida y la siguiente no arrastra ninguna anterior.
+  const subidas = page.getByRole('list', { name: 'Subidas' });
+  const elegir = page.locator('input[type=file]');
+  await elegir.setInputFiles([
+    { name: 'uno.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(3 * 1024 * 1024, 1) },
+    { name: 'dos.txt', mimeType: 'text/plain', buffer: Buffer.from('dos') },
+  ]);
+  await expect(page.getByRole('cell', { name: 'dos.txt' })).toBeVisible();
+  await expect(subidas).toHaveCount(0);
+  // Un error sí se queda, con su motivo, hasta la siguiente tanda.
+  await elegir.setInputFiles({ name: 'dos.txt', mimeType: 'text/plain', buffer: Buffer.from('otra') });
+  await expect(subidas).toContainText('ya existe');
+  await elegir.setInputFiles({ name: 'tres.txt', mimeType: 'text/plain', buffer: Buffer.from('tres') });
+  await expect(page.getByRole('cell', { name: 'tres.txt' })).toBeVisible();
+  await expect(subidas).toHaveCount(0);
+
+  // Archivo nuevo: se abre en el editor, se escribe, se guarda y se conserva.
+  await page.getByRole('button', { name: 'Nuevo archivo' }).click();
+  const nuevo = page.getByRole('dialog', { name: 'Nuevo archivo' });
+  await nuevo.getByLabel('Nombre del archivo').fill('config');
+  await nuevo.getByLabel('Extensión').selectOption('json');
+  await nuevo.getByRole('button', { name: 'Crear y editar' }).click();
+  const editor = page.getByRole('dialog', { name: 'Editor de config.json' });
+  const texto = editor.getByLabel('Contenido de config.json');
+  const guardar = editor.getByRole('button', { name: 'Guardar' });
+  await expect(editor).toContainText('/public_html/config.json');
+  await expect(guardar).toBeDisabled();
+  await texto.click();
+  await page.keyboard.insertText('{"ok": true}');
+  await expect(editor).toContainText('Cambios sin guardar');
+  await expect(editor.locator('.cm-lineNumbers')).toContainText('1');
+  await expect(editor.locator('.cm-content [class*="tok-"]').first()).toBeVisible();
+  await page.keyboard.press('Control+s');
+  await expect(guardar).toBeDisabled();
+  await editor.getByRole('button', { name: 'Volver' }).click();
+  await expect(editor).toBeHidden();
+  await page.getByRole('button', { name: 'config.json' }).click();
+  await expect(texto).toHaveText('{"ok": true}');
+
+  // Con cambios pendientes, salir (botón o «atrás») pide confirmación.
+  await texto.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' ');
+  const aviso = page.getByRole('dialog', { name: 'Cambios sin guardar' });
+  await editor.getByRole('button', { name: 'Cancelar' }).click();
+  await aviso.getByRole('button', { name: 'Cancelar' }).click();
+  await page.goBack();
+  await expect(aviso).toBeVisible();
+  await aviso.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(editor).toBeVisible();
+
+  // Otro lo cambia mientras tanto: no se pisa sin confirmarlo.
+  const csrf = (await (await page.request.get('/api/auth/me')).json()).csrfToken as string;
+  const site = new URL(page.url()).searchParams.get('site')!;
+  await page.request.put('/api/files/write', { headers: { 'x-csrf-token': csrf }, data: { siteId: site, path: 'public_html/config.json', content: 'ajeno' } });
+  await guardar.click();
+  await expect(editor).toContainText('cambió en el servidor');
+  await editor.getByRole('button', { name: 'Cargar la versión del servidor' }).click();
+  await page.getByRole('dialog', { name: 'Cargar del servidor' }).getByRole('button', { name: 'Descartar mis cambios' }).click();
+  await expect(texto).toHaveText('ajeno');
+  await page.goBack();
+  await expect(editor).toBeHidden();
+  await expect(page.getByRole('cell', { name: 'config.json' })).toBeVisible();
+
+  // Descompresión: se ve mientras trabaja y desaparece al terminar.
+  const zip = execFileSync('python3', [
+    '-I',
+    '-c',
+    'import io,sys,zipfile\nb=io.BytesIO()\nz=zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED)\nfor i in range(8): z.writestr(f"extraido/{i}.bin", bytes(30*1024*1024))\nz.close()\nsys.stdout.buffer.write(b.getvalue())',
+  ], { maxBuffer: 16 * 1024 * 1024 });
+  await elegir.setInputFiles({ name: 'sitio.zip', mimeType: 'application/zip', buffer: zip });
+  await page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Extraer' }).click();
+  await page.getByRole('button', { name: 'Descomprimir aquí' }).last().click();
+  const extracciones = page.getByRole('list', { name: 'Extracciones' });
+  await expect(extracciones).toContainText('sitio.zip');
+  await expect(extracciones).toContainText(/Descomprimiendo archivo… \d+ %/);
+  await expect(page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Extraer' })).toBeDisabled();
+  // Tras recargar sigue a la vista (salvo que ya hubiera terminado).
+  await page.reload();
+  const resultado = page.getByRole('dialog', { name: 'Resultado de sitio.zip' });
+  await expect(page.getByRole('cell', { name: 'extraido' })).toBeVisible({ timeout: 30_000 });
+  await expect(extracciones).toHaveCount(0);
+  if (await resultado.isVisible()) await resultado.getByRole('button', { name: 'Cerrar' }).last().click();
+
+  await elegir.setInputFiles({ name: 'roto.zip', mimeType: 'application/zip', buffer: Buffer.from('no es un zip') });
+  await page.getByRole('row', { name: /roto\.zip/ }).getByRole('button', { name: 'Extraer' }).click();
+  await page.getByRole('button', { name: 'Descomprimir aquí' }).last().click();
+  await expect(extracciones).toContainText('No es un archivo ZIP válido');
+  await extracciones.getByRole('button', { name: 'Quitar el aviso' }).click();
+  await expect(extracciones).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

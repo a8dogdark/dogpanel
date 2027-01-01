@@ -17,6 +17,7 @@ import { extractZip, ZipError, zipSize } from './unzip.js';
 export type SiteFsOp =
   | { op: 'list'; path: string }
   | { op: 'read'; path: string; maxBytes: number; offset?: number; length?: number }
+  | { op: 'save'; path: string; contentBase64: string; baseHash?: string }
   | { op: 'write'; path: string; contentBase64: string; overwrite: boolean; part?: UploadPart; maxBytes?: number }
   | { op: 'probe'; path: string }
   | { op: 'measure'; path: string; archive?: boolean }
@@ -190,6 +191,75 @@ function run(bin: string, args: string[]): Promise<string> {
   });
 }
 
+export const sha256Hex = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+
+/** Carpetas internas de DOGPANEL: el editor no escribe en ellas. */
+const INTERNAL_TOP = new Set(['acme', 'backups', 'process']);
+
+/**
+ * Guarda desde el editor: se escribe un temporal junto al archivo y se renombra encima, así nunca
+ * queda a medias. Conserva permisos y grupo; si no es posible, no se toca nada. Con `baseHash`
+ * se rechaza si el archivo cambió desde que se abrió.
+ */
+async function saveFile(abs: string, buf: Buffer, baseHash?: string): Promise<{ hash: string; size: number }> {
+  const conflict = () => new SiteFsError('CONFLICT', 'El archivo cambió en el servidor desde que lo abrió');
+  const current = await fs.lstat(abs).catch(() => null);
+  if (current?.isSymbolicLink()) throw new SiteFsError('PATH_FORBIDDEN', 'No se permite escribir a través de enlaces simbólicos');
+  if (current && !current.isFile()) throw new SiteFsError('NOT_FILE', 'No es un archivo regular');
+  if (!current && baseHash !== undefined) throw conflict();
+  if (current) {
+    // Renombrar encima saltaría un archivo que su dueño dejó de solo lectura.
+    if ((current.mode & 0o200) === 0) throw new SiteFsError('READ_ONLY', 'El archivo es de solo lectura: cambie sus permisos para poder guardarlo');
+    await fs.access(abs, constants.W_OK);
+    const uid = process.getuid?.();
+    if ((uid !== undefined && current.uid !== uid) || current.nlink > 1) {
+      throw new SiteFsError('METADATA', 'No se puede guardar conservando el propietario y los enlaces del archivo; no se ha modificado nada');
+    }
+    if (baseHash !== undefined && sha256Hex(await fs.readFile(abs)) !== baseHash) throw conflict();
+  }
+  const tmp = path.join(path.dirname(abs), `.dp-save-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
+  try {
+    const fh = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      await fh.writeFile(buf);
+      if (current) {
+        try {
+          if ((await fh.stat()).gid !== current.gid) await fh.chown(-1, current.gid);
+        } catch {
+          throw new SiteFsError('METADATA', 'No se puede conservar el grupo del archivo; no se ha modificado nada');
+        }
+      }
+      await fh.chmod(current ? current.mode & 0o7777 : FILE_MODE);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await fs.rename(tmp, abs);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+  return { hash: sha256Hex(buf), size: buf.length };
+}
+
+/** Restos de extracciones cuyo proceso ya no existe (reinicio del servidor o del agente). */
+async function dropStaleStages(dir: string): Promise<void> {
+  for (const name of await fs.readdir(dir)) {
+    const pid = Number(/^\.dp-extract-(\d+)-/.exec(name)?.[1]);
+    if (!pid) continue;
+    try {
+      process.kill(pid, 0);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ESRCH') await fs.rm(path.join(dir, name), { recursive: true, force: true });
+    }
+  }
+}
+
+export interface ExtractProgress {
+  phase: 'extracting' | 'installing';
+  /** null cuando no se puede calcular de forma fiable (tar, o al incorporar los archivos). */
+  percent: number | null;
+}
+
 /** Un tramo de una subida. El destino no se toca hasta tener el archivo completo. */
 async function writePart(abs: string, buf: Buffer, part: UploadPart, overwrite: boolean, maxBytes?: number): Promise<{ written: number }> {
   const tmp = path.join(path.dirname(abs), `.dp-upload-${part.id}`);
@@ -259,7 +329,7 @@ const exists = (p: string) =>
     () => false,
   );
 
-export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
+export async function siteFsOp(root: string, q: SiteFsOp, onProgress: (p: ExtractProgress) => void = () => {}): Promise<unknown> {
   const inside = async (rel: string) => {
     try {
       return await resolveInside(root, rel);
@@ -338,6 +408,13 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       }
       return { written: buf.length };
     }
+    case 'save': {
+      const abs = await inside(q.path);
+      const real = await fs.realpath(root);
+      const parts = path.relative(real, abs).split(path.sep);
+      if (abs === real || INTERNAL_TOP.has(parts[0]!) || parts.at(-1)!.startsWith('.dp-')) throw new SiteFsError('PROTECTED', 'Es un archivo interno del sistema: no se puede editar');
+      return saveFile(abs, Buffer.from(q.contentBase64, 'base64'), q.baseHash);
+    }
     case 'mkdir': {
       const abs = await inside(q.path);
       await fs.mkdir(abs, { mode: DIR_MODE }).catch((e: NodeJS.ErrnoException) => {
@@ -391,12 +468,19 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       const maxBytes = q.maxBytes ?? Number.MAX_SAFE_INTEGER;
       // Se extrae aparte para fijar los permisos (puede traer 775 o 777) y solo se incorpora
       // cuando todo el archivo se ha leído bien. En la misma carpeta: mismo disco y mismo permiso.
-      const stage = await fs.mkdtemp(path.join(dir, '.dp-extract-'));
+      await dropStaleStages(dir);
+      const stage = await fs.mkdtemp(path.join(dir, `.dp-extract-${process.pid}-`));
       try {
         let links = 0;
+        let last = -1;
+        const report = (done: number, total: number) => {
+          const percent = total ? Math.floor((done / total) * 100) : 100;
+          if (percent !== last) onProgress({ phase: 'extracting', percent: (last = percent) });
+        };
+        onProgress({ phase: 'extracting', percent: zip ? 0 : null });
         if (zip) {
           try {
-            ({ links } = await extractZip(abs, stage, maxBytes, (n) => ensureRoom(stage, n)));
+            ({ links } = await extractZip(abs, stage, maxBytes, (n) => ensureRoom(stage, n), report));
           } catch (e) {
             if (e instanceof ZipError) throw new SiteFsError(e.code, e.message);
             throw e;
@@ -408,6 +492,7 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
           await run('tar', ['--no-same-owner', '--no-same-permissions', '-xf', abs, '-C', stage]);
           links = await dropLinks(stage);
         }
+        onProgress({ phase: 'installing', percent: null });
         for (const name of await fs.readdir(stage)) await normalizeTree(path.join(stage, name));
         const r = await mergeTree(stage, dir, q.overwrite ?? false, new Set());
         return { extracted: true, added: r.added, files: r.files, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), links };

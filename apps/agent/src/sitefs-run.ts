@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { AgentError, type Ctx } from './context.js';
-import { siteFsOp, SiteFsError, type SiteFsOp } from './sitefs.js';
+import { siteFsOp, SiteFsError, type ExtractProgress, type SiteFsOp } from './sitefs.js';
 
 export const HELPER_FLAG = '--site-fs';
+/** Línea de avance que el auxiliar intercala en stderr. */
+const PROGRESS = '\x01P ';
 
 interface Reply {
   ok: boolean;
@@ -27,7 +29,7 @@ export async function runSiteFsHelper(root: string): Promise<void> {
   let reply: Reply;
   try {
     process.umask(0o027);
-    reply = { ok: true, data: await siteFsOp(root, JSON.parse(Buffer.concat(chunks).toString('utf8')) as SiteFsOp) };
+    reply = { ok: true, data: await siteFsOp(root, JSON.parse(Buffer.concat(chunks).toString('utf8')) as SiteFsOp, (p) => process.stderr.write(`${PROGRESS}${JSON.stringify(p)}\n`)) };
   } catch (e) {
     reply = toReply(e);
   }
@@ -42,13 +44,13 @@ async function idOf(ctx: Ctx, flag: '-u' | '-g', user: string): Promise<number> 
 }
 
 /** Ejecuta una operación de archivos con la identidad del usuario del sitio. */
-export async function asSite<T>(ctx: Ctx, slug: string, q: SiteFsOp): Promise<T> {
+export async function asSite<T>(ctx: Ctx, slug: string, q: SiteFsOp, onProgress?: (p: ExtractProgress) => void): Promise<T> {
   const root = ctx.siteDir(slug);
   let reply: Reply;
   // Sandbox y desarrollo: no hay usuarios de sitio ni privilegios que soltar.
   if (ctx.config.mode !== 'production' || process.getuid?.() !== 0) {
     try {
-      reply = { ok: true, data: await siteFsOp(root, q) };
+      reply = { ok: true, data: await siteFsOp(root, q, onProgress) };
     } catch (e) {
       reply = toReply(e);
     }
@@ -68,15 +70,23 @@ export async function asSite<T>(ctx: Ctx, slug: string, q: SiteFsOp): Promise<T>
       });
       const out: Buffer[] = [];
       let err = '';
+      let line = '';
       child.stdout.on('data', (d: Buffer) => out.push(d));
-      child.stderr.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-2000)));
+      child.stderr.on('data', (d: Buffer) => {
+        const lines = (line + d.toString()).split('\n');
+        line = lines.pop()!.slice(-2000);
+        for (const l of lines) {
+          if (!l.startsWith(PROGRESS)) err = `${err}${l}\n`.slice(-2000);
+          else onProgress?.(JSON.parse(l.slice(PROGRESS.length)) as ExtractProgress);
+        }
+      });
       child.on('error', reject);
       child.stdin.on('error', () => {});
       child.on('close', () => {
         try {
           resolve(JSON.parse(Buffer.concat(out).toString('utf8')) as Reply);
         } catch {
-          reject(new AgentError('FS_HELPER', `No se pudo operar como ${user}: ${err.trim().slice(-300) || 'sin respuesta'}`));
+          reject(new AgentError('FS_HELPER', `No se pudo operar como ${user}: ${`${err}${line}`.trim().slice(-300) || 'sin respuesta'}`));
         }
       });
       child.stdin.end(JSON.stringify(q));

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -7,8 +8,21 @@ import { randomServicePassword } from '../lib/password.js';
 import { audit, iso, runTask } from '../lib/services.js';
 import { requireFeature } from '../lib/hosting.js';
 import { accountPrefix, addDiskUsage, enforceLimit, ensureDiskAvailable, withAccountLock, refreshDisk } from '../lib/accounts.js';
-import { assertRoom, withDiskLock, withReservation } from '../lib/storage.js';
+import { assertRoom, withDiskLock, withReservation, type StorageSite } from '../lib/storage.js';
+import { createExtractJobs, type ExtractOutput } from '../lib/extract-jobs.js';
 import { actor, ensureOwned, router, scopeOf, siteFor, uuidParam } from './helpers.js';
+
+/** Tamaño máximo que abre y guarda el editor (no afecta a subidas ni descargas). */
+const EDIT_MAX_BYTES = 2 * 1024 * 1024;
+
+function decodeUtf8(buf: Buffer): string | null {
+  try {
+    // ignoreBOM: la marca inicial se conserva al volver a guardar.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+  } catch {
+    return null;
+  }
+}
 
 /** Los archivos viajan al agente y desde él por tramos: la memoria de la API no crece con su tamaño. */
 const FILE_CHUNK = 2 * 1024 * 1024;
@@ -239,11 +253,13 @@ export async function dataRoutes(app: FastifyInstance) {
     const out = await app.agent.call<{ name: string; size: number; contentBase64: string }>('files.read', {
       slug: await slugFor(req, q.siteId),
       path: q.path,
-      maxBytes: 2 * 1024 * 1024,
+      maxBytes: EDIT_MAX_BYTES,
     });
     const buf = Buffer.from(out.contentBase64, 'base64');
-    if (buf.includes(0)) throw new HttpError(415, 'BINARY', 'El archivo es binario; descárguelo en su lugar');
-    return { name: out.name, size: out.size, content: buf.toString('utf8') };
+    // Solo texto UTF-8: abrir otra cosa y guardarla la dañaría.
+    const content = buf.includes(0) ? null : decodeUtf8(buf);
+    if (content === null) throw new HttpError(415, 'BINARY', 'El archivo es binario o no está en UTF-8; descárguelo en su lugar');
+    return { name: out.name, size: out.size, content, hash: createHash('sha256').update(buf).digest('hex') };
   });
 
   r.get('/files/download', 'files:read', async (req, reply) => {
@@ -279,19 +295,39 @@ export async function dataRoutes(app: FastifyInstance) {
   });
 
   r.put('/files/write', 'files:write', async (req) => {
-    const b = parse(fileQuery.extend({ content: z.string().max(2 * 1024 * 1024) }), req.body);
+    const b = parse(fileQuery.extend({ content: z.string().max(EDIT_MAX_BYTES), baseHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }), req.body);
     const site = await siteFor(db, req, b.siteId);
     const { slug } = site;
     const bytes = Buffer.from(b.content, 'utf8');
-    await withDiskLock(async () => {
+    if (bytes.length > EDIT_MAX_BYTES) throw new HttpError(413, 'TOO_LARGE', 'El editor guarda archivos de hasta 2 MB');
+    const saved = await withDiskLock(async () => {
       const current = await app.agent.call<{ size: number }>('files.probe', { slug, path: b.path });
       // Guardar algo igual o más pequeño siempre se permite, también con la cuota llena.
       if (bytes.length > current.size) await assertRoom(app, site, b.path, bytes.length - current.size);
-      await app.agent.call('files.write', { slug, path: b.path, contentBase64: bytes.toString('base64'), overwrite: true }, { actor: actor(req) });
+      const out = await app.agent.call<{ hash: string }>('files.save', { slug, path: b.path, contentBase64: bytes.toString('base64'), baseHash: b.baseHash }, { actor: actor(req) });
       if (site.account_id) await addDiskUsage(db, site.account_id, bytes.length - current.size);
+      return out;
     });
     await audit(db, req, 'files.write', `${slug}/${b.path}`);
-    return { ok: true };
+    return { ok: true, hash: saved.hash };
+  });
+
+  /** Archivo nuevo y vacío; nunca pisa uno existente. */
+  r.post('/files/new', 'files:write', async (req, reply) => {
+    const b = parse(fileQuery.extend({ name: fileNameSchema }), req.body);
+    if (!b.path) throw badRequest('En la raíz no se pueden crear archivos: abra public_html u otra carpeta');
+    if (b.name.startsWith('.dp-')) throw badRequest('Ese nombre está reservado por el sistema');
+    const top = b.path.split('/')[0]!;
+    if (['acme', 'backups', 'process'].includes(top)) throw badRequest('Es una carpeta interna del sistema');
+    const site = await siteFor(db, req, b.siteId);
+    const target = `${b.path}/${b.name}`;
+    await withDiskLock(async () => {
+      if ((await app.agent.call<{ exists: boolean }>('files.probe', { slug: site.slug, path: target })).exists) throw conflict('Ya existe un archivo o carpeta con ese nombre');
+      await assertRoom(app, site, target, 0);
+      await app.agent.call('files.write', { slug: site.slug, path: target, contentBase64: '', overwrite: false }, { actor: actor(req) });
+    });
+    await audit(db, req, 'files.create', `${site.slug}/${target}`);
+    return reply.status(201).send({ ok: true, path: target });
   });
 
   r.post('/files/upload', 'files:write', async (req, reply) => {
@@ -381,24 +417,51 @@ export async function dataRoutes(app: FastifyInstance) {
     });
   }
 
-  r.post('/files/extract', 'files:write', async (req) => {
-    const b = parse(fileQuery.extend({ overwrite: z.boolean().default(false) }), req.body);
-    const site = await siteFor(db, req, b.siteId);
+  /** Mide, aparta espacio y extrae. `step` informa de en qué punto va. */
+  async function runExtract(req: FastifyRequest, site: StorageSite, path: string, overwrite: boolean, userId: string, job?: string) {
     const { slug } = site;
     // Antes de escribir nada: lo que ocupará el contenido, no el archivo comprimido.
-    const { bytes } = await app.agent.call<{ bytes: number }>('files.measure', { slug, path: b.path, archive: true }, { timeoutMs: 600_000 });
-    const out = await withReservation(app, { site, kind: 'extract', path: b.path, size: bytes, userId: req.user!.id }, () =>
-      app.agent.call<{ added: number; skippedCount: number; skipped: string[]; links: number }>(
+    const { bytes } = await app.agent.call<{ bytes: number }>('files.measure', { slug, path, archive: true }, { timeoutMs: 600_000 });
+    const out = await withReservation(app, { site, kind: 'extract', path, size: bytes, userId }, () =>
+      app.agent.call<ExtractOutput>(
         'files.extract',
         // El agente no escribe más que lo reservado.
-        { slug, path: b.path, overwrite: b.overwrite, maxBytes: bytes },
+        { slug, path, overwrite, maxBytes: bytes, job },
         { actor: actor(req), timeoutMs: 6 * 3600_000 },
       ),
     );
     if (site.account_id) await refreshDisk(app, site.account_id, { force: true });
-    await audit(db, req, 'files.extract', `${slug}/${b.path}`, true, { overwrite: b.overwrite, added: out.added, skipped: out.skippedCount });
-    return { ok: true, ...out };
+    await audit(db, req, 'files.extract', `${slug}/${path}`, true, { overwrite, added: out.added, skipped: out.skippedCount });
+    return out;
+  }
+
+  const jobs = createExtractJobs(app);
+
+  r.post('/files/extract', 'files:write', async (req, reply) => {
+    const b = parse(fileQuery.extend({ overwrite: z.boolean().default(false), background: z.boolean().default(false) }), req.body);
+    const site = await siteFor(db, req, b.siteId);
+    const userId = req.user!.id;
+    if (!b.background) return { ok: true, ...(await runExtract(req, site, b.path, b.overwrite, userId)) };
+    const job = jobs.start(site.id, b.path, (id) => runExtract(req, site, b.path, b.overwrite, userId, id), req.log);
+    return reply.status(202).send(job);
   });
+
+  r.get('/files/extract', 'files:write', async (req) => {
+    const q = parse(z.object({ siteId: z.string().uuid() }), req.query);
+    return jobs.running((await siteFor(db, req, q.siteId)).id);
+  });
+
+  r.get(
+    '/files/extract/:id',
+    'files:write',
+    async (req) => {
+      const { id } = parse(z.object({ id: z.string().regex(/^[a-f0-9]{32}$/) }), req.params);
+      const { siteId } = parse(z.object({ siteId: z.string().uuid() }), req.query);
+      return jobs.status((await siteFor(db, req, siteId)).id, id);
+    },
+    // Se consulta cada segundo mientras dura.
+    { rateLimit: { max: 1200, timeWindow: '1 minute' } },
+  );
 
   /** Devuelve una carpeta a los permisos recomendados (dueño escribe, el servidor web solo lee). */
   r.post('/files/fix-permissions', 'files:write', async (req) => {

@@ -61,6 +61,9 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `GET` | `/api/files/read` | files:read |
 | `GET` | `/api/files/download` | files:read |
 | `PUT` | `/api/files/write` | files:write |
+| `POST` | `/api/files/new` | files:write |
+| `GET` | `/api/files/extract` | files:write |
+| `GET` | `/api/files/extract/:id` | files:write |
 | `POST` | `/api/files/upload` | files:write |
 | `POST` | `/api/files/uploads` | files:write |
 | `GET` | `/api/files/uploads/:id` | files:write |
@@ -153,7 +156,9 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST /databases/users` | `{engine, username, password? \| generate: true}` → `{generatedPassword}` (una sola vez) |
 | `POST /databases/:id/grants` | `{userId, privileges: all\|readonly}` |
 | `GET /files/list?siteId&path` | `path` relativo a la carpeta del sitio |
-| `PUT /files/write` | `{siteId, path, content}` (texto, ≤ 2 MB) |
+| `PUT /files/write` | `{siteId, path, content, baseHash?}` (texto, ≤ 2 MB; `baseHash` es el `hash` de `/files/read` y rechaza con `CONFLICT` si cambió) |
+| `POST /files/new` | `{siteId, path, name}` (archivo vacío; no sobrescribe) |
+| `POST /files/extract` | `{siteId, path, overwrite?, background?}`; con `background` responde 202 y el estado se consulta en `/files/extract/:id?siteId=` |
 | `POST /files/upload` | multipart: `siteId`, `path`, `overwrite`, `file` (una sola petición; máximo `DOGPANEL_MAX_UPLOAD_MB`) |
 | `POST /files/uploads` | `{siteId, path, name, size, overwrite?, fingerprint?}` → `{id, received, chunkSize}` (aparta el espacio) |
 | `PUT /files/uploads/:id?offset=` | cuerpo `application/octet-stream`, cabecera opcional `x-chunk-sha256` → `{received, done}` |

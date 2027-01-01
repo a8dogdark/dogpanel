@@ -92,6 +92,8 @@ export const HANDLERS: Registry = {
   'files.copy': (ctx, p) => files.copy(ctx, p),
   'files.move': (ctx, p) => files.move(ctx, p),
   'files.extract': (ctx, p) => files.extract(ctx, p),
+  'files.extractProgress': (ctx, p) => files.extractProgress(ctx, p),
+  'files.save': (ctx, p) => files.save(ctx, p),
   'ssl.issue': (ctx, p) => ss.sslIssue(ctx, p),
   'ssl.renew': (ctx) => ss.sslRenew(ctx),
   'ssl.status': (ctx, p) => ss.sslStatus(ctx, p),
@@ -122,7 +124,7 @@ export const HANDLERS: Registry = {
 /** Acciones de solo lectura (no se registran en auditoría para no saturarla). */
 export const READ_ONLY_ACTIONS = new Set<AgentAction>([
   'agent.ping', 'panel.status', 'updates.check', 'updates.preview', 'webapps.versions', 'webapps.status', 'php.extensions', 'php.probe', 'db.tableCount', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
-  'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'files.probe', 'files.measure', 'sftp.guard', 'ssl.status',
+  'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'files.probe', 'files.measure', 'files.extractProgress', 'sftp.guard', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
   'security.fail2ban', 'software.detect', 'ops.read',
 ]);
