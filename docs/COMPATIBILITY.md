@@ -54,6 +54,8 @@ Tipo de sitio «ASP.NET (.NET)»: publique la aplicación (`dotnet publish -c Re
 | 2026-12-25 | AlmaLinux 8.10 | 125 comprobaciones, reinicio | SELinux *enforcing*, `/proc` con `hidepid=2` |
 | 2026-12-25 | AlmaLinux 10.3 | 125 comprobaciones, reinicio | SELinux *enforcing* |
 
+**1.0.3 en x86_64** (01-01-2027): AlmaLinux 9.9 con SELinux *enforcing*, actualización desde la 1.0.2 publicada; PHP 8.2 con Apache, Node.js 24, Python 3.9, .NET 8 y 10 y sitio estático.
+
 **1.0.2 en aarch64 emulado** (31-12-2026; QEMU, CPU Cortex-A72, sin hardware real): instalación limpia de AlmaLinux 9.9 (4 GB, compilando desde el código) y 10.3 (2 GB, perfil LITE, desde el paquete), SELinux *enforcing*; cuentas, dominios, subdominios, archivos y ZIP desde el navegador, PHP 8.3, React, Node.js, WordPress, cron, SFTP, aislamiento entre cuentas y reinicio.
 
 No probado: hardware Raspberry Pi, Debian 11 (Debian 12 solo instalador y actualizador, ver abajo), Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.

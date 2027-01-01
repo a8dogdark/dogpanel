@@ -3,6 +3,16 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.3 - 2027-01-01
+
+Al crear un sitio solo se ofrece lo que permite el plan y está instalado en el servidor.
+
+- El cliente elige tecnología, versión y servidor web (Nginx o Apache) desde «Sitios web» y «Dominios».
+- «Dominios» permite también Node.js, Python y ASP.NET.
+- Al crear un sitio se puede pedir una base de datos y un certificado SSL.
+- La API rechaza tecnologías y versiones que no estén en el plan o no estén instaladas.
+- Sin usuarios no se puede crear un sitio, y el panel lo explica.
+
 ## 1.0.2 - 2026-12-31
 
 Cada usuario administra sus propios dominios, con sus archivos en su carpeta personal.

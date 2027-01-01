@@ -68,11 +68,24 @@ export async function startApi() {
   await migrate(db, config.migrationsDir);
   await db.query("INSERT INTO users (username, role, password_hash) VALUES ('admin', 'admin', $1)", [await hashPassword(ADMIN_PW)]);
   process.env.DOGPANEL_SITES_ROOT = agent.config.sitesRoot;
+  // Software «instalado» en el servidor simulado: el equipo que ejecuta las pruebas no lo tiene. Cada prueba puede cambiarlo.
+  const software = { php: ['8.2', '8.3'], dotnet: ['8', '10'], python: '3.11.9' as string | null, node: ['22'], apache: undefined as boolean | undefined, mariadb: true };
+  type Status = { node: object; apache: boolean; mariadb: object; postgresql: object };
+  const real = agent.client.call.bind(agent.client);
+  agent.client.call = (async (...args: Parameters<typeof real>) => {
+    const out = await real<Status>(...args);
+    if (args[0] === 'versions.status') {
+      return { ...out, php: software.php, dotnet: software.dotnet, python: software.python, node: { ...out.node, installed: software.node }, apache: software.apache ?? out.apache };
+    }
+    if (args[0] === 'db.status') return { mariadb: { ...out.mariadb, installed: software.mariadb }, postgresql: { ...out.postgresql, installed: true } };
+    return out;
+  }) as typeof agent.client.call;
   const app = await buildApp({ config, db, agent: agent.client, logger: process.env.DP_TEST_LOG ? { level: 'error' } : false });
   return {
     app,
     db,
     agent,
+    software,
     close: async () => {
       await app.close();
       await db.close();

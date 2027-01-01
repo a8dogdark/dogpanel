@@ -1,8 +1,8 @@
 import { OwnerSelect } from './Domains';
 import { useInstallConsole } from '../components/InstallConsole';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { SITE_TYPE_INFO, SITE_TYPES, type ServiceStatus, type SiteDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
+import { SITE_TYPE_INFO, type ServiceStatus, type SiteDTO, type SiteOptionsDTO, type SiteType, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { PhpSitePanel } from './Php';
@@ -43,7 +43,7 @@ interface SiteForm {
   dotnetVersion: string;
 }
 
-const emptyForm = (): SiteForm => ({
+export const emptyForm = (): SiteForm => ({
   domain: '',
   type: 'static',
   docRoot: '',
@@ -62,7 +62,7 @@ export const DOMAIN_KIND: Record<SiteDTO['kind'], string> = { domain: 'Dominio',
 
 const usesWebServer = (type: SiteType) => ['php', 'static'].includes(SITE_TYPE_INFO[type].runtime);
 
-function toPayload(f: SiteForm, includeDomain: boolean) {
+export function toPayload(f: SiteForm, includeDomain: boolean) {
   const rt = SITE_TYPE_INFO[f.type].runtime;
   return {
     ...(includeDomain ? { domain: f.domain.trim().toLowerCase(), type: f.type } : {}),
@@ -79,21 +79,98 @@ function toPayload(f: SiteForm, includeDomain: boolean) {
   };
 }
 
-function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteForm>) => void; creating: boolean }) {
+/** Base de datos y certificado que se pueden pedir junto al sitio nuevo. */
+export interface Extras {
+  engine: '' | 'mariadb' | 'postgresql';
+  dbName: string;
+  ssl: boolean;
+}
+export const noExtras: Extras = { engine: '', dbName: '', ssl: false };
+
+/** El sitio ya existe: si un extra falla se avisa, sin deshacerlo. */
+export async function requestExtras(x: Extras, siteId: string, toast: ReturnType<typeof useToast>) {
+  if (x.engine) {
+    await api
+      .post('/databases', { engine: x.engine, name: x.dbName.trim(), siteId })
+      .then(() => toast.success('Base de datos creada. Cree su usuario en «Bases de datos».'))
+      .catch((e: unknown) => toast.error(new Error(`El sitio se creó, pero la base de datos no: ${errorMessage(e)}`)));
+  }
+  if (x.ssl) {
+    await api
+      .post(`/ssl/${siteId}/issue`, {})
+      .then(() => toast.success('Certificado solicitado: siga el resultado en «Actividad reciente».'))
+      .catch((e: unknown) => toast.error(new Error(`El sitio se creó, pero no se pudo pedir el certificado: ${errorMessage(e)}`)));
+  }
+}
+
+export function ExtraFields({ options, x, set }: { options: SiteOptionsDTO; x: Extras; set: (p: Partial<Extras>) => void }) {
+  const { can } = useAuth();
+  return (
+    <>
+      {options.databases.length > 0 && can('databases:write') && (
+        <div className="form-grid">
+          <Field label="Base de datos">
+            {(id) => (
+              <Select id={id} value={x.engine} onChange={(e) => set({ engine: e.target.value as Extras['engine'] })}>
+                <option value="">Sin base de datos</option>
+                {options.databases.map((e) => (
+                  <option key={e} value={e}>
+                    {e === 'mariadb' ? 'MariaDB / MySQL' : 'PostgreSQL'}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          {x.engine && (
+            <Field label="Nombre de la base de datos" hint="Minúsculas, números y _. A los clientes se les antepone su prefijo.">
+              {(id) => <Input id={id} value={x.dbName} onChange={(e) => set({ dbName: e.target.value })} pattern="[a-z0-9_]{1,23}" required />}
+            </Field>
+          )}
+        </div>
+      )}
+      {options.ssl && can('ssl:write') && (
+        <div className="field">
+          <Checkbox label="Pedir certificado SSL (el dominio ya debe apuntar a este servidor)" checked={x.ssl} onChange={(ssl) => set({ ssl })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Opciones para un sitio nuevo del usuario indicado (el cliente siempre recibe las suyas). */
+export function useSiteOptions(accountId: string | null | undefined) {
+  const { me } = useAuth();
+  const client = me?.user.role === 'client';
+  const url = client ? '/sites/options' : accountId ? `/sites/options?accountId=${accountId}` : null;
+  const q = useQuery<SiteOptionsDTO>(url);
+  // Al cambiar de propietario no se muestran las opciones del anterior.
+  return url && !q.loading ? q.data : undefined;
+}
+
+export function SiteFields({ f, set, creating, options, withDomain = true }: { f: SiteForm; set: (p: Partial<SiteForm>) => void; creating: boolean; options?: SiteOptionsDTO; withDomain?: boolean }) {
   const { me } = useAuth();
   const rt = SITE_TYPE_INFO[f.type].runtime;
   // Los proxies inversos son del personal; el puerto de una aplicación de cliente lo asigna el servidor.
   const client = me?.user.role === 'client';
-  const versions = useQuery<VersionsDTO>('/versions');
-  const types = SITE_TYPES.filter((t) => !client || SITE_TYPE_INFO[t].runtime !== 'proxy');
+  const installed = useQuery<VersionsDTO>(creating ? null : '/versions');
+  // Al crear, solo lo que permite el plan del propietario; al editar, lo instalado.
+  const versions = { data: creating ? options : installed.data };
+  const types = options?.types ?? [];
+  const first = types[0];
+  const unavailable = creating && first !== undefined && !types.includes(f.type);
+  useEffect(() => {
+    if (unavailable) set({ type: types.includes('php') ? 'php' : first });
+  }, [unavailable]);
   return (
     <>
       {creating && (
         <div className="form-grid">
-          <Field label="Dominio" hint="Ej.: misitio.com (sin http:// ni www.)">
-            {(id) => <Input id={id} value={f.domain} onChange={(e) => set({ domain: e.target.value })} required placeholder="ejemplo.com" autoFocus />}
-          </Field>
-          <Field label="Tipo de sitio">
+          {withDomain && (
+            <Field label="Dominio" hint="Ej.: misitio.com (sin http:// ni www.)">
+              {(id) => <Input id={id} value={f.domain} onChange={(e) => set({ domain: e.target.value })} required placeholder="ejemplo.com" autoFocus />}
+            </Field>
+          )}
+          <Field label="Tecnología" hint={options ? 'Según su plan y lo instalado en el servidor.' : 'Elija primero el usuario propietario.'}>
             {(id) => (
               <Select id={id} value={f.type} onChange={(e) => {
                 const type = e.target.value as SiteType;
@@ -122,6 +199,15 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
                   PHP {v}
                 </option>
               ))}
+            </Select>
+          )}
+        </Field>
+      )}
+      {f.type === 'python' && creating && (
+        <Field label="Versión de Python">
+          {(id) => (
+            <Select id={id} value={options?.python ?? ''} onChange={() => {}}>
+              <option value={options?.python ?? ''}>Python {options?.python} (del sistema)</option>
             </Select>
           )}
         </Field>
@@ -174,12 +260,12 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
           )}
         </Field>
       )}
-      {usesWebServer(f.type) && versions.data?.apache && (
-        <Field label="Servidor web" hint="Apache atiende detrás de Nginx y admite archivos .htaccess.">
+      {(creating || (usesWebServer(f.type) && versions.data?.apache)) && (
+        <Field label="Servidor web" hint={usesWebServer(f.type) ? 'Apache atiende detrás de Nginx y admite archivos .htaccess.' : 'Las aplicaciones se publican a través de Nginx.'}>
           {(id) => (
-            <Select id={id} value={f.webServer} onChange={(e) => set({ webServer: e.target.value as 'nginx' | 'apache' })}>
+            <Select id={id} value={usesWebServer(f.type) ? f.webServer : 'nginx'} onChange={(e) => set({ webServer: e.target.value as 'nginx' | 'apache' })}>
               <option value="nginx">Nginx</option>
-              <option value="apache">Apache</option>
+              {usesWebServer(f.type) && versions.data?.apache && <option value="apache">Apache</option>}
             </Select>
           )}
         </Field>
@@ -199,13 +285,18 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const { me } = useAuth();
   const staff = me?.user.role !== 'client';
   const [accountId, setAccountId] = useState('');
+  const options = useSiteOptions(accountId);
+  const [x, setX] = useState(noExtras);
+  const owners = useQuery<unknown[]>(staff ? '/domains/owners' : null);
+  const noUsers = staff && owners.data?.length === 0;
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
     try {
-      await api.post('/sites', { ...toPayload(f, true), ...(staff ? { accountId } : {}) });
+      const site = await api.post<SiteDTO>('/sites', { ...toPayload(f, true), ...(staff ? { accountId } : {}) });
       toast.success(`Sitio ${f.domain} creado`);
+      await requestExtras(x, site.id, toast);
       onCreated();
       onClose();
     } catch (ex) {
@@ -219,7 +310,9 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
     <Modal title="Nuevo sitio web" onClose={onClose}>
       <form onSubmit={submit}>
         {staff && <OwnerSelect value={accountId} onChange={setAccountId} />}
-        <SiteFields f={f} set={(p) => setF({ ...f, ...p })} creating />
+        {noUsers && <Alert level="warning">No hay usuarios. Primero debe crear un usuario en «Clientes»: todo sitio necesita un propietario.</Alert>}
+        <SiteFields f={f} set={(p) => setF((cur) => ({ ...cur, ...p }))} creating options={options} />
+        {options && <ExtraFields options={options} x={x} set={(p) => setX((cur) => ({ ...cur, ...p }))} />}
         <Alert level="info">
           Se creará el usuario del sistema del sitio, su carpeta en el servidor, la configuración de Nginx (validada con <code>nginx -t</code>) y, según
           el tipo, un pool PHP-FPM o un servicio systemd.
@@ -231,7 +324,7 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
         )}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
-          <Button type="submit" variant="primary" loading={busy}>
+          <Button type="submit" variant="primary" loading={busy} disabled={noUsers || !options}>
             Crear sitio
           </Button>
         </div>

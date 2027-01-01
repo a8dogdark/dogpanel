@@ -129,6 +129,18 @@ export interface VersionsDTO {
   components: Record<string, string>;
 }
 
+/** Lo que se puede elegir al crear un sitio: instalado en el servidor y permitido por el plan. */
+export interface SiteOptionsDTO {
+  types: SiteType[];
+  php: string[];
+  node: { system: string; installed: string[] };
+  python: string | null;
+  dotnet: string[];
+  apache: boolean;
+  databases: Array<'mariadb' | 'postgresql'>;
+  ssl: boolean;
+}
+
 export interface DatabaseDTO {
   id: string;
   engine: 'mariadb' | 'postgresql';

@@ -26,7 +26,7 @@ umask 022
 # DESCARGA Y PREPARACIÓN DEL PAQUETE
 # =============================================================================
 
-DP_INSTALLER_VERSION="1.0.2"
+DP_INSTALLER_VERSION="1.0.3"
 
 DP_DOWNLOAD_DIR=""
 DP_REMOTE_INSTALL=0

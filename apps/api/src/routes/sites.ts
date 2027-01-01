@@ -18,6 +18,9 @@ import {
   SITE_TYPES,
   slugFromDomain,
   type DnsRecordDTO,
+  type PlanFeature,
+  type SiteOptionsDTO,
+  type VersionsDTO,
   type DomainDTO,
   type SiteDTO,
   type SiteType,
@@ -125,6 +128,65 @@ export async function siteRoutes(app: FastifyInstance) {
 
   type SiteCreateInput = z.infer<typeof siteCreate>;
 
+  /** Tecnologías y versiones que admite un sitio nuevo de `accountId` en este servidor. */
+  async function siteOptions(accountId: string | null): Promise<SiteOptionsDTO> {
+    const v = await app.agent.call<VersionsDTO>('versions.status', {});
+    const plan = accountId ? await planFeatures(db, accountId) : { disabled: [], phpVersions: [] as string[] };
+    const has = (f: PlanFeature) => !plan.disabled.includes(f);
+    const php = has('php') ? v.php.filter((x) => !plan.phpVersions.length || plan.phpVersions.includes(x)) : [];
+    const node = has('node') ? { system: v.node.system, installed: v.node.installed } : { system: '', installed: [] };
+    const python = has('python') ? v.python : null;
+    const dotnet = has('aspnet') ? v.dotnet : [];
+    const available: Record<SiteType, boolean> = {
+      static: true,
+      react: true,
+      php: php.length > 0,
+      laravel: php.length > 0,
+      wordpress: php.length > 0,
+      node: Boolean(node.system || node.installed.length),
+      python: Boolean(python),
+      aspnet: dotnet.length > 0,
+      proxy: false,
+    };
+    const engines = has('databases') ? await app.agent.call<Record<'mariadb' | 'postgresql', { installed: boolean }>>('db.status', {}) : null;
+    return {
+      types: SITE_TYPES.filter((t) => available[t]),
+      php,
+      node,
+      python,
+      dotnet,
+      apache: has('apache') && v.apache,
+      databases: engines ? (['mariadb', 'postgresql'] as const).filter((e) => engines[e].installed) : [],
+      ssl: has('ssl'),
+    };
+  }
+
+  /** El plan y el servidor deciden: ocultar una opción en la interfaz no basta. */
+  async function ensureAvailable(accountId: string | null, type: SiteType, pick: { phpVersion?: string | null; nodeVersion?: string | null; dotnetVersion?: string | null }) {
+    const runtime = SITE_TYPE_INFO[type].runtime;
+    if (runtime === 'php') await requireFeature(db, accountId, 'php');
+    if (type === 'node' || type === 'python' || type === 'aspnet') await requireFeature(db, accountId, type);
+    if (runtime === 'nginx' || runtime === 'proxy') return;
+    if (accountId && pick.phpVersion && runtime === 'php') {
+      const { phpVersions } = await planFeatures(db, accountId);
+      if (phpVersions.length && !phpVersions.includes(pick.phpVersion)) throw new HttpError(403, 'NOT_IN_PLAN', `Su plan no incluye PHP ${pick.phpVersion}`);
+    }
+    const o = await siteOptions(accountId);
+    const missing = (what: string) => new HttpError(409, 'NOT_INSTALLED', `${what} no está instalado en el servidor`);
+    if (!o.types.includes(type)) throw missing(SITE_TYPE_INFO[type].label);
+    if (pick.phpVersion && runtime === 'php' && !o.php.includes(pick.phpVersion)) throw missing(`PHP ${pick.phpVersion}`);
+    if (pick.nodeVersion && type === 'node' && !o.node.installed.includes(pick.nodeVersion)) throw missing(`Node.js ${pick.nodeVersion}`);
+    if (pick.dotnetVersion && type === 'aspnet' && !o.dotnet.includes(pick.dotnetVersion)) throw missing(`.NET ${pick.dotnetVersion}`);
+  }
+
+  r.get('/sites/options', 'sites:write', async (req) => {
+    const q = parse(z.object({ accountId: z.string().uuid().optional() }), req.query);
+    const scope = scopeOf(req);
+    const options = await siteOptions(scope ?? q.accountId ?? null);
+    // Los proxies inversos son solo del personal.
+    return scope ? options : { ...options, types: [...options.types, 'proxy' as const] };
+  });
+
   /** Registra el sitio (propiedad de `accountId`) y lo aplica en el servidor. */
   async function createSite(req: FastifyRequest, b: SiteCreateInput, accountId: string | null, parent: Parent | null = null, rollback = false) {
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [b.domain]);
@@ -134,8 +196,8 @@ export async function siteRoutes(app: FastifyInstance) {
       await ensureDomainNotForeign(db, b.domain, accountId, await freeDomainSuffix(db));
     }
     const rtCheck = SITE_TYPE_INFO[b.type].runtime;
-    if (rtCheck === 'php') await requireFeature(db, accountId, 'php');
-    if (b.type === 'node' || b.type === 'python' || b.type === 'aspnet') await requireFeature(db, accountId, b.type);
+    // Un subdominio hereda la versión de PHP de su dominio: se comprueba la pedida expresamente.
+    await ensureAvailable(accountId, b.type, b);
     // Un subdominio hereda la versión de PHP de su dominio.
     const phpVersion = rtCheck === 'php' ? await phpFor(accountId, b.phpVersion ?? parent?.php_version ?? null) : null;
     const kind = parent ? 'subdomain' : 'domain';
@@ -306,6 +368,14 @@ export async function siteRoutes(app: FastifyInstance) {
     const s = await siteFor(db, req, id);
     const rt = SITE_TYPE_INFO[s.type].runtime;
     if (rt === 'php' && b.phpVersion !== undefined) b.phpVersion = await phpFor(s.account_id, b.phpVersion);
+    // Solo se comprueba lo que cambia: un sitio ya configurado se puede seguir editando.
+    const changed = <T,>(next: T, current: T) => (next && next !== current ? next : undefined);
+    const pick = {
+      phpVersion: changed(b.phpVersion, s.php_version),
+      nodeVersion: changed(b.nodeVersion, s.node_version),
+      dotnetVersion: changed<string | null | undefined>(b.dotnetVersion, s.dotnet_version),
+    };
+    if (pick.phpVersion || pick.nodeVersion || pick.dotnetVersion) await ensureAvailable(s.account_id, s.type, pick);
     if (rt === 'php' && b.phpSettings) await checkPhpSettings(app, s, b.phpSettings);
     if (b.webServer === 'apache') {
       if (rt === 'process' || rt === 'proxy') throw new HttpError(422, 'VALIDATION', 'Apache solo se ofrece para sitios estáticos y PHP');
@@ -501,13 +571,16 @@ export async function siteRoutes(app: FastifyInstance) {
    */
   r.post('/domains', 'domains:write', async (req, reply) => {
     const b = parse(
-      z.object({
-        siteId: z.string().uuid().nullable().optional(),
-        name: domainSchema,
-        kind: z.enum(['domain', 'subdomain', 'alias']),
-        type: z.enum(['php', 'static', 'react', 'wordpress', 'laravel']).default('php'),
-        accountId: z.string().uuid().nullable().optional(),
-      }),
+      z
+        .object({
+          siteId: z.string().uuid().nullable().optional(),
+          name: domainSchema,
+          kind: z.enum(['domain', 'subdomain', 'alias']),
+          type: z.enum(SITE_TYPES).default('php'),
+          accountId: z.string().uuid().nullable().optional(),
+        })
+        // El resto (versiones, servidor web, comando…) se valida igual que en POST /sites.
+        .passthrough(),
       req.body,
     );
     const scope = scopeOf(req);
@@ -515,12 +588,14 @@ export async function siteRoutes(app: FastifyInstance) {
     if (b.kind !== 'domain' && !s) throw badRequest('Elija el dominio al que pertenece');
     if (b.kind === 'subdomain' && !b.name.endsWith(`.${s!.domain}`)) throw badRequest(`Un subdominio debe terminar en .${s!.domain}`);
     if (b.kind !== 'alias') {
-      const input = { domain: b.name, type: b.type };
+      const { siteId: _s, name: _n, kind: _k, accountId: _a, ...config } = b;
+      const input = parse(siteCreate, { ...config, domain: b.name });
       const parent = b.kind === 'subdomain' ? s : null;
       if (scope) return reply.status(201).send(await createForClient(req, input, scope, parent));
       if (parent && !parent.account_id) throw new HttpError(422, 'OWNER_REQUIRED', 'Ese dominio no tiene usuario propietario: asigne el subdominio a un dominio de un usuario');
       const accountId = await requireOwner(parent ? parent.account_id : b.accountId);
-      return reply.status(201).send(await createSite(req, input, accountId, parent));
+      const port = SITE_TYPE_INFO[input.type].runtime === 'process' && !input.appPort ? await freeAppPort() : input.appPort;
+      return reply.status(201).send(await createSite(req, { ...input, appPort: port }, accountId, parent));
     }
     const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1', [b.name]);
     if (taken.rows.length) throw conflict('El dominio ya está en uso por otro sitio');

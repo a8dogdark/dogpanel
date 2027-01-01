@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { DOMAIN_KIND } from './Sites';
-import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO, type SiteType, type VersionsDTO, SITE_TYPE_INFO } from '@dogpanel/shared';
+import { DOMAIN_KIND, emptyForm, ExtraFields, noExtras, requestExtras, SiteFields, toPayload, useSiteOptions } from './Sites';
+import { DNS_RECORD_TYPES, type DnsRecordDTO, type DomainDTO, type SiteDTO, type VersionsDTO } from '@dogpanel/shared';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
@@ -42,7 +42,10 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
   const [accountId, setAccountId] = useState('');
   const [kind, setKind] = useState<NewKind>('domain');
   const [siteId, setSiteId] = useState(parents[0]?.id ?? '');
-  const [type, setType] = useState<SiteType>('php');
+  const [f, setF] = useState(emptyForm());
+  const [x, setX] = useState(noExtras);
+  const toast = useToast();
+  const owners = useQuery<unknown[]>(staff ? '/domains/owners' : null);
   const [name, setName] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,6 +53,9 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
   const site = targets.find((s) => s.id === siteId) ?? targets[0];
   const typed = name.trim().toLowerCase().replace(/\.$/, '');
   // En un subdominio basta escribir la primera parte: "tienda" → tienda.midominio.cl.
+  // Un subdominio usa las opciones del dueño de su dominio.
+  const options = useSiteOptions(kind === 'domain' ? accountId : site?.accountId);
+  const noUsers = staff && owners.data?.length === 0;
   const full = kind === 'subdomain' && site && typed && !typed.endsWith(`.${site.domain}`) ? `${typed}.${site.domain}` : typed;
 
   async function submit(e: FormEvent) {
@@ -57,7 +63,15 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
     setBusy(true);
     setErr(null);
     try {
-      await api.post('/domains', { siteId: kind === 'domain' ? null : site?.id, name: full, kind, type, ...(staff && kind === 'domain' ? { accountId } : {}) });
+      const created = await api.post<{ id?: string }>('/domains', {
+        ...(kind === 'alias' ? {} : toPayload(f, false)),
+        ...(kind === 'alias' ? {} : { type: f.type }),
+        siteId: kind === 'domain' ? null : site?.id,
+        name: full,
+        kind,
+        ...(staff && kind === 'domain' ? { accountId } : {}),
+      });
+      if (kind !== 'alias' && created.id) await requestExtras(x, created.id, toast);
       onDone();
       onClose();
     } catch (ex) {
@@ -97,22 +111,16 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
           {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} required placeholder={kind === 'subdomain' ? 'tienda' : 'otrodominio.cl'} autoFocus />}
         </Field>
         {kind !== 'alias' && (
-          <Field label="Contenido">
-            {(id) => (
-              <Select id={id} value={type} onChange={(e) => setType(e.target.value as SiteType)}>
-                {(['php', 'static', 'react', 'wordpress', 'laravel'] as const).map((t) => (
-                  <option key={t} value={t}>
-                    {SITE_TYPE_INFO[t].label}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
+          <>
+            <SiteFields f={f} set={(p) => setF((cur) => ({ ...cur, ...p }))} creating withDomain={false} options={options} />
+            {options && <ExtraFields options={options} x={x} set={(p) => setX((cur) => ({ ...cur, ...p }))} />}
+          </>
         )}
+        {noUsers && kind === 'domain' && <Alert level="warning">No hay usuarios. Primero debe crear un usuario en «Clientes»: todo dominio necesita un propietario.</Alert>}
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
-          <Button type="submit" variant="primary" loading={busy}>
+          <Button type="submit" variant="primary" loading={busy} disabled={kind !== 'alias' && ((noUsers && kind === 'domain') || !options)}>
             Añadir
           </Button>
         </div>

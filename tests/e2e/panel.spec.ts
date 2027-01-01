@@ -4,6 +4,7 @@ import jsQR from 'jsqr';
 import { stepAt, totpAt } from '../../apps/api/src/lib/totp';
 
 const PW = 'E2e-Prueba-Segura-1!';
+const CLIENT_TEMP = 'Clave-Temporal-Larga-26!';
 
 /** Lee el QR de la pantalla como lo haría la cámara de un teléfono. */
 function scanQr(dataUri: string): string {
@@ -80,13 +81,36 @@ test('crear un sitio, ver su configuración Nginx y eliminarlo', async ({ page }
   // Todo dominio tiene un usuario propietario: se crea antes.
   const csrf = (await (await page.request.get('/api/auth/me')).json()).csrfToken as string;
   const post = async (url: string, data: object) => (await page.request.post(url, { headers: { 'x-csrf-token': csrf }, data })).json();
-  const plan = await post('/api/plans', { name: 'E2E', maxSites: 5 });
-  await post('/api/accounts', { username: 'duena', password: 'Clave-Temporal-Larga-26!', planId: plan.id });
+  await post('/api/plans', { name: 'E2E', maxSites: 5, disabledFeatures: ['node'] });
+  // Sin usuarios no se puede crear ningún sitio.
   await page.getByRole('link', { name: 'Sitios web' }).click();
   await page.getByRole('button', { name: 'Nuevo sitio' }).click();
-  await page.getByLabel('Usuario propietario').selectOption({ label: 'duena' });
-  await page.getByLabel('Dominio').fill('e2e-demo.test');
-  await page.getByLabel('Tipo de sitio').selectOption('react');
+  const nuevo = page.getByRole('dialog', { name: 'Nuevo sitio web' });
+  await expect(nuevo.getByText('Primero debe crear un usuario')).toBeVisible();
+  await expect(nuevo.getByRole('button', { name: 'Crear sitio' })).toBeDisabled();
+  await nuevo.getByRole('button', { name: 'Cancelar' }).click();
+  // El usuario se crea sin dominio ni tipo de sitio.
+  await page.getByRole('link', { name: 'Clientes' }).click();
+  await page.getByRole('button', { name: 'Nuevo cliente' }).click();
+  const alta = page.getByRole('dialog', { name: 'Nuevo cliente' });
+  await expect(alta.getByLabel('Dominio')).toHaveCount(0);
+  await expect(alta.getByLabel('Tecnología')).toHaveCount(0);
+  await alta.getByLabel('Usuario del cliente').fill('duena');
+  await alta.getByLabel('Escribir yo la contraseña inicial').check();
+  await alta.getByLabel('Contraseña inicial', { exact: true }).fill(CLIENT_TEMP);
+  await alta.getByLabel('Plan').selectOption({ index: 1 });
+  await alta.getByRole('button', { name: 'Crear cliente' }).click();
+  await expect(alta).toBeHidden();
+  await expect(page.getByRole('region', { name: 'Cliente duena' })).toBeVisible();
+  await page.getByRole('link', { name: 'Sitios web' }).click();
+  await page.getByRole('button', { name: 'Nuevo sitio' }).click();
+  // Sin propietario no hay tecnologías que elegir ni se puede crear.
+  await expect(nuevo.getByRole('button', { name: 'Crear sitio' })).toBeDisabled();
+  await nuevo.getByLabel('Usuario propietario').selectOption({ label: 'duena' });
+  await nuevo.getByLabel('Dominio').fill('e2e-demo.test');
+  await expect(nuevo.getByLabel('Tecnología').locator('option[value="react"]')).toHaveCount(1);
+  await expect(nuevo.getByLabel('Tecnología').locator('option[value="node"]')).toHaveCount(0);
+  await nuevo.getByLabel('Tecnología').selectOption('react');
   await page.getByRole('button', { name: 'Crear sitio' }).click();
   await expect(page.getByRole('cell', { name: 'e2e-demo.test' })).toBeVisible();
   await page.getByRole('cell', { name: 'e2e-demo.test' }).click();
@@ -99,6 +123,35 @@ test('crear un sitio, ver su configuración Nginx y eliminarlo', async ({ page }
   await dialog.getByRole('textbox').fill('e2e-demo.test');
   await dialog.getByRole('button', { name: 'Eliminar definitivamente' }).click();
   await expect(page.getByText('No hay sitios')).toBeVisible();
+});
+
+test('el cliente crea su dominio eligiendo solo lo que permite su plan', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Usuario').fill('duena');
+  await page.getByLabel('Contraseña').fill(CLIENT_TEMP);
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  const uri = new URL(scanQr((await page.getByRole('img', { name: /Código QR/ }).getAttribute('src'))!));
+  await page.getByLabel('Código de 6 dígitos').fill(totpAt(uri.searchParams.get('secret')!, stepAt(Date.now())));
+  await page.getByRole('button', { name: 'Activar doble factor' }).click();
+  await page.getByLabel('He guardado los códigos en un lugar seguro').check();
+  await page.getByRole('button', { name: 'Continuar' }).click();
+  await page.getByLabel('Contraseña actual').fill(CLIENT_TEMP);
+  await page.getByLabel('Nueva contraseña', { exact: true }).fill('Mi-Clave-Propia-2026!');
+  await page.getByLabel(/Repetir|Repita|Confirm/).fill('Mi-Clave-Propia-2026!');
+  await page.getByRole('button', { name: /contraseña/i }).click();
+  await page.getByRole('link', { name: /Dominios/ }).first().click();
+  await page.getByRole('button', { name: 'Añadir dominio' }).click();
+  const alta = page.getByRole('dialog', { name: 'Añadir dominio' });
+  const tech = alta.getByLabel('Tecnología');
+  await expect(tech.locator('option[value="static"]')).toHaveCount(1);
+  await expect(tech.locator('option[value="node"]')).toHaveCount(0);
+  await expect(tech.locator('option[value="proxy"]')).toHaveCount(0);
+  await tech.selectOption('static');
+  await expect(alta.getByLabel('Servidor web')).toHaveValue('nginx');
+  await alta.getByLabel('Nombre', { exact: true }).fill('mi-e2e.test');
+  await alta.getByRole('button', { name: 'Añadir' }).click();
+  await expect(alta).toBeHidden();
+  await expect(page.getByRole('cell', { name: 'mi-e2e.test', exact: true }).first()).toBeVisible();
 });
 
 test('todas las secciones cargan sin errores', async ({ page }) => {
