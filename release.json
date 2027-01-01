@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "name": "DOGPANEL",
+  "id": "dogpanel",
+  "version": "1.0.2",
+  "minimumVersion": "1.0.0",
+  "publishedAt": "2027-01-01T02:58:53.902Z",
+  "description": "Cada usuario administra sus propios dominios, con sus archivos en su carpeta personal.",
+  "changelog": [
+    {
+      "version": "1.0.2",
+      "date": "2026-12-31",
+      "changes": [
+        "Crear una cuenta ya no crea dominios. Todo dominio nuevo exige elegir su usuario propietario.",
+        "Clases de dominio: «Nuevo dominio», «Subdominio» o «Alias».",
+        "Archivos en `/home/<usuario>/dominios/<dominio>/` con `public_html/`, `deploy/` y `process/`.",
+        "Los dominios existentes se trasladan con el botón «Trasladar a /home» de «Dominios».",
+        "Los archivos grandes se suben y descargan por tramos, sin cargarlos enteros en memoria.",
+        "Compilar e instalar dependencias dispone de al menos 1 GB, salvo que el plan fije otro límite (en equipos de 2 GB fallaba).",
+        "Administrador de archivos: descompresión de ZIP validada, sobrescribir u omitir, detalle del resultado y progreso de subida.",
+        "React desde `deploy/` con «Compilar y publicar» (en «Aplicaciones», también para dominios estáticos); aplicaciones Node ejecutables desde `deploy/<proyecto>`."
+      ]
+    },
+    {
+      "version": "1.0.1",
+      "date": "2026-12-31",
+      "changes": [
+        "Integraciones de ASP.NET Core y Cloudflare."
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-12-30",
+      "changes": [
+        "Instalación con tres comandos y limpieza de los archivos temporales.",
+        "Sección «Actualizar DOGPANEL» para administradores, con respaldo y recuperación automática.",
+        "Recuperación también tras `kill -9` o corte de energía.",
+        "Actualizar nunca amplía desde dónde se puede entrar al panel."
+      ]
+    }
+  ],
+  "package": {
+    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.2/dogpanel-1.0.2.tar.gz",
+    "sha256": "ec01c5ad6c5be8b8902786937eeecb295a68091831d56af32e521d0d5e88b0fd",
+    "size": 1371633
+  },
+  "requirements": {
+    "node": "20.11.0",
+    "distros": {
+      "ubuntu": "22.04",
+      "debian": "11",
+      "raspbian": "11",
+      "almalinux": "8",
+      "fedora": "39"
+    },
+    "architectures": [
+      "x86_64",
+      "aarch64",
+      "armv7l"
+    ]
+  },
+  "compatibility": {
+    "notes": ""
+  }
+}
