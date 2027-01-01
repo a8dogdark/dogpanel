@@ -11,6 +11,8 @@ export interface AgentConfig {
   /** En modo sandbox, todas las rutas del sistema se reubican bajo este directorio. */
   sandboxDir: string;
   sitesRoot: string;
+  /** Raíz de las carpetas personales de las cuentas (/home). */
+  homesRoot: string;
   backupDir: string;
   logDir: string;
   stateDir: string;
@@ -51,6 +53,7 @@ export function loadConfig(): AgentConfig {
     secret: loadSecret(),
     sandboxDir,
     sitesRoot: inSandbox(env('DOGPANEL_SITES_ROOT', '/var/www/dogpanel')),
+    homesRoot: inSandbox(env('DOGPANEL_HOMES_ROOT', '/home')),
     backupDir: inSandbox(env('DOGPANEL_BACKUP_DIR', '/var/backups/dogpanel')),
     logDir: inSandbox(env('DOGPANEL_LOG_DIR', '/var/log/dogpanel')),
     stateDir: inSandbox(env('DOGPANEL_STATE_DIR', '/var/lib/dogpanel')),

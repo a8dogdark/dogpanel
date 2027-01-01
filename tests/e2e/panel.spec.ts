@@ -77,8 +77,14 @@ test('dashboard con métricas reales y aviso de sandbox', async ({ page }) => {
 
 test('crear un sitio, ver su configuración Nginx y eliminarlo', async ({ page }) => {
   await login(page);
+  // Todo dominio tiene un usuario propietario: se crea antes.
+  const csrf = (await (await page.request.get('/api/auth/me')).json()).csrfToken as string;
+  const post = async (url: string, data: object) => (await page.request.post(url, { headers: { 'x-csrf-token': csrf }, data })).json();
+  const plan = await post('/api/plans', { name: 'E2E', maxSites: 5 });
+  await post('/api/accounts', { username: 'duena', password: 'Clave-Temporal-Larga-26!', planId: plan.id });
   await page.getByRole('link', { name: 'Sitios web' }).click();
   await page.getByRole('button', { name: 'Nuevo sitio' }).click();
+  await page.getByLabel('Usuario propietario').selectOption({ label: 'duena' });
   await page.getByLabel('Dominio').fill('e2e-demo.test');
   await page.getByLabel('Tipo de sitio').selectOption('react');
   await page.getByRole('button', { name: 'Crear sitio' }).click();

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted, accountWithDomain } from './helpers';
 
 /** Dos clientes independientes: autonomía sobre lo propio, ningún acceso a lo ajeno y límites reales. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -36,8 +36,8 @@ beforeAll(async () => {
   admin = await login(ctx.app, 'admin', ADMIN_PW);
   const limits = { diskMb: null, maxSites: 4, maxSubdomains: 3, maxDatabases: 1, maxSftp: 2, maxCron: 2, maxBackups: 2 };
   planId = (await ok<{ id: string }>(admin, 'POST', '/plans', { name: 'Apps', ...limits, maxApps: 1, appMemoryMb: 192 })).id;
-  await ok(admin, 'POST', '/accounts', { username: 'ana', password: PW, planId, domain: 'ana.test' });
-  await ok(admin, 'POST', '/accounts', { username: 'beto', password: PW, planId, domain: 'beto.test' });
+  await accountWithDomain(ctx.app, admin, { username: 'ana', password: PW, planId }, 'ana.test');
+  await accountWithDomain(ctx.app, admin, { username: 'beto', password: PW, planId }, 'beto.test');
   await passwordAccepted(ctx.app, 'ana', 'beto');
   ana = await login(ctx.app, 'ana', PW);
   beto = await login(ctx.app, 'beto', PW);

@@ -42,5 +42,5 @@ rsync -av --rsync-path="sudo rsync" usuario@servidor:/var/backups/dogpanel/ ./ba
 | La API no arranca | `sudo dogpanel doctor`, `journalctl -u dogpanel-api -n 200` |
 | Actualización fallida | Rollback automático; manual en [UPDATE.md](UPDATE.md) |
 | BD del panel dañada | Restaure el último `panel-upgrade-*/dogpanel.dump` o un volcado propio con `pg_restore --clean` |
-| Reinstalar en otro servidor | Instale DOGPANEL, copie `/var/www/dogpanel` y los backups, restaure la BD del panel, `sudo dogpanel restart` y reaplique cada sitio (Sitios → Reaplicar) |
+| Reinstalar en otro servidor | Instale DOGPANEL, copie `/var/www/dogpanel` (con sus enlaces), las carpetas completas `/home/<usuario>` creadas por el panel (contienen `.dogpanel-account`) y los backups, restaure la BD del panel, `sudo dogpanel restart` y reaplique cada sitio (Sitios → Reaplicar) |
 | Certificado del panel caducado | `sudo /opt/dogpanel/current/installer/install.sh --regen-cert` |

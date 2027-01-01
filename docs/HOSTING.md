@@ -76,7 +76,7 @@ En AlmaLinux, `php-fpm` exige el paquete `httpd-filesystem` (crea carpetas y el 
 
 ### Raspberry Pi / 2 GB
 
-Base + pocos sitios PHP o estáticos es lo razonable. Evite activar a la vez correo, MariaDB y varias aplicaciones Node.js/Python, y ponga en los planes `ramMb` y «memoria por aplicación». Añada swap. **No se ha probado en hardware Raspberry Pi.**
+Base + pocos sitios PHP o estáticos es lo razonable. Evite activar a la vez correo, MariaDB y varias aplicaciones Node.js/Python, y ponga en los planes `ramMb` y «memoria por aplicación». Añada swap. **No se ha probado en hardware Raspberry Pi** (sí en aarch64 emulado).
 
 ### NAS / 16 GB
 

@@ -61,14 +61,7 @@ export async function activateAccount(
   if (order) await db.query("UPDATE orders SET status = 'paid', provider = $2, paid_at = now(), decided_at = now() WHERE id = $1", [order.id, provider]);
   await db.query('INSERT INTO user_notices (user_id, message) VALUES ($1, $2)', [acc.user_id, `Su servicio del plan ${acc.plan_name} está activo.`]);
 
-  let siteError: string | null = null;
-  const hasSite = (await db.query('SELECT 1 FROM sites WHERE account_id = $1', [accountId])).rows.length > 0;
-  if (order?.domain && !hasSite) {
-    try {
-      await app.createSite(req, { domain: order.domain, type: 'php' }, accountId);
-    } catch (e) {
-      siteError = e instanceof Error ? e.message : String(e);
-    }
-  }
+  // Activar la cuenta no crea dominios: cada uno se registra después, con su propietario.
+  const siteError: string | null = null;
   return { siteError };
 }

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
 import { extensionNameSchema } from './php.js';
-import { docRootSchema, siteSpecSchema } from './sites.js';
+import { docRootSchema, siteSpecSchema, appDirSchema, projectNameSchema } from './sites.js';
 import { dnsZoneSchema, mailboxSpecSchema } from './dnsmail.js';
 import {
   cronCommandSchema,
@@ -66,6 +66,7 @@ export const AGENT_ACTIONS = {
 
   // Sitios / Nginx
   'sites.apply': z.object({ spec: siteSpecSchema }).strict(),
+  'sites.migrate': z.object({ spec: siteSpecSchema, sftpUsers: z.array(z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/)).max(200).default([]) }).strict(),
   'sites.remove': z.object({ slug: slugSchema, deleteFiles: z.boolean().default(false) }).strict(),
   'sites.status': site,
   'sites.usage': site,
@@ -129,12 +130,24 @@ export const AGENT_ACTIONS = {
   'php.extensionInstall': z.object({ operationId, version: z.string().regex(PHP_VERSION_RE), extension: extensionNameSchema }).strict(),
   'php.probe': z.object({ slug: slugSchema }).strict(),
   'db.tableCount': z.object({ name: dbIdentSchema }).strict(),
+  'apps.build': z
+    .object({
+      operationId,
+      slug: slugSchema,
+      project: projectNameSchema,
+      docRoot: docRootSchema,
+      memoryMb: z.number().int().min(64).max(65536).nullable().default(null),
+      nodeVersion: z.enum(NODE_VERSIONS).nullable().default(null),
+      account: accountLimitsSchema.nullable().default(null),
+    })
+    .strict(),
   'files.fixPermissions': z.object({ slug: slugSchema, path: relPathSchema }).strict(),
   'apps.install': z
     .object({
       operationId,
       slug: slugSchema,
       runtime: z.enum(['node', 'python']),
+      appDir: appDirSchema.default('app'),
       memoryMb: z.number().int().min(64).max(65536).nullable().default(null),
       nodeVersion: z.enum(NODE_VERSIONS).nullable().default(null),
       account: accountLimitsSchema.nullable().default(null),
@@ -168,9 +181,21 @@ export const AGENT_ACTIONS = {
 
   // Administrador de archivos (confinado a la carpeta de cada sitio)
   'files.list': fileTarget,
-  'files.read': fileTarget.extend({ maxBytes: z.number().int().min(1).max(50 * 1024 * 1024).default(5 * 1024 * 1024) }).strict(),
+  'files.read': fileTarget
+    .extend({
+      maxBytes: z.number().int().min(1).max(1024 * 1024 * 1024).default(5 * 1024 * 1024),
+      /** Lectura por tramos: la API no carga archivos grandes enteros en memoria. */
+      offset: z.number().int().min(0).optional(),
+      length: z.number().int().min(1).max(8 * 1024 * 1024).optional(),
+    })
+    .strict(),
   'files.write': fileTarget
-    .extend({ contentBase64: z.string().max(70 * 1024 * 1024), overwrite: z.boolean().default(false) })
+    .extend({
+      contentBase64: z.string().max(1500 * 1024 * 1024),
+      overwrite: z.boolean().default(false),
+      /** Subida por tramos: se acumulan en un temporal y `done` lo coloca en su destino. */
+      part: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), done: z.boolean(), abort: z.boolean().optional() }).strict().optional(),
+    })
     .strict(),
   'files.mkdir': fileTarget,
   'files.rename': fileTarget.extend({ newName: fileNameSchema }).strict(),
@@ -178,7 +203,7 @@ export const AGENT_ACTIONS = {
   'files.chmod': fileTarget.extend({ mode: fileModeSchema }).strict(),
   'files.copy': fileTarget.extend({ dest: relPathSchema }).strict(),
   'files.move': fileTarget.extend({ dest: relPathSchema }).strict(),
-  'files.extract': fileTarget,
+  'files.extract': fileTarget.extend({ overwrite: z.boolean().default(false), maxBytes: z.number().int().min(0).optional() }).strict(),
 
   // SSL
   'ssl.issue': z.object({ slug: slugSchema, domains: z.array(domainSchema).min(1).max(50), email: z.string().email().nullable() }).strict(),

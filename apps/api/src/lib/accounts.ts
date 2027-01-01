@@ -168,6 +168,13 @@ export async function ensureDiskAvailable(app: FastifyInstance, accountId: strin
   }
 }
 
+/** Bytes que la cuenta aún puede ocupar, medidos ahora; null si su plan no limita el disco. */
+export async function remainingDiskBytes(app: FastifyInstance, accountId: string): Promise<number | null> {
+  const { disk_mb } = await planOf(app.db, accountId);
+  if (disk_mb === null) return null;
+  return Math.max(0, disk_mb * 1024 * 1024 - (await refreshDisk(app, accountId, { force: true })));
+}
+
 export async function accountPrefix(db: Db, accountId: string): Promise<string> {
   const r = await db.query<{ prefix: string }>('SELECT prefix FROM accounts WHERE id = $1', [accountId]);
   if (!r.rows[0]) throw notFound('Cuenta');

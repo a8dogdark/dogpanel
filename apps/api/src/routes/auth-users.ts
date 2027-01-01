@@ -110,7 +110,7 @@ export async function authRoutes(app: FastifyInstance) {
         ? (
             await db.query<{ id: string; status: 'active' | 'suspended' | 'pending_payment'; plan_name: string; domain: string | null }>(
               `SELECT a.id, a.status, p.name AS plan_name,
-                      (SELECT domain FROM sites s WHERE s.account_id = a.id ORDER BY (s.kind = 'primary') DESC, s.created_at LIMIT 1) AS domain
+                      (SELECT domain FROM sites s WHERE s.account_id = a.id ORDER BY (s.kind <> 'subdomain') DESC, s.created_at LIMIT 1) AS domain
                  FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = $1`,
               [req.user!.accountId],
             )

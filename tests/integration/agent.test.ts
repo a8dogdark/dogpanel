@@ -90,6 +90,21 @@ describe('acciones (sandbox)', () => {
     expect(ag.exec.log.some((l) => l.cmd === 'systemctl' && l.args.includes('nginx.service'))).toBe(true);
   });
 
+  it('transfiere archivos por tramos a través del agente', async () => {
+    const id = 'b'.repeat(32);
+    const part = (text: string, done: boolean) =>
+      ag.client.call('files.write', { slug: 'demo-test', path: 'public/tramos.txt', contentBase64: Buffer.from(text).toString('base64'), overwrite: true, part: { id, done } });
+    await part('primero-', false);
+    await part('segundo', true);
+    const read = async (offset: number, length: number) => {
+      const r = await ag.client.call<{ size: number; contentBase64: string }>('files.read', { slug: 'demo-test', path: 'public/tramos.txt', offset, length });
+      return [r.size, Buffer.from(r.contentBase64, 'base64').toString()];
+    };
+    expect(await read(0, 8)).toEqual([15, 'primero-']);
+    expect(await read(8, 8)).toEqual([15, 'segundo']);
+    await ag.client.call('files.delete', { slug: 'demo-test', path: 'public/tramos.txt' });
+  });
+
   it('administrador de archivos confinado', async () => {
     const write = (p: string) => ag.client.call('files.write', { slug: 'demo-test', path: p, contentBase64: Buffer.from('hola').toString('base64'), overwrite: true });
     await write('public/a.txt');

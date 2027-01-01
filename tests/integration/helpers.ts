@@ -28,6 +28,7 @@ export async function startAgent() {
     secret,
     sandboxDir: sb,
     sitesRoot: path.join(sb, 'var/www/dogpanel'),
+    homesRoot: path.join(sb, 'home'),
     backupDir: path.join(sb, 'var/backups/dogpanel'),
     logDir: path.join(sb, 'var/log/dogpanel'),
     stateDir: path.join(sb, 'var/lib/dogpanel'),
@@ -148,4 +149,27 @@ export function authed(s: Session) {
 /** La contraseña inicial de un cliente es temporal: estas pruebas no tratan de ese paso. */
 export async function passwordAccepted(app: App, ...usernames: string[]): Promise<void> {
   for (const u of usernames) await app.db.query('UPDATE users SET must_change_password = false WHERE username = $1', [u]);
+}
+
+/** Alta de una cuenta y, aparte, de un dominio suyo (crear la cuenta ya no crea ninguno). */
+export async function accountWithDomain(app: App, admin: Session, account: object, domain: string): Promise<{ account: { id: string; userId: string } }> {
+  const post = async (url: string, payload: object) => {
+    const r = await app.inject({ method: 'POST', url: `/api${url}`, headers: authed(admin), payload });
+    if (r.statusCode !== 201) throw new Error(`POST ${url} → ${r.statusCode}: ${r.body}`);
+    return r.json();
+  };
+  const made = await post('/accounts', account);
+  await post('/sites', { domain, type: 'php', accountId: made.account.id });
+  return made;
+}
+
+/** Usuario propietario para los dominios que crea el administrador. */
+export async function ownerAccount(app: App, admin: Session): Promise<string> {
+  const post = async (url: string, payload: object) => {
+    const r = await app.inject({ method: 'POST', url: `/api${url}`, headers: authed(admin), payload });
+    if (r.statusCode !== 201) throw new Error(`POST ${url} → ${r.statusCode}: ${r.body}`);
+    return r.json();
+  };
+  const plan = await post('/plans', { name: 'Del administrador', maxSites: 20, maxSubdomains: 20, maxApps: 20, diskMb: 4096, enabledFeatures: ['aspnet'] });
+  return (await post('/accounts', { username: 'propietario', password: 'Clave-Segura-Larga-26!', planId: plan.id })).account.id;
 }

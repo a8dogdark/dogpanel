@@ -1032,3 +1032,79 @@ PENDIENTE
      (ese mismo archivo, sin regenerarlo).
   2. Ejecutar installer/scripts/publish-metadata.sh y hacer commit y push de
      release.json en la raíz de main. No se publicó antes a propósito.
+
+
+==============================================================================
+DOMINIOS POR USUARIO Y ADMINISTRADOR DE ARCHIVOS · 2026-12-31
+==============================================================================
+
+HECHO
+  - Crear cuentas ya no crea dominios; cada usuario registra los suyos. Alta fallida = se deshace.
+  - Cada dominio tiene public_html/, deploy/ y process/ (privadas) en /var/www/dogpanel/<id>/.
+  - ZIP: extractor propio (rutas, enlaces, límite de tamaño, ZIP de Windows), opción sobrescribir.
+  - Apps Node desde deploy/<proyecto>; «Compilar y publicar» para React/estáticos.
+  - Migración 013 (sites.app_dir). No modifica datos existentes.
+
+PRUEBAS
+  pnpm test 327/327, typecheck y lint correctos, e2e 9/9 (el recorrido nuevo fue temporal),
+  update.test.sh 25/25, lib.test.sh 141/141.
+  VM AlmaLinux 9.9 x86_64 SELinux enforcing: 1.0.1 instalada, dominio creado, actualizada con
+  update.sh (versión provisional 1.0.2 solo en la copia de prueba) y recorrido completo correcto.
+  NO probado: ARM/Raspberry Pi, AlmaLinux 10, PHP/Laravel/WordPress en la VM, Debian/Ubuntu.
+
+PENDIENTE
+  - La ruta física sigue siendo /var/www/dogpanel/<id>/, no /home/usuario/dominios/.
+  - El usuario Linux es uno por dominio (no uno por cuenta): no se mueven archivos entre dominios.
+  - release/dogpanel-1.0.1.tar.gz NO incluye estos cambios. Publicarlos requiere una versión nueva.
+  - El personal aún puede asignar un sitio a una cuenta desde «Sitios web» / API.
+
+
+==============================================================================
+DOMINIOS EN /home, PROPIETARIO OBLIGATORIO Y ZIP · 2026-12-31
+(sustituye los dos primeros «PENDIENTE» del apartado anterior)
+==============================================================================
+
+HECHO
+  - Dominios en /home/<usuario>/dominios/<dominio>/; /var/www/dogpanel/<id> queda como enlace.
+    Los anteriores se trasladan con el botón «Trasladar a /home» (Dominios). La carpeta
+    original se conserva en /var/www/dogpanel/.anterior/ y se puede borrar tras revisar.
+  - Todo dominio nuevo exige usuario propietario. Clases: Nuevo dominio, Subdominio, Alias.
+  - Activar un pedido antiguo ya no crea el dominio.
+  - ZIP: resultado detallado, progreso de subida, aviso de tamaño y tope de 60000 elementos.
+  - Migración 014 (kind 'domain', sites.in_home).
+
+FALLOS ENCONTRADOS EN LA PRUEBA REAL Y CORREGIDOS
+  cp y semanage no autorizados en el agente; la interfaz daba por bueno un traslado fallido;
+  cron seguía en la ruta antigua; subir antes de cargar la página iba a la raíz (error 400).
+
+PRUEBAS
+  pnpm test 333/333, typecheck y lint correctos, e2e 8/8, update.test.sh 25/25,
+  lib.test.sh 141/141. VM AlmaLinux 9.9 x86_64 SELinux enforcing: 1.0.1 actualizada con
+  update.sh, traslado, navegador real, SFTP, cron, copia/restauración, Node, PHP, publicación
+  React/npm y reinicio. NO probado: ARM/Raspberry Pi, AlmaLinux 10, Debian/Ubuntu,
+  instalador de WordPress sobre /home, instalación desde cero con el código nuevo.
+
+A TENER EN CUENTA
+  - Un usuario Linux por dominio: no se mueven archivos entre dominios distintos.
+  - Cerrar las sesiones SFTP antes de trasladar; si no, ese dominio no se mueve.
+  - Sin publicar: release/dogpanel-1.0.1.tar.gz NO incluye estos cambios (hace falta 1.0.2).
+
+=== VERSIÓN 1.0.2 FINAL (31-12-2026) ===
+Modificado:
+- Usuarios y dominios separados, dominios en /home/<usuario>/dominios, gestor de archivos y ZIP.
+- Corregido: subida/descarga de archivos grandes por tramos (antes tumbaba la API o el agente en equipos de 2 GB).
+- Corregido: compilar React en 2 GB fallaba por memoria (ahora mínimo 1 GB salvo límite del plan).
+- Corregido: «Compilar y publicar» no aparecía para dominios estáticos.
+- Corregido: cada compilación dejaba caché de Node en /tmp.
+- Documentación, CHANGELOG, versión 1.0.2, dependencias de eslint con avisos de seguridad actualizadas.
+Pruebas pasadas:
+- 336/336, tipos, lint, actualizador 25/25, instalador 141/141, ShellCheck, audit, navegador 8/8.
+- AlmaLinux 9.9 (4 GB, desde código) y 10.3 (2 GB, desde paquete) aarch64 EMULADO, instalación limpia,
+  recorrido completo, WordPress 7.2, SFTP, reinicio. Lo instalado coincide con el paquete.
+Observaciones:
+- Quedan 2 denegaciones SELinux sin efecto funcional por máquina: chpasswd (nnp_transition, al crear SFTP)
+  y app-run creando app.log al arrancar.
+- En AlmaLinux 9 la prueba del segundo usuario cortó una vez por reinicio de conexión; repetida, pasó.
+No probado: Raspberry Pi real, Debian/Ubuntu/x86_64 con esta compilación final, Let's Encrypt, correo.
+Recomendado en la Pi: comprobar límites de memoria (cgroups), SELinux de la imagen, cortafuegos y rendimiento.
+Paquete: release/dogpanel-1.0.2.tar.gz. No se publicó nada.

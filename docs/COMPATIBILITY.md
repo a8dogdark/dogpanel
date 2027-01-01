@@ -1,6 +1,6 @@
 # Compatibilidad
 
-> Probado con instalación real en máquinas virtuales (VirtualBox, x86_64) el 2026-12-25: Debian 13, Ubuntu 24.04, AlmaLinux 8.10, 9.9 y 10.3. **Raspberry Pi OS, arm64/armv7, Fedora y el resto de versiones no se han probado en una máquina.** Antes de producción, pruebe en un laboratorio igual a su servidor.
+> Probado con instalación real en máquinas virtuales (VirtualBox, x86_64) el 2026-12-25: Debian 13, Ubuntu 24.04, AlmaLinux 8.10, 9.9 y 10.3. La 1.0.2 se instaló además en AlmaLinux 9.9 y 10.3 **aarch64 emulado** (ver el registro). **Raspberry Pi OS, hardware ARM real, armv7, Fedora y el resto de versiones no se han probado.** Antes de producción, pruebe en un laboratorio igual a su servidor.
 
 ## Matriz
 
@@ -10,7 +10,7 @@
 | Debian | 11 o superior (11, 12, 13…) | amd64, arm64, armv7 | **13 amd64 probado**; resto previstas | PostgreSQL 13/15/17. Debian 11/12 tienen Node < 20 → descarga oficial |
 | Raspberry Pi OS | 11, 12, 13 (base Debian) | arm64, armv7 | Prevista | Pi Zero/1 (ARMv6) **no soportado**. Ver «Raspberry Pi» más abajo |
 | Fedora | ≥ 39 | amd64, arm64 | Prevista, requiere más validación | `postgresql-setup --initdb`, SELinux (booleano y contextos), firewalld, `crond`, usuario web `nginx`, pool PHP en `/etc/php-fpm.d` |
-| AlmaLinux | 8, 9, 10 | x86_64, aarch64 | **8.10, 9.9 y 10.3 x86_64 probados** (SELinux *enforcing*; firewalld en 8 y 10) | Ver [INSTALLATION.md](INSTALLATION.md#almalinux).  |
+| AlmaLinux | 8, 9, 10 | x86_64, aarch64 | **8.10, 9.9 y 10.3 x86_64 probados; 9.9 y 10.3 aarch64 emulado** (SELinux *enforcing*) | Ver [INSTALLATION.md](INSTALLATION.md#almalinux).  |
 | Otras (Arch, Alpine, RHEL/Rocky, openSUSE…) | — | — | No soportadas | El instalador se detiene. `--allow-unsupported` permite continuar en derivados de Debian/Fedora bajo su responsabilidad |
 
 | Requisito | Comportamiento si falta |
@@ -54,15 +54,17 @@ Tipo de sitio «ASP.NET (.NET)»: publique la aplicación (`dotnet publish -c Re
 | 2026-12-25 | AlmaLinux 8.10 | 125 comprobaciones, reinicio | SELinux *enforcing*, `/proc` con `hidepid=2` |
 | 2026-12-25 | AlmaLinux 10.3 | 125 comprobaciones, reinicio | SELinux *enforcing* |
 
-No probado: hardware Raspberry Pi/ARM, Debian 11 (Debian 12 solo instalador y actualizador, ver abajo), Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.
+**1.0.2 en aarch64 emulado** (31-12-2026; QEMU, CPU Cortex-A72, sin hardware real): instalación limpia de AlmaLinux 9.9 (4 GB, compilando desde el código) y 10.3 (2 GB, perfil LITE, desde el paquete), SELinux *enforcing*; cuentas, dominios, subdominios, archivos y ZIP desde el navegador, PHP 8.3, React, Node.js, WordPress, cron, SFTP, aislamiento entre cuentas y reinicio.
+
+No probado: hardware Raspberry Pi, Debian 11 (Debian 12 solo instalador y actualizador, ver abajo), Ubuntu 22.04/26.04, Fedora, Let's Encrypt real, entrega de correo y DNS en internet.
 
 **Instalador y actualizador de un solo archivo** (30-12-2026), en máquinas virtuales x86_64 con Ubuntu 24.04, Debian 12 y AlmaLinux 9.9 (SELinux en modo estricto), con GitHub simulado dentro de cada máquina: instalación nueva con los tres comandos, actualización desde el panel, fallos de hash, descarga, contenido, migración, servicios, Nginx y salud con recuperación, `kill -9` y reinicio en seco a mitad de una migración, autorizaciones simultáneas, permisos de operador y reejecución de `install.sh`. No se ha probado contra GitHub real ni en ARM.
 
-**No probado en máquina real:** certificados de Let's Encrypt (sin dominio público), MariaDB, WordPress, desinstalación, Raspberry Pi y arquitecturas ARM.
+**No probado en máquina real:** certificados de Let's Encrypt (sin dominio público), Raspberry Pi y hardware ARM.
 
 ## Raspberry Pi (4 y 5, de 2 a 8 GB)
 
-Funciona con **Raspberry Pi OS** (Debian 12/13) y con **Ubuntu Server 22.04 o superior** (24.04, 25.x, 26.04) en arm64.
+Previsto para **AlmaLinux 9 y 10** (aarch64), **Raspberry Pi OS** (Debian 12/13) y **Ubuntu Server 22.04 o superior** en arm64. **Ninguno se ha probado en una Raspberry Pi real.**
 
 | RAM de la Pi | Perfil automático | Notas |
 |---|---|---|
@@ -70,7 +72,7 @@ Funciona con **Raspberry Pi OS** (Debian 12/13) y con **Ubuntu Server 22.04 o su
 | 4 GB | STANDARD | |
 | 8 GB | PERFORMANCE | |
 
-- **Compilar en una Pi es lento** (10-15 minutos con 2 GB). Lo más rápido es instalar el paquete ya compilado: el instalador lo descarga de GitHub Releases cuando existe (ejecute el workflow *Release* o publique una etiqueta `vX.Y.Z`) y, si no, compila el código fuente.
+- **Compilar en una Pi es lento** (10-15 minutos con 2 GB). Lo más rápido es instalar el paquete ya compilado de GitHub Releases (`dogpanel-X.Y.Z.tar.gz`, se descomprime y se ejecuta su `installer/install.sh`); los tres comandos del README compilan el código de `main`.
 - Con poca memoria se compila **un módulo cada vez** y con el heap acotado; tres compilaciones simultáneas agotan 2 GB.
 - En un Ubuntu recién instalado, `unattended-upgrades` bloquea apt unos minutos: el instalador espera a que termine.
 - Las tarjetas SD son lentas: el instalador espera hasta 60 s al agente y 2 min a la API en el primer arranque. Un SSD por USB mejora mucho la experiencia.

@@ -45,7 +45,7 @@ describe('actualización del panel', () => {
 
   it('detecta una versión nueva; un fallo de GitHub no borra lo conocido', async () => {
     const ok = (await call(admin, 'POST', '/panel-update/check')).json();
-    expect(ok).toMatchObject({ installed: '1.0.1', state: 'available', checkError: null, latest: { version: '1.1.0' } });
+    expect(ok).toMatchObject({ installed: '1.0.2', state: 'available', checkError: null, latest: { version: '1.1.0' } });
     expect((await call(admin, 'GET', '/panel-update/notice')).json()).toEqual({ version: '1.1.0' });
     status = 500;
     const bad = (await call(admin, 'POST', '/panel-update/check')).json();

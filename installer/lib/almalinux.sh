@@ -97,12 +97,17 @@ alma_configure_selinux() {
   alma_fcontext httpd_config_t "${DP_ETC}/nginx-panel-custom.conf"
   alma_fcontext httpd_sys_content_t "${DP_PREFIX}/releases(/.*)?/dist/web(/.*)?"
   # El orden importa: entre reglas locales gana la última añadida.
-  alma_fcontext httpd_sys_rw_content_t "${DP_SITES}/[^/]+/(public|public_html|app|tmp)(/.*)?"
+  alma_fcontext httpd_sys_rw_content_t "${DP_SITES}/[^/]+/(public|public_html|app|deploy|process|tmp)(/.*)?"
   alma_fcontext httpd_log_t "${DP_SITES}/[^/]+/logs(/.*)?"
   # app.log lo abre systemd (StandardOutput=append:), que no puede escribir en httpd_log_t.
   alma_fcontext var_log_t "${DP_SITES}/[^/]+/logs/app\\.log.*"
+  # Dominios en /home/<usuario>/dominios/. La carpeta de cada cuenta la etiqueta el agente.
+  alma_fcontext httpd_sys_content_t "/home/[^/]+/dominios(/.*)?"
+  alma_fcontext httpd_sys_rw_content_t "/home/[^/]+/dominios/[^/]+/(public|public_html|app|deploy|process|tmp)(/.*)?"
+  alma_fcontext httpd_log_t "/home/[^/]+/dominios/[^/]+/logs(/.*)?"
+  alma_fcontext var_log_t "/home/[^/]+/dominios/[^/]+/logs/app\\.log.*"
   local d
-  for d in "$DP_ETC" "$DP_PREFIX" "$DP_SITES"; do
+  for d in "$DP_ETC" "$DP_PREFIX" "$DP_SITES" /home/*/dominios; do
     [[ -d "$d" ]] && run_quiet restorecon -R "$d"
   done
   ok "SELinux: contextos y booleanos configurados"

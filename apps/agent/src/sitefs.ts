@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PathError, resolveInside } from './fsutil.js';
+import { extractZip, ZipError } from './unzip.js';
 
 /**
  * Operaciones sobre los archivos de un sitio.
@@ -15,13 +16,14 @@ import { PathError, resolveInside } from './fsutil.js';
 
 export type SiteFsOp =
   | { op: 'list'; path: string }
-  | { op: 'read'; path: string; maxBytes: number }
-  | { op: 'write'; path: string; contentBase64: string; overwrite: boolean }
+  | { op: 'read'; path: string; maxBytes: number; offset?: number; length?: number }
+  | { op: 'write'; path: string; contentBase64: string; overwrite: boolean; part?: { id: string; done: boolean; abort?: boolean }; maxBytes?: number }
   | { op: 'mkdir'; path: string }
   | { op: 'rename'; path: string; newName: string }
   | { op: 'copy'; path: string; dest: string }
   | { op: 'move'; path: string; dest: string }
-  | { op: 'extract'; path: string }
+  | { op: 'extract'; path: string; overwrite?: boolean; maxBytes?: number }
+  | { op: 'publish'; from: string; path: string }
   | { op: 'remove'; path: string }
   | { op: 'chmod'; path: string; mode: string }
   | { op: 'ensureDocRoot'; path: string; placeholder: string | null }
@@ -41,7 +43,7 @@ export class SiteFsError extends Error {
   }
 }
 
-const PROTECTED_TOP = new Set(['', 'public', 'public_html', 'app', 'logs', 'tmp', 'acme', 'backups']);
+const PROTECTED_TOP = new Set(['', 'public', 'public_html', 'app', 'deploy', 'process', 'logs', 'tmp', 'acme', 'backups']);
 
 /** Marca de la página inicial que crea el panel: se puede reemplazar sin avisar. */
 export const PLACEHOLDER_MARK = 'Sitio creado con DOGPANEL';
@@ -52,6 +54,10 @@ export const PLACEHOLDER_MARK = 'Sitio creado con DOGPANEL';
  */
 export const DIR_MODE = 0o2750;
 export const FILE_MODE = 0o640;
+
+/** Tope de lo que puede ocupar un archivo descomprimido cuando la cuenta no tiene cuota. */
+export const MAX_EXTRACT_BYTES = 4 * 1024 ** 3;
+const MAX_EXTRACT_ENTRIES = 60_000;
 
 /** Aplica la política a un árbol sin seguir enlaces. Lo que ya es privado (600, 700) no se abre. */
 export async function normalizeTree(abs: string): Promise<number> {
@@ -70,8 +76,22 @@ export async function normalizeTree(abs: string): Promise<number> {
   return 1;
 }
 
+export interface MergeResult {
+  added: number;
+  /** Rutas incorporadas (una carpeta nueva cuenta como un elemento). */
+  files: string[];
+  /** Elementos que no se incorporaron porque ya existía otro con ese nombre. */
+  skipped: string[];
+}
+
+/** La página inicial que crea el panel no es contenido del usuario: se reemplaza sin preguntar. */
+async function isPlaceholder(file: string): Promise<boolean> {
+  const text = await fs.readFile(file, 'utf8').catch(() => '');
+  return text.length < 4096 && text.includes(PLACEHOLDER_MARK);
+}
+
 /** Mueve el contenido de `from` dentro de `to`, sin atravesar enlaces del destino. */
-async function mergeTree(from: string, to: string, overwrite: boolean, skip: Set<string>, rel = ''): Promise<void> {
+async function mergeTree(from: string, to: string, overwrite: boolean, skip: Set<string>, rel = '', res: MergeResult = { added: 0, files: [], skipped: [] }): Promise<MergeResult> {
   for (const name of await fs.readdir(from)) {
     const r = rel ? `${rel}/${name}` : name;
     const src = path.join(from, name);
@@ -79,10 +99,38 @@ async function mergeTree(from: string, to: string, overwrite: boolean, skip: Set
     const s = await fs.lstat(src);
     const d = await fs.lstat(dst).catch(() => null);
     if (d && skip.has(r)) continue;
-    if (!d) await fs.rename(src, dst);
-    else if (s.isDirectory() && d.isDirectory()) await mergeTree(src, dst, overwrite, skip, r);
-    else if (overwrite && !d.isDirectory() && !s.isDirectory()) await fs.rename(src, dst);
+    if (d && s.isDirectory() && d.isDirectory()) {
+      await mergeTree(src, dst, overwrite, skip, r, res);
+      continue;
+    }
+    const replace = d && !d.isDirectory() && !s.isDirectory() && (overwrite || (r === 'index.html' && d.isFile() && (await isPlaceholder(dst))));
+    if (d && !replace) res.skipped.push(r);
+    else {
+      await fs.rename(src, dst);
+      res.added++;
+      if (res.files.length < 200) res.files.push(s.isDirectory() ? `${r}/` : r);
+    }
   }
+  return res;
+}
+
+/** Elimina enlaces y archivos especiales de una carpeta recién extraída. */
+async function dropLinks(dir: string): Promise<number> {
+  let n = 0;
+  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) n += await dropLinks(p);
+    else if (!e.isFile()) {
+      await fs.rm(p, { force: true });
+      n++;
+    }
+  }
+  return n;
+}
+
+async function ensureRoom(dir: string, bytes: number): Promise<void> {
+  const st = await fs.statfs(dir);
+  if (bytes > st.bavail * st.bsize * 0.95) throw new SiteFsError('NO_SPACE', 'No hay espacio libre suficiente en el disco para descomprimir');
 }
 
 export interface RawEntry {
@@ -94,13 +142,62 @@ export interface RawEntry {
   uid: number;
 }
 
-function run(bin: string, args: string[]): Promise<void> {
+function run(bin: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, timeout: 600_000, maxBuffer: 16 * 1024 * 1024 }, (err, _o, stderr) => {
+    execFile(bin, args, { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, timeout: 600_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new SiteFsError('EXTRACT_FAILED', String(stderr).trim().split('\n').slice(-3).join('\n') || err.message));
-      else resolve();
+      else resolve(String(stdout));
     });
   });
+}
+
+/** Un tramo de una subida. El destino no se toca hasta tener el archivo completo. */
+async function writePart(abs: string, buf: Buffer, part: { id: string; done: boolean; abort?: boolean }, overwrite: boolean, maxBytes?: number): Promise<{ written: number }> {
+  const tmp = path.join(path.dirname(abs), `.dp-upload-${part.id}`);
+  const discard = () => fs.rm(tmp, { force: true });
+  if (part.abort) {
+    await discard();
+    return { written: 0 };
+  }
+  const current = await fs.lstat(abs).catch(() => null);
+  if (current && !overwrite) {
+    await discard();
+    throw new SiteFsError('EXISTS', 'El archivo ya existe');
+  }
+  if (current?.isSymbolicLink()) throw new SiteFsError('PATH_FORBIDDEN', 'No se permite escribir a través de enlaces simbólicos');
+  if (current && !current.isFile()) throw new SiteFsError('EXISTS', 'Ya existe una carpeta con ese nombre');
+  const fh = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o640);
+  let size: number;
+  try {
+    await fh.writeFile(buf);
+    size = (await fh.stat()).size;
+  } catch (e) {
+    await discard();
+    throw e;
+  } finally {
+    await fh.close();
+  }
+  if (maxBytes !== undefined && size > maxBytes) {
+    await discard();
+    throw new SiteFsError('TOO_LARGE', 'El archivo supera el tamaño máximo permitido');
+  }
+  if (!part.done) return { written: buf.length };
+  try {
+    if (current) {
+      await fs.chmod(tmp, current.mode & 0o777);
+      await fs.rename(tmp, abs);
+    } else if (overwrite) await fs.rename(tmp, abs);
+    else {
+      // link falla si el destino apareció mientras se subía: no se pisa.
+      await fs.link(tmp, abs);
+      await discard();
+    }
+  } catch (e) {
+    await discard();
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SiteFsError('EXISTS', 'El archivo ya existe');
+    throw e;
+  }
+  return { written: buf.length };
 }
 
 const exists = (p: string) =>
@@ -154,7 +251,13 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
         const st = await fh.stat();
         if (!st.isFile()) throw new SiteFsError('NOT_FILE', 'No es un archivo regular');
         if (st.size > q.maxBytes) throw new SiteFsError('TOO_LARGE', `El archivo supera el límite (${q.maxBytes} bytes)`);
-        const buf = await fh.readFile();
+        let buf: Buffer;
+        if (q.offset === undefined) buf = await fh.readFile();
+        else {
+          const chunk = Buffer.alloc(Math.min(q.length ?? st.size, Math.max(0, st.size - q.offset)));
+          const { bytesRead } = await fh.read(chunk, 0, chunk.length, q.offset);
+          buf = chunk.subarray(0, bytesRead);
+        }
         return { name: path.basename(abs), size: st.size, contentBase64: buf.toString('base64') };
       } finally {
         await fh.close();
@@ -164,6 +267,7 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       const abs = await inside(q.path);
       if (abs === (await fs.realpath(root))) throw new SiteFsError('PATH_FORBIDDEN', 'Ruta inválida');
       const buf = Buffer.from(q.contentBase64, 'base64');
+      if (q.part) return writePart(abs, buf, q.part, q.overwrite, q.maxBytes);
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK | (q.overwrite ? constants.O_TRUNC : constants.O_EXCL);
       const fh = await fs.open(abs, flags, 0o640).catch((e: NodeJS.ErrnoException) => {
         if (e.code === 'EEXIST') throw new SiteFsError('EXISTS', 'El archivo ya existe');
@@ -172,6 +276,10 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       });
       try {
         await fh.writeFile(buf);
+      } catch (e) {
+        // Disco lleno a medias: no se deja un archivo nuevo truncado.
+        if (!q.overwrite) await fs.rm(abs, { force: true });
+        throw e;
       } finally {
         await fh.close();
       }
@@ -212,19 +320,71 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       const dir = path.dirname(abs);
       const zip = /\.zip$/i.test(abs);
       if (!zip && !/\.(tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(abs)) throw new SiteFsError('UNSUPPORTED', 'Formato no admitido (zip, tar, tar.gz, tar.bz2, tar.xz)');
-      // Se extrae aparte para fijar los permisos (un .zip puede traer 775 o 777) y luego se
-      // incorpora conservando los archivos existentes: nunca se sobrescribe al extraer.
+      if (!(await fs.lstat(abs).catch(() => null))?.isFile()) throw new SiteFsError('NOT_FILE', 'No es un archivo regular');
+      const maxBytes = Math.min(q.maxBytes ?? MAX_EXTRACT_BYTES, MAX_EXTRACT_BYTES);
+      // Se extrae aparte para fijar los permisos (puede traer 775 o 777) y solo se incorpora
+      // cuando todo el archivo se ha leído bien.
       await fs.mkdir(path.join(root, 'tmp')).catch(() => {});
       const stage = await fs.mkdtemp(path.join(await inside('tmp'), '.dp-extract-'));
       try {
-        if (zip) await run('unzip', ['-q', '-n', abs, '-d', stage]);
-        else await run('tar', ['--no-same-owner', '--no-same-permissions', '-xf', abs, '-C', stage]);
+        let links = 0;
+        if (zip) {
+          try {
+            ({ links } = await extractZip(abs, stage, maxBytes, (n) => ensureRoom(stage, n)));
+          } catch (e) {
+            if (e instanceof ZipError) throw new SiteFsError(e.code, e.message);
+            throw e;
+          }
+        } else {
+          const listing = await run('tar', ['--numeric-owner', '-tvf', abs]);
+          if (listing.split('\n').length > MAX_EXTRACT_ENTRIES) throw new SiteFsError('TOO_MANY', `El archivo tiene más de ${MAX_EXTRACT_ENTRIES} elementos`);
+          const total = listing.split('\n').reduce((n, l) => n + Number(/^-\S+\s+\S+\s+(\d+)\s/.exec(l)?.[1] ?? 0), 0);
+          if (total > maxBytes) throw new SiteFsError('TOO_LARGE', `El contenido descomprimido (${Math.ceil(total / 1048576)} MB) supera el espacio disponible`);
+          await ensureRoom(stage, total);
+          await run('tar', ['--no-same-owner', '--no-same-permissions', '-xf', abs, '-C', stage]);
+          links = await dropLinks(stage);
+        }
         for (const name of await fs.readdir(stage)) await normalizeTree(path.join(stage, name));
-        await mergeTree(stage, dir, false, new Set());
+        const r = await mergeTree(stage, dir, q.overwrite ?? false, new Set());
+        return { extracted: true, added: r.added, files: r.files, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), links };
       } finally {
         await fs.rm(stage, { recursive: true, force: true });
       }
-      return { extracted: true };
+    }
+    case 'publish': {
+      // Copia a la carpeta pública el resultado de compilar un proyecto. Nunca archivos ocultos
+      // (.env, .git), dependencias ni enlaces.
+      const project = await inside(q.from);
+      let out: string | null = null;
+      for (const name of ['dist', 'build', 'out']) {
+        const candidate = path.join(project, name);
+        if ((await fs.lstat(candidate).catch(() => null))?.isDirectory() && (await exists(path.join(candidate, 'index.html')))) {
+          out = candidate;
+          break;
+        }
+      }
+      if (!out) throw new SiteFsError('NO_OUTPUT', 'La compilación no generó dist/, build/ ni out/ con un index.html');
+      const to = await inside(q.path);
+      await fs.mkdir(path.join(root, 'tmp')).catch(() => {});
+      const stage = await fs.mkdtemp(path.join(await inside('tmp'), '.dp-publish-'));
+      try {
+        await fs.cp(out, stage, {
+          recursive: true,
+          filter: async (src) => {
+            if (src === out) return true;
+            const name = path.basename(src);
+            if ((name.startsWith('.') && name !== '.well-known') || name === 'node_modules') return false;
+            const st = await fs.lstat(src);
+            return st.isFile() || st.isDirectory();
+          },
+        });
+        for (const name of await fs.readdir(stage)) await normalizeTree(path.join(stage, name));
+        await fs.mkdir(to, { recursive: true, mode: DIR_MODE });
+        const r = await mergeTree(stage, to, true, new Set());
+        return { published: r.added, skipped: r.skipped.slice(0, 20) };
+      } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+      }
     }
     case 'remove': {
       structural(q.path);

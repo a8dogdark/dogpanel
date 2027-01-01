@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { dbIdentSchema, fileModeSchema, fileNameSchema, relPathSchema, servicePasswordSchema, type DatabaseDTO, type DbUserDTO, type FileEntry } from '@dogpanel/shared';
@@ -5,8 +7,11 @@ import { badRequest, conflict, HttpError, notFound, parse } from '../lib/errors.
 import { randomServicePassword } from '../lib/password.js';
 import { audit, iso, runTask } from '../lib/services.js';
 import { requireFeature } from '../lib/hosting.js';
-import { accountPrefix, addDiskUsage, enforceLimit, ensureDiskAvailable, withAccountLock } from '../lib/accounts.js';
+import { accountPrefix, addDiskUsage, enforceLimit, ensureDiskAvailable, withAccountLock, refreshDisk, remainingDiskBytes } from '../lib/accounts.js';
 import { actor, ensureOwned, router, scopeOf, siteFor, uuidParam } from './helpers.js';
+
+/** Los archivos viajan al agente y desde él por tramos: la memoria de la API no crece con su tamaño. */
+const FILE_CHUNK = 2 * 1024 * 1024;
 
 const engineSchema = z.enum(['mariadb', 'postgresql']);
 
@@ -221,6 +226,8 @@ export async function dataRoutes(app: FastifyInstance) {
     if (scope) await ensureDiskAvailable(app, scope);
   }
 
+  r.get('/files/limits', 'files:read', async () => ({ maxUploadMb: app.cfg.maxUploadMb }));
+
   r.get('/files/list', 'files:read', async (req) => {
     const q = parse(fileQuery, req.query);
     return app.agent.call<{ path: string; entries: FileEntry[] }>('files.list', { slug: await slugFor(req, q.siteId), path: q.path });
@@ -240,18 +247,33 @@ export async function dataRoutes(app: FastifyInstance) {
 
   r.get('/files/download', 'files:read', async (req, reply) => {
     const q = parse(fileQuery, req.query);
-    const out = await app.agent.call<{ name: string; contentBase64: string }>('files.read', {
-      slug: await slugFor(req, q.siteId),
-      path: q.path,
-      maxBytes: app.cfg.maxUploadMb * 1024 * 1024,
-    });
+    const slug = await slugFor(req, q.siteId);
+    const read = (offset: number) =>
+      app.agent.call<{ name: string; size: number; contentBase64: string }>('files.read', {
+        slug,
+        path: q.path,
+        maxBytes: app.cfg.maxUploadMb * 1024 * 1024,
+        offset,
+        length: FILE_CHUNK,
+      });
+    const first = await read(0);
     await audit(db, req, 'files.download', q.path);
-    const safeName = out.name.replace(/[^A-Za-z0-9._-]/g, '_');
+    const safeName = first.name.replace(/[^A-Za-z0-9._-]/g, '_');
     void reply
       .header('content-type', 'application/octet-stream')
-      .header('content-disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(out.name)}`)
+      .header('content-length', first.size)
+      .header('content-disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(first.name)}`)
       .header('x-content-type-options', 'nosniff');
-    return reply.send(Buffer.from(out.contentBase64, 'base64'));
+    async function* chunks() {
+      let buf = Buffer.from(first.contentBase64, 'base64');
+      for (let offset = 0; ; ) {
+        yield buf;
+        offset += buf.length;
+        if (offset >= first.size || !buf.length) return;
+        buf = Buffer.from((await read(offset)).contentBase64, 'base64');
+      }
+    }
+    return reply.send(Readable.from(chunks(), { objectMode: false }));
   });
 
   r.put('/files/write', 'files:write', async (req) => {
@@ -273,19 +295,37 @@ export async function dataRoutes(app: FastifyInstance) {
     );
     const q = parse(fileQuery.extend({ overwrite: z.enum(['true', 'false']).default('false') }), fields);
     const name = parse(fileNameSchema, file.filename);
-    const buf = await file.toBuffer();
-    if (file.file.truncated) throw new HttpError(413, 'TOO_LARGE', 'El archivo supera el tamaño máximo');
     const slug = await slugFor(req, q.siteId);
     await quotaGuard(req);
     const target = q.path ? `${q.path}/${name}` : name;
-    await app.agent.call(
-      'files.write',
-      { slug, path: target, contentBase64: buf.toString('base64'), overwrite: q.overwrite === 'true' },
-      { actor: actor(req), timeoutMs: 120_000 },
-    );
-    if (scopeOf(req)) await addDiskUsage(db, scopeOf(req)!, buf.length);
-    await audit(db, req, 'files.upload', `${slug}/${target}`, true, { size: buf.length });
-    return reply.status(201).send({ ok: true, size: buf.length });
+    const overwrite = q.overwrite === 'true';
+    const id = randomBytes(16).toString('hex');
+    const send = (chunk: Buffer, done: boolean, abort?: boolean) =>
+      app.agent.call('files.write', { slug, path: target, contentBase64: chunk.toString('base64'), overwrite, part: { id, done, abort } }, { actor: actor(req), timeoutMs: 120_000 });
+    const tooLarge = () => new HttpError(413, 'TOO_LARGE', 'El archivo supera el tamaño máximo');
+    let pending: Buffer[] = [];
+    let held = 0;
+    let size = 0;
+    try {
+      for await (const piece of file.file as AsyncIterable<Buffer>) {
+        pending.push(piece);
+        held += piece.length;
+        size += piece.length;
+        if (held >= FILE_CHUNK) {
+          await send(Buffer.concat(pending), false);
+          pending = [];
+          held = 0;
+        }
+      }
+      if (file.file.truncated) throw tooLarge();
+      await send(Buffer.concat(pending), true);
+    } catch (e) {
+      await send(Buffer.alloc(0), false, true).catch(() => undefined);
+      throw e;
+    }
+    if (scopeOf(req)) await addDiskUsage(db, scopeOf(req)!, size);
+    await audit(db, req, 'files.upload', `${slug}/${target}`, true, { size });
+    return reply.status(201).send({ ok: true, size });
   });
 
   r.post('/files/mkdir', 'files:write', async (req) => {
@@ -326,12 +366,20 @@ export async function dataRoutes(app: FastifyInstance) {
   }
 
   r.post('/files/extract', 'files:write', async (req) => {
-    const b = parse(fileQuery, req.body);
+    const b = parse(fileQuery.extend({ overwrite: z.boolean().default(false) }), req.body);
     const slug = await slugFor(req, b.siteId);
     await quotaGuard(req);
-    await app.agent.call('files.extract', { slug, path: b.path }, { actor: actor(req), timeoutMs: 620_000 });
-    await audit(db, req, 'files.extract', `${slug}/${b.path}`);
-    return { ok: true };
+    const scope = scopeOf(req);
+    // El límite es lo que le queda a la cuenta: se comprueba antes de escribir nada.
+    const maxBytes = scope ? await remainingDiskBytes(app, scope) : null;
+    const out = await app.agent.call<{ added: number; skippedCount: number; skipped: string[]; links: number }>(
+      'files.extract',
+      { slug, path: b.path, overwrite: b.overwrite, ...(maxBytes === null ? {} : { maxBytes }) },
+      { actor: actor(req), timeoutMs: 620_000 },
+    );
+    if (scope && maxBytes !== null) await refreshDisk(app, scope, { force: true });
+    await audit(db, req, 'files.extract', `${slug}/${b.path}`, true, { overwrite: b.overwrite, added: out.added, skipped: out.skippedCount });
+    return { ok: true, ...out };
   });
 
   /** Devuelve una carpeta a los permisos recomendados (dueño escribe, el servidor web solo lee). */

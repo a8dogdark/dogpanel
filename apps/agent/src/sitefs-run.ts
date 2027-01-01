@@ -15,6 +15,7 @@ function toReply(e: unknown): Reply {
   if (e instanceof SiteFsError) return { ok: false, code: e.code, message: e.message };
   const code = (e as NodeJS.ErrnoException).code;
   if (code === 'EACCES' || code === 'EPERM') return { ok: false, code: 'PERMISSION_DENIED', message: 'El usuario del sitio no tiene permiso sobre esa ruta' };
+  if (code === 'ENOSPC' || code === 'EDQUOT') return { ok: false, code: 'NO_SPACE', message: 'No queda espacio en el disco' };
   if (code === 'ENOENT') return { ok: false, code: 'NOT_FOUND', message: 'No encontrado' };
   return { ok: false, code: 'FS_ERROR', message: e instanceof Error ? e.message : String(e) };
 }

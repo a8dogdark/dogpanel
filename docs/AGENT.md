@@ -22,7 +22,7 @@ El agente (`apps/agent`, servicio `dogpanel-agent`) es el único componente con 
 | Sitios / Nginx | `sites.apply`, `sites.remove`, `sites.status`, `nginx.test`, `nginx.reload`, `nginx.status` | `apply` genera vhost, unidades de PHP-FPM, Apache o aplicación y reglas nftables; `nginx -t` y reversión automática |
 | Apps | `apps.control`, `apps.wordpressInstall` | WordPress: descarga oficial + verificación SHA-1 publicada por wordpress.org |
 | Bases de datos | `db.status`, `db.list`, `db.create`, `db.drop`, `db.userCreate`, `db.userDrop`, `db.userPassword`, `db.grant`, `db.revoke` | SQL por stdin; MariaDB vía unix_socket como root; PostgreSQL vía `runuser -u postgres` |
-| Archivos | `files.list`, `files.read`, `files.write`, `files.mkdir`, `files.rename`, `files.delete`, `files.chmod` | Confinado a `/var/www/dogpanel/<slug>` |
+| Archivos | `files.list`, `files.read`, `files.write`, `files.mkdir`, `files.rename`, `files.delete`, `files.chmod` | Confinado a la carpeta del dominio |
 | SSL | `ssl.issue`, `ssl.renew`, `ssl.status` | certbot `--webroot` sobre `<sitio>/acme` |
 | SFTP | `sftp.create`, `sftp.delete`, `sftp.password`, `sftp.setEnabled` | Solo usuarios del grupo `dogpanel-sftp`; drop-in sshd validado con `sshd -t` |
 | Backups | `backup.create`, `backup.verify`, `backup.restore`, `backup.delete` | tar.gz + SHA-256 + manifest |
@@ -49,9 +49,9 @@ Un test (`tests/unit/protocol.test.ts`) garantiza que ninguna acción se llama e
 ## Usuarios y permisos de los sitios
 
 - Cada sitio tiene un usuario/grupo `dp_<slug>` sin shell. El servidor web se añade a su grupo para leer los archivos.
-- `/var/www/dogpanel/<slug>` es de root (requisito del chroot SFTP); `public_html/`, `app/`, `tmp/`, `logs/` son del usuario del sitio. Permisos: carpetas 2750 (setgid), archivos 640, ejecutables 750, privados 600, `tmp/` 2770; el servidor web pertenece al grupo del sitio y solo lee.
+- La carpeta del dominio (`/home/<usuario>/dominios/<dominio>`, enlazada desde `/var/www/dogpanel/<slug>`) y sus carpetas superiores son de root (requisito del chroot SFTP); `public_html/`, `deploy/`, `process/`, `app/`, `tmp/`, `logs/` son del usuario del sitio. Permisos: carpetas 2750 (setgid), archivos 640, ejecutables 750, privados 600, `tmp/` 2770; el servidor web pertenece al grupo del sitio y solo lee.
 - PHP-FPM: un servicio propio por sitio (`dogpanel-php-<slug>`) que corre entero con ese usuario, `open_basedir` limitado a la carpeta del sitio y funciones de ejecución deshabilitadas.
-- Node/Python: unidad `dogpanel-app-<slug>.service` con `User=dp_<slug>`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`.
+- Node/Python: unidad `dogpanel-app-<slug>.service` con `User=dp_<slug>`, `ProtectSystem=strict`, `ProtectHome=tmpfs` (solo ve su propia carpeta), `NoNewPrivileges`, `MemoryMax`.
 
 ## Auditoría
 

@@ -29,7 +29,8 @@ En producción el instalador genera `/etc/dogpanel/dogpanel.env` (0640 root:dogp
 | `DOGPANEL_AGENT_SOCKET_GROUP` | `dogpanel` | Grupo con acceso al socket |
 | `DOGPANEL_AGENT_SECRET_FILE` | — | Archivo con el secreto HMAC (≥ 32 caracteres). Alternativa solo para pruebas: `DOGPANEL_AGENT_SECRET` |
 | `DOGPANEL_SANDBOX_DIR` | `.dev/sandbox` | Raíz del sistema simulado (sandbox) |
-| `DOGPANEL_SITES_ROOT` | `/var/www/dogpanel` | Carpeta de los sitios |
+| `DOGPANEL_SITES_ROOT` | `/var/www/dogpanel` | Enlaces a los dominios (y dominios sin propietario) |
+| `DOGPANEL_HOMES_ROOT` | `/home` | Carpetas personales de las cuentas |
 | `DOGPANEL_BACKUP_DIR` | `/var/backups/dogpanel` | Destino de backups |
 | `DOGPANEL_LOG_DIR` | `/var/log/dogpanel` | Logs del panel y de cron |
 | `DOGPANEL_STATE_DIR` | `/var/lib/dogpanel` | Estado |

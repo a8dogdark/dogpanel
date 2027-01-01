@@ -16,7 +16,7 @@ import path from 'node:path';
 export const BINARY_ALLOWLIST = [
   'systemctl', 'journalctl', 'nginx', 'certbot', 'openssl',
   'useradd', 'userdel', 'usermod', 'groupadd', 'groupdel', 'chpasswd', 'id', 'getent', 'gpasswd',
-  'chown', 'tar', 'sha256sum', 'ss', 'df',
+  'chown', 'cp', 'semanage', 'tar', 'sha256sum', 'ss', 'df',
   'ufw', 'firewall-cmd', 'nft', 'iptables', 'fail2ban-client',
   'mariadb', 'mysql', 'mysqldump', 'mariadb-dump', 'psql', 'pg_dump', 'runuser',
   'php', 'php-fpm', 'node', 'dotnet', 'python3', 'sshd', 'apt-get', 'dpkg-query', 'dnf', 'rpm',

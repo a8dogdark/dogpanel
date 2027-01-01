@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sliceName } from '@dogpanel/shared';
 import { enforceUsage } from '../../apps/api/src/lib/hosting';
-import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted, accountWithDomain } from './helpers';
 
 /** Planes (funciones y recursos), DNS, correo y registros: cada cuenta solo alcanza lo suyo. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -33,8 +33,8 @@ beforeAll(async () => {
       disabledFeatures: ['apache', 'node'],
     })
   ).id;
-  await ok(admin, 'POST', '/accounts', { username: 'ana', password: PW, planId, domain: 'ana.test' });
-  await ok(admin, 'POST', '/accounts', { username: 'beto', password: PW, planId, domain: 'beto.test' });
+  await accountWithDomain(ctx.app, admin, { username: 'ana', password: PW, planId }, 'ana.test');
+  await accountWithDomain(ctx.app, admin, { username: 'beto', password: PW, planId }, 'beto.test');
   await passwordAccepted(ctx.app, 'ana', 'beto');
   ana = await login(ctx.app, 'ana', PW);
   beto = await login(ctx.app, 'beto', PW);
@@ -80,7 +80,7 @@ describe('recursos y funciones del plan', () => {
     await enforceUsage(ctx.app, () => {});
     expect((await site(ana, 'ana.test')).overQuota).toBe(true);
     expect((await site(beto, 'beto.test')).overQuota).toBe(false);
-    expect(sandbox(`etc/systemd/system/dogpanel-php-${s.slug}.service`)).toContain(`/${s.slug}/tmp\n`);
+    expect(sandbox(`etc/systemd/system/dogpanel-php-${s.slug}.service`)).toContain('/dominios/ana.test/tmp\n');
     await ok(ana, 'POST', '/files/delete', { siteId: s.id, path: 'public_html/grande.txt' });
     await ctx.app.db.query('UPDATE plans SET disk_mb = 2048 WHERE id = $1', [planId]);
     await enforceUsage(ctx.app, () => {});

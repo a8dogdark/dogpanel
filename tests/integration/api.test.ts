@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, ownerAccount } from './helpers';
 
 let ctx: Awaited<ReturnType<typeof startApi>>;
 let admin: Session;
@@ -86,18 +86,27 @@ describe('usuarios y RBAC', () => {
 
 describe('sitios, dominios y módulos', () => {
   let siteId: string;
+  let accountId: string;
+  beforeAll(async () => {
+    accountId = await ownerAccount(ctx.app, admin);
+  });
+  it('exige elegir el usuario propietario', async () => {
+    const r = await inject('POST', '/api/sites', admin, { domain: 'sin-dueno.test', type: 'static' });
+    expect(r.json().error.code).toBe('OWNER_REQUIRED');
+    expect((await inject('POST', '/api/domains', admin, { name: 'sin-dueno.test', kind: 'domain' })).json().error.code).toBe('OWNER_REQUIRED');
+  });
   it('crea un sitio', async () => {
-    const r = await inject('POST', '/api/sites', admin, { domain: 'MiSitio.test', type: 'node', appPort: 3001, appCommand: 'node server.js' });
+    const r = await inject('POST', '/api/sites', admin, { accountId, domain: 'MiSitio.test', type: 'node', appPort: 3001, appCommand: 'node server.js' });
     expect(r.statusCode).toBe(201);
     const s = r.json();
     expect(s).toMatchObject({ domain: 'misitio.test', slug: 'misitio-test', status: 'active', systemUser: 'dp_misitio_test' });
     siteId = s.id;
   });
   it('rechaza duplicados y entradas inválidas', async () => {
-    expect((await inject('POST', '/api/sites', admin, { domain: 'misitio.test', type: 'static' })).statusCode).toBe(409);
-    expect((await inject('POST', '/api/sites', admin, { domain: 'bad;domain', type: 'static' })).statusCode).toBe(422);
-    expect((await inject('POST', '/api/sites', admin, { domain: 'n.test', type: 'node' })).statusCode).toBe(422);
-    expect((await inject('POST', '/api/sites', admin, { domain: 'n.test', type: 'node', appPort: 3001, appCommand: 'node a.js' })).statusCode).toBe(409);
+    expect((await inject('POST', '/api/sites', admin, { accountId, domain: 'misitio.test', type: 'static' })).statusCode).toBe(409);
+    expect((await inject('POST', '/api/sites', admin, { accountId, domain: 'bad;domain', type: 'static' })).statusCode).toBe(422);
+    expect((await inject('POST', '/api/sites', admin, { accountId, domain: 'n.test', type: 'node' })).statusCode).toBe(422);
+    expect((await inject('POST', '/api/sites', admin, { accountId, domain: 'n.test', type: 'node', appPort: 3001, appCommand: 'node a.js' })).statusCode).toBe(409);
   });
   it('vista previa de Nginx', async () => {
     const r = await inject('GET', `/api/sites/${siteId}/nginx`, admin);

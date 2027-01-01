@@ -41,33 +41,9 @@ function PlanSelect({ plans, value, current, onChange }: { plans: PlanDTO[]; val
   );
 }
 
-const SITE_TYPES: Array<[string, string]> = [['php', 'PHP'], ['static', 'HTML estático'], ['react', 'React / SPA'], ['laravel', 'Laravel']];
-
-function DomainFields({ domain, type, onDomain, onType }: { domain: string; type: string; onDomain: (v: string) => void; onType: (v: string) => void }) {
-  return (
-    <div className="grid grid--2">
-      <Field label="Dominio principal (opcional)" hint="Se crea junto con el servicio.">
-        {(id) => <Input id={id} value={domain} onChange={(e) => onDomain(e.target.value)} placeholder="cliente.com" />}
-      </Field>
-      <Field label="Tipo de sitio">
-        {(id) => (
-          <Select id={id} value={type} onChange={(e) => onType(e.target.value)}>
-            {SITE_TYPES.map(([v, label]) => (
-              <option key={v} value={v}>
-                {label}
-              </option>
-            ))}
-          </Select>
-        )}
-      </Field>
-    </div>
-  );
-}
-
 interface Secret {
   username: string;
   password: string;
-  siteError?: string | null;
 }
 
 /** La contraseña temporal se muestra una sola vez: el panel solo guarda su resumen cifrado. */
@@ -87,7 +63,6 @@ function SecretModal({ secret, onClose }: { secret: Secret; onClose: () => void 
         </dd>
       </dl>
       <Alert level="warning">Cópiela y entréguela por un canal seguro: no se volverá a mostrar. Al entrar deberá configurar el doble factor y cambiarla.</Alert>
-      {secret.siteError && <Alert level="error">La cuenta se creó, pero el dominio no se pudo preparar: {secret.siteError}</Alert>}
       <div className="form-actions">
         {window.isSecureContext && <Button onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}>{copied ? 'Copiado' : 'Copiar datos'}</Button>}
         <Button variant="primary" onClick={onClose}>
@@ -98,8 +73,8 @@ function SecretModal({ secret, onClose }: { secret: Secret; onClose: () => void 
   );
 }
 
-function NewClientModal({ plans, onClose, onDone }: { plans: PlanDTO[]; onClose: () => void; onDone: (secret: Secret | null, siteError: string | null) => void }) {
-  const [f, setF] = useState({ username: '', fullName: '', email: '', password: '', planId: '', domain: '', siteType: 'php' });
+function NewClientModal({ plans, onClose, onDone }: { plans: PlanDTO[]; onClose: () => void; onDone: (secret: Secret | null) => void }) {
+  const [f, setF] = useState({ username: '', fullName: '', email: '', password: '', planId: '', active: true });
   const [manual, setManual] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,16 +88,15 @@ function NewClientModal({ plans, onClose, onDone }: { plans: PlanDTO[]; onClose:
     setBusy(true);
     try {
       const username = f.username.trim();
-      const r = await api.post<{ siteError: string | null; temporaryPassword: string | null }>('/accounts', {
+      const r = await api.post<{ temporaryPassword: string | null }>('/accounts', {
         username,
         fullName: f.fullName.trim() || null,
         email: f.email.trim() || null,
         ...(manual ? { password: f.password } : {}),
         planId: f.planId,
-        domain: f.domain.trim().toLowerCase() || undefined,
-        siteType: f.siteType,
+        suspended: !f.active,
       });
-      onDone(r.temporaryPassword ? { username, password: r.temporaryPassword, siteError: r.siteError } : null, r.siteError);
+      onDone(r.temporaryPassword ? { username, password: r.temporaryPassword } : null);
       onClose();
     } catch (ex) {
       setErr(errorMessage(ex));
@@ -150,7 +124,10 @@ function NewClientModal({ plans, onClose, onDone }: { plans: PlanDTO[]; onClose:
           </Field>
         )}
         <PlanSelect plans={plans} value={f.planId} onChange={(planId) => set({ planId })} />
-        <DomainFields domain={f.domain} type={f.siteType} onDomain={(domain) => set({ domain })} onType={(siteType) => set({ siteType })} />
+        <div className="field">
+          <Checkbox label="Cuenta activa" checked={f.active} onChange={(active) => set({ active })} />
+        </div>
+        <p className="muted small">No se crea ningún dominio: el usuario registra los suyos desde «Dominios» al entrar.</p>
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
@@ -163,10 +140,8 @@ function NewClientModal({ plans, onClose, onDone }: { plans: PlanDTO[]; onClose:
   );
 }
 
-function AddServiceModal({ client, plans, onClose, onDone }: { client: ClientDTO; plans: PlanDTO[]; onClose: () => void; onDone: (siteError: string | null) => void }) {
+function AddServiceModal({ client, plans, onClose, onDone }: { client: ClientDTO; plans: PlanDTO[]; onClose: () => void; onDone: () => void }) {
   const [planId, setPlanId] = useState('');
-  const [domain, setDomain] = useState('');
-  const [siteType, setSiteType] = useState('php');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -175,8 +150,8 @@ function AddServiceModal({ client, plans, onClose, onDone }: { client: ClientDTO
     setErr(null);
     setBusy(true);
     try {
-      const r = await api.post<{ siteError: string | null }>(`/clients/${client.id}/services`, { planId, domain: domain.trim().toLowerCase() || undefined, siteType });
-      onDone(r.siteError);
+      await api.post(`/clients/${client.id}/services`, { planId });
+      onDone();
       onClose();
     } catch (ex) {
       setErr(errorMessage(ex));
@@ -189,7 +164,6 @@ function AddServiceModal({ client, plans, onClose, onDone }: { client: ClientDTO
     <Modal title={`Nuevo servicio para ${client.username}`} onClose={onClose}>
       <form onSubmit={submit}>
         <PlanSelect plans={plans} value={planId} onChange={setPlanId} />
-        <DomainFields domain={domain} type={siteType} onDomain={setDomain} onType={setSiteType} />
         {err && <Alert level="error">{err}</Alert>}
         <div className="form-actions">
           <Button onClick={onClose}>Cancelar</Button>
@@ -586,14 +560,14 @@ export function ClientsPage() {
         <NewClientModal
           plans={plans.data}
           onClose={close}
-          onDone={(s, siteError) => {
+          onDone={(s) => {
             setSecret(s);
-            setNote(s ? null : siteError);
+            setNote(null);
             reload();
           }}
         />
       )}
-      {dialog?.kind === 'add' && plans.data && <AddServiceModal client={dialog.client} plans={plans.data} onClose={close} onDone={(w) => { setNote(w); reload(); }} />}
+      {dialog?.kind === 'add' && plans.data && <AddServiceModal client={dialog.client} plans={plans.data} onClose={close} onDone={() => { setNote(null); reload(); }} />}
       {dialog?.kind === 'data' && <ClientDataModal client={dialog.client} onClose={close} onDone={reload} />}
       {dialog?.kind === 'block' && <BlockModal client={dialog.client} onClose={close} onDone={reload} />}
       {dialog?.kind === 'password' && (

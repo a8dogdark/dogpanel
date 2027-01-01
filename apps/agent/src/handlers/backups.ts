@@ -52,7 +52,12 @@ export async function create(
       if (!(await exists(siteDir))) throw new AgentError('SITE_NOT_FOUND', 'La carpeta del sitio no existe');
       await ctx.exec.run(
         'tar',
-        ['-czf', path.join(work, 'files.tar.gz'), '--exclude', `${p.slug}/tmp`, '-C', ctx.config.sitesRoot, p.slug],
+        // La carpeta puede llamarse como el dominio; dentro de la copia se sigue usando el slug.
+        [
+          '-czf', path.join(work, 'files.tar.gz'), '--exclude', `${path.basename(siteDir)}/tmp`,
+          ...(path.basename(siteDir) === p.slug ? [] : [`--transform=s,^${path.basename(siteDir).replace(/\./g, '\\.')},${p.slug},S`]),
+          '-C', path.dirname(siteDir), path.basename(siteDir),
+        ],
         { timeoutMs: 6 * 3600_000 },
       );
       manifest.includeFiles = true;

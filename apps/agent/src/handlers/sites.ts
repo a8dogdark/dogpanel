@@ -7,8 +7,10 @@ import {
   COMMAND_MISMATCH,
   dotnetAssembly,
   renderAppUnit,
+  homeDirectives,
   renderNginxVhost,
   phpSocket,
+  phpUnitName,
   renderApacheConfig,
   renderApacheUnit,
   webUnitName,
@@ -16,6 +18,7 @@ import {
   type AccountLimits,
   type SiteSpec,
 } from '@dogpanel/shared';
+import { domainDir, ensureLayout, isLinked, removeSiteDir, treeSummary } from '../homes.js';
 import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
 import { dotnetVersions, runtimePath } from './versions.js';
 import { runTransient } from '../transient.js';
@@ -93,6 +96,9 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
     ['app', 0o2750],
     ['tmp', 0o2770],
     ['backups', 0o2750],
+    // Privadas: solo el usuario del sitio. El servidor web (grupo) no puede entrar.
+    ['deploy', 0o2700],
+    ['process', 0o2700],
   ] as const) {
     const p = path.join(dir, sub);
     if (!(await exists(p))) {
@@ -184,8 +190,8 @@ async function writeVhostSafely(ctx: Ctx, slug: string, content: string | null):
  * Comprueba que la aplicación publicada corresponda a la versión de .NET del sitio. Sin
  * archivos todavía no hay nada que comprobar. Se lee con el usuario del sitio.
  */
-async function checkDotnetTarget(ctx: Ctx, slug: string, version: string, dll: string): Promise<void> {
-  const file = `app/${dll.replace(/\.dll$/, '.runtimeconfig.json')}`;
+async function checkDotnetTarget(ctx: Ctx, slug: string, version: string, dll: string, appDir = 'app'): Promise<void> {
+  const file = `${appDir}/${dll.replace(/\.dll$/, '.runtimeconfig.json')}`;
   let target: string | undefined;
   try {
     const r = await asSite<{ contentBase64: string }>(ctx, slug, { op: 'read', path: file, maxBytes: 65_536 });
@@ -210,14 +216,15 @@ async function applyAppUnit(ctx: Ctx, spec: SiteSpec, user: string, dir: string)
     if (ctx.config.mode === 'production' && !(await dotnetVersions(ctx)).includes(dotnetVersion)) {
       throw new AgentError('DOTNET_NOT_INSTALLED', `.NET ${dotnetVersion} no está instalado en el servidor`);
     }
-    await checkDotnetTarget(ctx, spec.slug, dotnetVersion, dotnetAssembly(spec.appCommand)!);
+    await checkDotnetTarget(ctx, spec.slug, dotnetVersion, dotnetAssembly(spec.appCommand)!, spec.appDir);
   }
   const unit = renderAppUnit({
     path: await runtimePath(spec.nodeVersion),
     slug: spec.slug,
     domain: spec.domain,
     user,
-    workDir: path.join(dir, 'app'),
+    workDir: path.join(dir, spec.appDir ?? 'app'),
+    siteDir: dir,
     command: spec.appCommand,
     port: spec.appPort,
     memoryMaxMb: spec.appMemoryMb ?? ctx.config.appMemoryMb,
@@ -307,10 +314,11 @@ async function removeApache(ctx: Ctx, slug: string): Promise<void> {
 
 export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
   const spec = p.spec;
+  await ensureLayout(ctx, spec.slug, spec.domain, spec.owner);
   const user = await ensureSiteUser(ctx, spec.slug);
   const dir = await ensureSiteDirs(ctx, spec, user);
   const runtime = SITE_TYPE_INFO[spec.type].runtime;
-  const result: Record<string, unknown> = { siteDir: dir, user };
+  const result: Record<string, unknown> = { siteDir: dir, user, inHome: await isLinked(ctx, spec.slug) };
   await applySlice(ctx, spec.account);
   result.diskQuota = await applyQuota(ctx, user, spec.diskQuotaMb ?? null);
 
@@ -360,9 +368,7 @@ export async function remove(ctx: Ctx, p: { slug: string; deleteFiles: boolean }
   await fs.rm(path.join(ctx.sys(PATHS.customSslDir), p.slug), { recursive: true, force: true });
   let filesDeleted = false;
   if (p.deleteFiles) {
-    const dir = ctx.siteDir(p.slug);
-    if (!dir.startsWith(ctx.config.sitesRoot + path.sep)) throw new AgentError('BAD_PATH', 'Ruta del sitio inválida');
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeSiteDir(ctx, p.slug);
     filesDeleted = true;
     if (ctx.config.mode === 'production' && (await userExists(ctx, ctx.siteUser(p.slug)))) {
       await ctx.exec.run('userdel', [ctx.siteUser(p.slug)], { mutating: true, allowFailure: true });
@@ -371,6 +377,74 @@ export async function remove(ctx: Ctx, p: { slug: string; deleteFiles: boolean }
     }
   }
   return { removed: true, filesDeleted };
+}
+
+/**
+ * Traslada un dominio existente a /home/<usuario>/dominios/. Se copia, se comprueba la copia y
+ * solo entonces se cambia el enlace. La carpeta anterior se conserva en <sitesRoot>/.anterior/.
+ * Ante cualquier fallo se vuelve a la carpeta original.
+ */
+export async function migrate(ctx: Ctx, p: { spec: SiteSpec; sftpUsers: string[] }) {
+  const { spec } = p;
+  if (!spec.owner) throw new AgentError('NO_OWNER', 'El dominio no tiene un usuario propietario');
+  const current = path.join(ctx.config.sitesRoot, spec.slug);
+  if (await isLinked(ctx, spec.slug)) return { siteDir: ctx.siteDir(spec.slug), previous: null };
+  if (!(await exists(current))) throw new AgentError('SITE_NOT_FOUND', 'La carpeta del sitio no existe');
+  const target = await domainDir(ctx, spec.owner, spec.domain);
+  if (await exists(target)) throw new AgentError('EXISTS', `Ya existe ${target}`);
+
+  const { bytes } = await usage(ctx, { slug: spec.slug });
+  const disk = await fs.statfs(path.dirname(target));
+  if (bytes * 1.1 > disk.bavail * disk.bsize) throw new AgentError('NO_SPACE', 'No hay espacio libre suficiente para copiar el dominio');
+
+  const units: string[] = [];
+  for (const unit of [appUnitName(spec.slug), webUnitName(spec.slug), phpUnitName(spec.slug)]) {
+    if (await exists(path.join(ctx.sys(PATHS.systemdDir), unit))) units.push(unit);
+  }
+  const running: string[] = [];
+  for (const unit of units) {
+    if ((await ctx.exec.run('systemctl', ['is-active', unit], { allowFailure: true })).stdout.trim() === 'active') running.push(unit);
+  }
+  const systemctl = async (action: string) => {
+    for (const unit of running) await ctx.exec.run('systemctl', [action, unit], { mutating: true, allowFailure: true, timeoutMs: 60_000 });
+  };
+  const sftpHome = async (dir: string) => {
+    for (const user of p.sftpUsers) await ctx.exec.run('usermod', ['--home', dir, user], { mutating: true });
+  };
+
+  const previous = path.join(ctx.config.sitesRoot, '.anterior', `${spec.slug}-${Date.now()}`);
+  let swapped = false;
+  await systemctl('stop');
+  try {
+    if (ctx.exec.isSandbox) await fs.cp(current, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    else await ctx.exec.run('cp', ['-a', '--no-target-directory', current, target], { mutating: true, timeoutMs: 6 * 3600_000 });
+    const [before, after] = [await treeSummary(current), await treeSummary(target)];
+    if (before.join('\n') !== after.join('\n')) throw new AgentError('MIGRATE_VERIFY', 'La copia no coincide con el original');
+    await ensureDir(path.dirname(previous), 0o700);
+    await fs.rename(current, previous);
+    await fs.symlink(target, current);
+    swapped = true;
+    await sftpHome(target);
+    await apply(ctx, { spec });
+    if (!ctx.exec.isSandbox) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      for (const unit of running) {
+        const state = (await ctx.exec.run('systemctl', ['is-active', unit], { allowFailure: true })).stdout.trim();
+        if (state !== 'active') throw new AgentError('MIGRATE_SERVICE', `${unit} no arrancó desde la carpeta nueva`);
+      }
+    }
+  } catch (e) {
+    if (swapped) {
+      await fs.rm(current, { force: true });
+      await fs.rename(previous, current);
+      await sftpHome(current).catch(() => {});
+    }
+    await fs.rm(target, { recursive: true, force: true });
+    if (swapped) await apply(ctx, { spec }).catch(() => {});
+    await systemctl('restart');
+    throw new AgentError('MIGRATE_FAILED', `No se migró ${spec.domain}; sigue en su carpeta anterior. ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return { siteDir: target, previous };
 }
 
 export async function status(ctx: Ctx, p: { slug: string }) {
@@ -456,7 +530,7 @@ export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 
   let dotnet = false;
   if (p.action === 'start' || p.action === 'restart') {
     const m = /^# dp-dotnet: (\d+) (\S+)$/m.exec((await readIfExists(unitFile)) ?? '');
-    if (m) await checkDotnetTarget(ctx, p.slug, m[1]!, m[2]!);
+    if (m) await checkDotnetTarget(ctx, p.slug, m[1]!, m[2]!, /^# dp-appdir: (\S+)$/m.exec((await readIfExists(unitFile)) ?? '')?.[1]);
     dotnet = Boolean(m);
   }
   if (p.action !== 'status') {
@@ -477,44 +551,79 @@ async function ensureStaysUp(ctx: Ctx, unit: string): Promise<void> {
   }
 }
 
+type BuildLimits = { memoryMb: number | null; nodeVersion: string | null; account: AccountLimits | null };
+
+/** npm y pip necesitan bastante más memoria que la aplicación en marcha; es un tope, no una reserva. */
+export const BUILD_MIN_MEMORY_MB = 1024;
+
+/** Límite para instalar dependencias y compilar: el del plan y, si no fija ninguno, al menos el mínimo. */
+export const buildMemoryMb = (planMb: number | null, appMb: number) => planMb ?? Math.max(appMb, BUILD_MIN_MEMORY_MB);
+
 /**
- * Instala las dependencias de la aplicación (npm o pip) con el usuario del sitio, en una
- * unidad transitoria con los mismos límites y aislamiento que la propia aplicación.
+ * Ejecuta un comando dentro de una carpeta del sitio con su usuario, en una unidad transitoria
+ * con los mismos límites y aislamiento que la aplicación.
  */
-export async function appInstall(
-  ctx: Ctx,
-  p: { slug: string; runtime: 'node' | 'python'; memoryMb: number | null; nodeVersion: string | null; account: AccountLimits | null },
-) {
-  const dir = ctx.siteDir(p.slug);
-  const app = path.join(dir, 'app');
-  const manifest = p.runtime === 'node' ? 'package.json' : 'requirements.txt';
-  if (!(await exists(path.join(app, manifest)))) throw new AgentError('NO_MANIFEST', `No existe app/${manifest}`);
-  const user = ctx.siteUser(p.slug);
-  const command =
-    p.runtime === 'node'
-      ? 'npm install --no-audit --no-fund'
-      : '{ [ -x venv/bin/pip ] || python3 -m venv venv; } && venv/bin/pip install -r requirements.txt';
-  await applySlice(ctx, p.account);
+async function runInSite(ctx: Ctx, slug: string, cwd: string, command: string, o: BuildLimits) {
+  const dir = ctx.siteDir(slug);
+  const user = ctx.siteUser(slug);
+  await applySlice(ctx, o.account);
   // systemd-run rechaza las propiedades que su versión no conoce (AlmaLinux 8: 239). En esos
   // equipos cubren /proc con hidepid=2 y los puertos las reglas nftables.
   const systemd = Number(/systemd (\d+)/.exec((await ctx.exec.run('systemctl', ['--version'], { allowFailure: true })).stdout)?.[1] ?? Infinity);
   const props = [
-    ...(p.account ? [`Slice=${p.account.slice}`] : []),
+    ...(o.account ? [`Slice=${o.account.slice}`] : []),
     ...(systemd >= 247 ? ['ProtectProc=invisible'] : []),
     ...(systemd >= 249 ? ['SocketBindDeny=tcp:10000-29999'] : []),
-    `User=${user}`, `Group=${user}`, `WorkingDirectory=${app}`,
-    'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', 'NoNewPrivileges=true',
-    `ReadWritePaths=${dir}`, `MemoryMax=${p.memoryMb ?? ctx.config.appMemoryMb}M`, 'TasksMax=256', 'RuntimeMaxSec=900',
+    `User=${user}`, `Group=${user}`, `WorkingDirectory=${cwd}`,
+    'ProtectSystem=strict', ...homeDirectives(dir, false), 'PrivateTmp=true', 'NoNewPrivileges=true',
+    `ReadWritePaths=${dir}`, `MemoryMax=${buildMemoryMb(o.memoryMb, ctx.config.appMemoryMb)}M`, 'TasksMax=256', 'RuntimeMaxSec=900',
   ];
   const r = await runTransient(
     ctx,
-    [...props.flatMap((x) => ['-p', x]), `--setenv=HOME=${dir}/tmp`, `--setenv=PATH=${await runtimePath(p.nodeVersion)}`],
+    // Sin caché de compilación de Node: en RHEL sus archivos de /tmp no los puede borrar systemd y se acumulaban.
+    [...props.flatMap((x) => ['-p', x]), '--setenv=NODE_DISABLE_COMPILE_CACHE=1', `--setenv=HOME=${dir}/tmp`, `--setenv=PATH=${await runtimePath(o.nodeVersion)}`],
     ['/bin/sh', '-c', command],
     960_000,
   );
   const output = (r.stdout + r.stderr).trim().split('\n').slice(-40);
-  if (r.code !== 0) throw new AgentError('INSTALL_FAILED', `La instalación de dependencias falló:\n${output.slice(-12).join('\n')}`);
-  return { installed: true, dryRun: r.dryRun, output };
+  // Un proceso que el sistema mata por memoria no deja mensaje propio.
+  if (r.code !== 0 && (r.code === 137 || !output.join('').trim())) output.push(`El proceso terminó sin mensaje (código ${r.code}): suele deberse a falta de memoria.`);
+  return { ...r, output };
+}
+
+/** Instala las dependencias de la aplicación (npm o pip). */
+export async function appInstall(ctx: Ctx, p: { slug: string; runtime: 'node' | 'python'; appDir?: string } & BuildLimits) {
+  const appDir = p.appDir ?? 'app';
+  const app = path.join(ctx.siteDir(p.slug), appDir);
+  const manifest = p.runtime === 'node' ? 'package.json' : 'requirements.txt';
+  if (!(await exists(path.join(app, manifest)))) throw new AgentError('NO_MANIFEST', `No existe ${appDir}/${manifest}`);
+  const command =
+    p.runtime === 'node'
+      ? 'npm install --no-audit --no-fund'
+      : '{ [ -x venv/bin/pip ] || python3 -m venv venv; } && venv/bin/pip install -r requirements.txt';
+  const r = await runInSite(ctx, p.slug, app, command, p);
+  if (r.code !== 0) throw new AgentError('INSTALL_FAILED', `La instalación de dependencias falló:\n${r.output.slice(-12).join('\n')}`);
+  return { installed: true, dryRun: r.dryRun, output: r.output };
+}
+
+/** Compila un proyecto de deploy/ (React, Vite…) y publica los archivos estáticos generados. */
+export async function appBuild(ctx: Ctx, p: { slug: string; project: string; docRoot: string } & BuildLimits) {
+  const from = `deploy/${p.project}`;
+  let build: unknown;
+  try {
+    // Se lee con el usuario del sitio: un enlace no permite leer archivos ajenos.
+    const file = await asSite<{ contentBase64: string }>(ctx, p.slug, { op: 'read', path: `${from}/package.json`, maxBytes: 1024 * 1024 });
+    build = (JSON.parse(Buffer.from(file.contentBase64, 'base64').toString('utf8')) as { scripts?: { build?: unknown } }).scripts?.build;
+  } catch {
+    throw new AgentError('NO_MANIFEST', `No se puede leer ${from}/package.json`);
+  }
+  if (typeof build !== 'string') throw new AgentError('NO_BUILD_SCRIPT', 'package.json no define el script «build»');
+  // --include=dev: las herramientas de compilación suelen ser dependencias de desarrollo.
+  const install = 'if [ -f package-lock.json ]; then npm ci --include=dev --no-audit --no-fund; else npm install --include=dev --no-audit --no-fund; fi';
+  const r = await runInSite(ctx, p.slug, path.join(ctx.siteDir(p.slug), from), `{ ${install}; } && npm run build`, p);
+  if (r.code !== 0) throw new AgentError('BUILD_FAILED', `La compilación falló:\n${r.output.slice(-12).join('\n')}`);
+  const out = await asSite<{ published: number; skipped: string[] }>(ctx, p.slug, { op: 'publish', from, path: p.docRoot });
+  return { ...out, dryRun: r.dryRun, output: r.output };
 }
 
 async function nginxHasHttp2Directive(ctx: Ctx): Promise<boolean> {

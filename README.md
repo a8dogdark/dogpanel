@@ -2,7 +2,7 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.1**. Probado en máquinas virtuales x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi ni ARM, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
+> Estado: **1.0.2**. Probado en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4). Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
@@ -11,10 +11,10 @@ Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Ng
 | Dashboard | CPU, RAM, disco, red (en vivo + historial de 24 h), servicios, alertas, actividad reciente |
 | Sitios web | Crear/editar/desactivar/eliminar sitios, Nginx o Apache por sitio, versión de PHP y ajustes por sitio, registros. Configuración validada y revertida si falla |
 | Aplicaciones | Node.js (versión por sitio) y Python (servicio systemd aislado), PHP/Laravel/WordPress (PHP-FPM propio por sitio), React/SPA, proxy inverso |
-| Dominios y DNS | Alias y subdominios; zonas DNS por cliente, publicadas con BIND si se instala |
+| Dominios y DNS | Cada usuario registra sus dominios, subdominios y alias (`/home/<usuario>/dominios/<dominio>/`); zonas DNS por cliente, publicadas con BIND si se instala |
 | Correo (opcional) | Buzones por dominio con cuota, IMAP/SMTP, antispam y DKIM (Postfix, Dovecot, Rspamd) |
 | SSL | Let's Encrypt (certbot, HTTP-01), renovación, certificados propios, estado y expiración |
-| Archivos | Explorador confinado a cada sitio: subir, descargar, editar, renombrar, eliminar, permisos |
+| Archivos | Explorador confinado a cada dominio: subir, descargar, editar, copiar, mover, renombrar, eliminar, permisos y descompresión de ZIP |
 | Bases de datos | PostgreSQL y MariaDB/MySQL: bases, usuarios, permisos, importar y exportar; phpMyAdmin y Adminer opcionales |
 | SFTP | Cuentas enjauladas (chroot) por sitio, sin shell |
 | Backups | Archivos + BD, SHA-256, verificación, restauración, programación cron y retención |

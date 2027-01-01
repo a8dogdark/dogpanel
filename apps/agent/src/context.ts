@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readlinkSync } from 'node:fs';
 import type { AgentConfig } from './config.js';
 import type { Executor } from './exec.js';
 import type { Platform } from './platform.js';
@@ -37,7 +37,17 @@ export function createCtx(config: AgentConfig, exec: Executor, platform: Platfor
     platform,
     actor,
     sys: (p: string) => (config.mode === 'sandbox' ? path.join(config.sandboxDir, p) : p),
-    siteDir: (slug: string) => path.join(config.sitesRoot, slugSchema.parse(slug)),
+    siteDir: (slug: string) => {
+      const dir = path.join(config.sitesRoot, slugSchema.parse(slug));
+      try {
+        // Dominios en /home/<usuario>/dominios/: aquí solo queda un enlace (ver homes.ts).
+        const target = readlinkSync(dir);
+        if (config.homesRoot && target.startsWith(config.homesRoot + path.sep)) return target;
+      } catch {
+        /* carpeta normal o todavía inexistente */
+      }
+      return dir;
+    },
     siteUser: (slug: string) => siteSystemUser(slugSchema.parse(slug)),
   };
 }

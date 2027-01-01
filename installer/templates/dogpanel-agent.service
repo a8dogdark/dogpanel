@@ -25,7 +25,8 @@ TasksMax=512
 # Endurecimiento compatible con las tareas administrativas que realiza.
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=read-only
+# El agente crea las carpetas de los dominios en /home/<usuario>/dominios/.
+ProtectHome=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes

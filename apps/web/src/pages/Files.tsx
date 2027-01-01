@@ -54,6 +54,8 @@ export function FilesPage() {
   const [transfer, setTransfer] = useState<FileEntry | null>(null);
   const [dest, setDest] = useState('');
   const [deleting, setDeleting] = useState<FileEntry | null>(null);
+  const [extracting, setExtracting] = useState<string | null>(null);
+  const [replace, setReplace] = useState(false);
   const [newName, setNewName] = useState('');
   const [mode, setMode] = useState('');
   const [mkdir, setMkdir] = useState(false);
@@ -62,6 +64,9 @@ export function FilesPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const { run, busy } = useAction();
   const toast = useToast();
+  const limits = useQuery<{ maxUploadMb: number }>('/files/limits');
+  const [progress, setProgress] = useState<string | null>(null);
+  const [result, setResult] = useState<{ name: string; dir: string; added: number; files: string[]; skippedCount: number; skipped: string[]; links: number } | null>(null);
   const write = can('files:write');
 
   useEffect(() => setPath(home), [siteId, home]);
@@ -71,18 +76,34 @@ export function FilesPage() {
   async function upload(files: FileList | null) {
     if (!files?.length) return;
     for (const f of Array.from(files)) {
+      const max = limits.data?.maxUploadMb;
+      if (max && f.size > max * 1024 * 1024) {
+        toast.error(`${f.name}: supera el máximo de ${max} MB por archivo`);
+        continue;
+      }
       const form = new FormData();
       form.append('siteId', siteId);
       form.append('path', path);
       form.append('overwrite', String(overwrite));
       form.append('file', f, f.name);
       try {
-        await api.upload('/files/upload', form);
+        setProgress(`Subiendo ${f.name}…`);
+        await api.upload('/files/upload', form, (p) => setProgress(p < 100 ? `Subiendo ${f.name}: ${p} %` : `Guardando ${f.name}…`));
         toast.success(`Subido: ${f.name} (${formatBytes(f.size)})`);
       } catch (e) {
         toast.error(`${f.name}: ${errorMessage(e)}`);
       }
     }
+    setProgress(null);
+    await list.reload();
+  }
+
+  /** Descomprime en la misma carpeta del archivo y dice qué no se pudo incorporar. */
+  async function extract(name: string) {
+    await run('extract', async () => {
+      const r = await api.post<{ added: number; files: string[]; skippedCount: number; skipped: string[]; links: number }>('/files/extract', { siteId, path: join(path, name), overwrite: replace });
+      setResult({ name, dir: path, ...r });
+    });
     await list.reload();
   }
 
@@ -95,8 +116,7 @@ export function FilesPage() {
           <Select value={siteId} onChange={(e) => setParams({ site: e.target.value })} style={{ width: 280 }} aria-label="Sitio">
             {(
               [
-                ['primary', 'Dominio principal'],
-                ['addon', 'Dominios adicionales'],
+                ['domain', 'Dominios'],
                 ['subdomain', 'Subdominios'],
               ] as const
             ).map(([kind, label]) => {
@@ -116,12 +136,12 @@ export function FilesPage() {
       />
       {sites.data?.length === 0 && (
         <Card>
-          <Empty icon="folder" title="No hay sitios">
-            Cree un sitio para gestionar sus archivos.
+          <Empty icon="folder" title="No hay dominios">
+            Registre un dominio en «Dominios» para gestionar sus archivos.
           </Empty>
         </Card>
       )}
-      {siteId && (
+      {site && (
         <Card
           flush
           title={
@@ -136,6 +156,17 @@ export function FilesPage() {
           }
           actions={
             <>
+              {(
+                [
+                  [home, 'Carpeta pública (visible en Internet)'],
+                  ['deploy', 'Privada: proyectos y código fuente'],
+                  ['process', 'Privada: configuración y datos de aplicaciones'],
+                ] as const
+              ).map(([dir, title]) => (
+                <Button key={dir} size="sm" variant="ghost" title={title} onClick={() => setPath(dir)}>
+                  {dir}
+                </Button>
+              ))}
               <Button size="sm" icon="arrowUp" disabled={!path} onClick={() => setPath(crumbs.slice(0, -1).join('/'))} aria-label="Subir un nivel" />
               <Button size="sm" icon="refresh" onClick={() => void list.reload()} aria-label="Actualizar" />
               {write && (
@@ -178,6 +209,11 @@ export function FilesPage() {
                 <Icon name="upload" /> Arrastre archivos aquí para subirlos a <code>/{path}</code>
                 <Checkbox label="sobrescribir existentes" checked={overwrite} onChange={setOverwrite} />
               </div>
+            </div>
+          )}
+          {progress && (
+            <div style={{ padding: '0 12px 12px' }} role="status">
+              <Alert level="info">{progress}</Alert>
             </div>
           )}
           {list.error && (
@@ -235,9 +271,9 @@ export function FilesPage() {
                                   size="sm"
                                   variant="ghost"
                                   icon="archive"
-                                  title="Extraer aquí (no sobrescribe)"
+                                  title="Descomprimir aquí"
                                   aria-label="Extraer"
-                                  onClick={() => void run('extract', () => api.post('/files/extract', { siteId, path: p }), 'Archivo extraído').then(() => list.reload())}
+                                  onClick={() => (setReplace(false), setExtracting(f.name))}
                                 />
                               )}
                               <Button size="sm" variant="ghost" icon="edit" title="Renombrar" aria-label="Renombrar" onClick={() => (setNewName(f.name), setRenaming(f))} />
@@ -331,6 +367,47 @@ export function FilesPage() {
               </Button>
             </div>
           </form>
+        </Modal>
+      )}
+      {extracting && (
+        <ConfirmDialog
+          title="Descomprimir"
+          confirmLabel="Descomprimir aquí"
+          message={
+            <span>
+              El contenido de <code>{extracting}</code> se descomprimirá en <code>/{path}</code>.
+            </span>
+          }
+          onClose={() => setExtracting(null)}
+          onConfirm={async () => {
+            const name = extracting;
+            setExtracting(null);
+            await extract(name);
+          }}
+        >
+          <Checkbox label="Sobrescribir los archivos que ya existan" checked={replace} onChange={setReplace} />
+        </ConfirmDialog>
+      )}
+      {result && (
+        <Modal title={`Resultado de ${result.name}`} onClose={() => setResult(null)}>
+          <div className="stack">
+            <div>
+              {result.added} elemento(s) descomprimidos en <code>/{result.dir}</code>.
+            </div>
+            {result.files.length > 0 && <pre className="mono small" style={{ maxHeight: 180, overflow: 'auto' }}>{result.files.join('\n')}</pre>}
+            {result.skippedCount > 0 && (
+              <>
+                <Alert level="warning">{result.skippedCount} elemento(s) ya existían y se omitieron. Para reemplazarlos, repita marcando «Sobrescribir».</Alert>
+                <pre className="mono small" style={{ maxHeight: 140, overflow: 'auto' }}>{result.skipped.join('\n')}</pre>
+              </>
+            )}
+            {result.links > 0 && <Alert level="warning">{result.links} enlace(s) del archivo se omitieron por seguridad.</Alert>}
+            <div className="form-actions">
+              <Button variant="primary" onClick={() => setResult(null)}>
+                Cerrar
+              </Button>
+            </div>
+          </div>
         </Modal>
       )}
       {deleting && (

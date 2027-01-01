@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { APP_IDS, extensionNameSchema, UPLOAD_SIZES_MB,
   checkPasswordPolicy,
-  domainSchema,
   PANEL_USER_RE,
   PLAN_FEATURES,
   PLAN_OPT_IN,
@@ -96,8 +95,6 @@ const planUpdate = z.object({
   disabledExtensions: nameList.optional(),
   disabledApps: z.array(z.enum(APP_IDS)).max(20).optional(),
 });
-
-const SITE_TYPES_CLIENT = ['static', 'react', 'php', 'wordpress', 'laravel'] as const;
 
 interface AccountRow extends PlanLimitRow {
   id: string;
@@ -276,12 +273,6 @@ export async function accountRoutes(app: FastifyInstance) {
     if (!p.active) throw conflict(`El plan ${p.name} está desactivado: actívelo o elija otro`);
   }
 
-  async function assertDomainFree(domain: string | undefined): Promise<void> {
-    if (!domain) return;
-    const taken = await db.query('SELECT 1 FROM sites WHERE domain = $1 UNION SELECT 1 FROM domains WHERE name = $1', [domain]);
-    if (taken.rows.length) throw conflict('El dominio ya está en uso');
-  }
-
   async function freePrefix(username: string): Promise<string> {
     let prefix = prefixFromUsername(username);
     for (let i = 1; (await db.query('SELECT 1 FROM accounts WHERE prefix = $1', [prefix])).rows.length; i++) {
@@ -290,21 +281,8 @@ export async function accountRoutes(app: FastifyInstance) {
     return prefix;
   }
 
-  /** Como en WHM, el dominio principal se crea junto con el servicio. Si falla, el servicio se conserva. */
-  async function firstSite(req: FastifyRequest, accountId: string, domain: string | undefined, type: (typeof SITE_TYPES_CLIENT)[number]): Promise<string | null> {
-    if (!domain) return null;
-    try {
-      await app.createSite(req, { domain, type }, accountId);
-      return null;
-    } catch (e) {
-      return e instanceof Error ? e.message : String(e);
-    }
-  }
-
   const serviceFields = {
     planId: z.string().uuid('Elija un plan'),
-    domain: domainSchema.optional(),
-    siteType: z.enum(SITE_TYPES_CLIENT).default('php'),
     notes: z.string().trim().max(500).nullable().optional(),
   };
   const fullName = z.string().trim().max(100).regex(/^[^\x00-\x1f<>]*$/, 'El nombre contiene caracteres no permitidos').nullable();
@@ -316,16 +294,20 @@ export async function accountRoutes(app: FastifyInstance) {
     email: z.string().email().max(200).nullable().optional(),
     /** Sin indicar, la genera el servidor y se muestra una sola vez. */
     password: z.string().max(256).optional(),
-  });
+    /** La cuenta puede crearse ya suspendida (sin acceso a sus servicios). */
+    suspended: z.boolean().default(false),
+  }).strict();
 
-  /** Alta de un cliente con su primer servicio. La contraseña inicial siempre es temporal. */
+  /**
+   * Alta de una cuenta de usuario. No crea dominios, sitios ni carpetas: cada usuario registra
+   * los suyos al entrar. La contraseña inicial siempre es temporal.
+   */
   r.post('/accounts', 'accounts:write', async (req, reply) => {
     const b = parse(accountCreate, req.body);
     const password = b.password || temporaryPassword(b.username);
     const policy = checkPasswordPolicy(password, b.username);
     if (!policy.ok) throw badRequest(policy.errors.join('. '));
     await assignablePlan(b.planId);
-    await assertDomainFree(b.domain);
     const prefix = await freePrefix(b.username);
 
     let accountId: string;
@@ -347,9 +329,9 @@ export async function accountRoutes(app: FastifyInstance) {
       if (isUniqueViolation(e)) throw conflict('El usuario ya existe');
       throw e;
     }
-    await audit(db, req, 'accounts.create', b.username, true, { plan: b.planId, domain: b.domain ?? null });
-    const siteError = await firstSite(req, accountId, b.domain, b.siteType);
-    return reply.status(201).send({ account: await loadAccount(accountId), siteError, temporaryPassword: b.password ? null : password });
+    await audit(db, req, 'accounts.create', b.username, true, { plan: b.planId, suspended: b.suspended });
+    if (b.suspended) await suspend(req, accountId, null, []);
+    return reply.status(201).send({ account: await loadAccount(accountId), temporaryPassword: b.password ? null : password });
   });
 
   // ───────────── Clientes ─────────────
@@ -391,12 +373,10 @@ export async function accountRoutes(app: FastifyInstance) {
     const u = await client(uuidParam(req));
     const b = parse(z.object(serviceFields).strict(), req.body);
     await assignablePlan(b.planId);
-    await assertDomainFree(b.domain);
     const a = await db.query<{ id: string }>('INSERT INTO accounts (user_id, plan_id, prefix, notes) VALUES ($1,$2,$3,$4) RETURNING id', [u.id, b.planId, await freePrefix(u.username), b.notes ?? null]);
     const accountId = a.rows[0]!.id;
-    await audit(db, req, 'services.assign', u.username, true, { plan: b.planId, domain: b.domain ?? null });
-    const siteError = await firstSite(req, accountId, b.domain, b.siteType);
-    return reply.status(201).send({ account: await loadAccount(accountId), siteError });
+    await audit(db, req, 'services.assign', u.username, true, { plan: b.planId });
+    return reply.status(201).send({ account: await loadAccount(accountId) });
   });
 
   /** Contraseña temporal nueva: cierra las sesiones y obliga a cambiarla al entrar. */

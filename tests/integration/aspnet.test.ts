@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted, accountWithDomain, ownerAccount } from './helpers';
 
 /** Sitios ASP.NET: alta, control y límites del plan. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -13,7 +13,7 @@ const app = (domain: string) => ({ domain, type: 'aspnet', appCommand: 'dotnet A
 
 async function client(username: string, plan: object): Promise<Session> {
   const planId = (await call(admin, 'POST', '/plans', { name: username, maxSites: 5, diskMb: 1024, ...plan })).json().id as string;
-  await call(admin, 'POST', '/accounts', { username, password: PW, planId, domain: `${username}.test` });
+  await accountWithDomain(ctx.app, admin, { username, password: PW, planId }, `${username}.test`);
   await passwordAccepted(ctx.app, username);
   return login(ctx.app, username, PW);
 }
@@ -26,7 +26,7 @@ afterAll(async () => ctx?.close?.());
 
 describe('sitios ASP.NET', () => {
   it('se crea con su unidad y su proxy, y se puede cambiar de versión', async () => {
-    const r = await call(admin, 'POST', '/sites', { ...app('net.test'), appPort: 5008 });
+    const r = await call(admin, 'POST', '/sites', { ...app('net.test'), appPort: 5008, accountId: await ownerAccount(ctx.app, admin) });
     expect(r.statusCode, r.body).toBe(201);
     const site = r.json();
     expect(site.dotnetVersion).toBe('8');

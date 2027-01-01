@@ -8,17 +8,39 @@ import { fmtDate, useQuery, waitForTask } from '../lib/hooks';
 import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Tabs, Textarea, useAction, useToast } from '../components/ui';
 import { SiteCloudflare } from './Cloudflare';
 
-type NewKind = 'addon' | 'subdomain' | 'alias';
+type NewKind = 'domain' | 'subdomain' | 'alias';
+
+/** Usuario propietario: obligatorio cuando es el personal quien crea el dominio. */
+export function OwnerSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const owners = useQuery<Array<{ id: string; username: string }>>('/domains/owners');
+  return (
+    <Field label="Usuario propietario" hint={owners.data?.length === 0 ? 'Primero cree un usuario en «Clientes».' : 'El dominio y sus archivos serán de este usuario.'}>
+      {(id) => (
+        <Select id={id} value={value} onChange={(e) => onChange(e.target.value)} required>
+          <option value="">Seleccione un usuario…</option>
+          {owners.data?.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.username}
+            </option>
+          ))}
+        </Select>
+      )}
+    </Field>
+  );
+}
 
 const KIND_HELP: Record<NewKind, string> = {
-  addon: 'Un dominio con su propio sitio: carpeta, PHP y certificado independientes.',
+  domain: 'Un dominio independiente, con su sitio: carpeta, PHP y certificado independientes.',
   subdomain: 'Un sitio propio bajo un dominio suyo, con su carpeta public_html.',
   alias: 'Otro nombre para un sitio existente: muestra el mismo contenido.',
 };
 
 function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose: () => void; onDone: () => void }) {
   const parents = sites.filter((s) => s.kind !== 'subdomain');
-  const [kind, setKind] = useState<NewKind>(sites.length ? 'subdomain' : 'addon');
+  const { me } = useAuth();
+  const staff = me?.user.role !== 'client';
+  const [accountId, setAccountId] = useState('');
+  const [kind, setKind] = useState<NewKind>('domain');
   const [siteId, setSiteId] = useState(parents[0]?.id ?? '');
   const [type, setType] = useState<SiteType>('php');
   const [name, setName] = useState('');
@@ -35,7 +57,7 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
     setBusy(true);
     setErr(null);
     try {
-      await api.post('/domains', { siteId: kind === 'addon' ? null : site?.id, name: full, kind, type });
+      await api.post('/domains', { siteId: kind === 'domain' ? null : site?.id, name: full, kind, type, ...(staff && kind === 'domain' ? { accountId } : {}) });
       onDone();
       onClose();
     } catch (ex) {
@@ -51,13 +73,14 @@ function AddDomainModal({ sites, onClose, onDone }: { sites: SiteDTO[]; onClose:
         <Field label="Clase de dominio" hint={KIND_HELP[kind]}>
           {(id) => (
             <Select id={id} value={kind} onChange={(e) => (setKind(e.target.value as NewKind), setName(''))}>
-              <option value="addon">{sites.length ? 'Dominio adicional' : 'Dominio principal'}</option>
+              <option value="domain">Nuevo dominio</option>
               {sites.length > 0 && <option value="subdomain">Subdominio</option>}
               {sites.length > 0 && <option value="alias">Alias</option>}
             </Select>
           )}
         </Field>
-        {kind !== 'addon' && (
+        {staff && kind === 'domain' && <OwnerSelect value={accountId} onChange={setAccountId} />}
+        {kind !== 'domain' && (
           <Field label={kind === 'alias' ? 'Comparte el contenido de' : 'Subdominio de'}>
             {(id) => (
               <Select id={id} value={site?.id ?? ''} onChange={(e) => setSiteId(e.target.value)}>
@@ -236,12 +259,24 @@ export function DomainsPage() {
   const q = useQuery<DomainDTO[]>('/domains');
   const [adding, setAdding] = useState(false);
   const [del, setDel] = useState<DomainDTO | null>(null);
+  const { me } = useAuth();
+  const { run, busy } = useAction();
+  const toast = useToast();
+  const pending = me?.user.role !== 'client' && can('sites:write') ? (sites.data?.filter((s) => s.accountId && !s.inHome) ?? []) : [];
+
+  const migrate = () =>
+    run('migrate', async () => {
+      const { taskId } = await api.post<{ taskId: string }>('/domains/migrate-homes');
+      toast.info('Trasladando dominios… puede seguirlo en «Tareas».');
+      const task = await waitForTask(taskId);
+      if (task.status === 'failed') throw new Error(task.error ?? 'No se pudieron trasladar los dominios');
+    }, 'Dominios trasladados a /home').then(() => sites.reload());
 
   return (
     <div className="stack">
       <PageHead
         title={can('dns:read') ? 'Dominios y DNS' : 'Dominios'}
-        subtitle={can('dns:read') ? 'Dominios principales, adicionales, subdominios, alias y registros DNS.' : 'Dominios, subdominios y alias.'}
+        subtitle={can('dns:read') ? 'Dominios, subdominios, alias y registros DNS.' : 'Dominios, subdominios y alias.'}
         actions={
           tab === 'domains' &&
           can('domains:write') && (
@@ -261,6 +296,14 @@ export function DomainsPage() {
             { id: 'cloudflare', label: 'Cloudflare' },
           ]}
         />
+      )}
+      {pending.length > 0 && (
+        <Alert level="warning">
+          {pending.length} dominio(s) de usuarios siguen en la carpeta anterior. Al trasladarlos a /home cada uno se detiene unos segundos; se conserva una copia de la carpeta original.{' '}
+          <Button size="sm" loading={busy === 'migrate'} onClick={() => void migrate()}>
+            Trasladar a /home
+          </Button>
+        </Alert>
       )}
       {tab === 'dns' && can('dns:read') ? (
         <DnsTab />
@@ -290,10 +333,10 @@ export function DomainsPage() {
                         <strong>{s.domain}</strong>
                       </td>
                       <td>
-                        <Badge tone={s.kind === 'primary' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
+                        <Badge tone={s.kind === 'domain' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
                       </td>
                       <td className="mono small">
-                        {s.slug}/{s.docRoot}
+                        {s.inHome ? `dominios/${s.domain}` : s.slug}/{s.docRoot}
                       </td>
                       <td>{s.sslEnabled ? <Badge tone="ok">Sí</Badge> : <Badge>No</Badge>}</td>
                       <td className="actions">

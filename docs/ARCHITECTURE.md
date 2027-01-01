@@ -74,7 +74,8 @@ Con `DOGPANEL_AGENT_MODE=sandbox` (desarrollo y pruebas):
 | `/etc/dogpanel/cron/` | scripts de tareas cron (no editables por los sitios) | 0755 root |
 | `/var/lib/dogpanel` | estado de la API | 0750 dogpanel |
 | `/var/log/dogpanel` | auditoría del agente, logs de instalación y de cron | 0771 root:dogpanel |
-| `/var/www/dogpanel/<slug>/` | sitio: `public_html/ app/ logs/ tmp/ acme/ backups/` | raíz root 0755; subdirs del usuario del sitio |
+| `/home/<usuario>/dominios/<dominio>/` | dominio: `public_html/ deploy/ process/ app/ logs/ tmp/ acme/ backups/` | raíz root 0755; subdirs del usuario del dominio |
+| `/var/www/dogpanel/<slug>` | enlace a la carpeta del dominio | root |
 | `/var/backups/dogpanel` | backups | 0700 root |
 | `/etc/nginx/conf.d/dogpanel-panel.conf` | servidor HTTPS del panel | |
 | `/etc/nginx/conf.d/dogpanel-sites.conf` + `/etc/nginx/dogpanel/sites/` | vhosts de los sitios | |

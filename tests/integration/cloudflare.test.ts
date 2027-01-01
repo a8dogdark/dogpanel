@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../apps/api/src/app';
 import { loadConfig } from '../../apps/api/src/config';
 import { probeToken } from '../../apps/api/src/lib/cloudflare';
-import { ADMIN_PW, authed, login, passwordAccepted, startApi, type Session } from './helpers';
+import { ADMIN_PW, authed, login, passwordAccepted, startApi, type Session, accountWithDomain } from './helpers';
 
 /** Cloudflare con la API simulada: ninguna petición sale a internet. */
 const GOOD = 'cf-good-token-0123456789-abcdefghij';
@@ -54,8 +54,7 @@ afterAll(async () => {
 
 async function client(username: string, enabledFeatures: string[]) {
   const planId = (await call(admin, 'POST', '/plans', { name: username, maxSites: 5, diskMb: 1024, enabledFeatures })).json().id as string;
-  const made = await call(admin, 'POST', '/accounts', { username, password: PW, planId, domain: `${username}.test` });
-  expect(made.statusCode, made.body).toBe(201);
+  await accountWithDomain(app, admin, { username, password: PW, planId }, `${username}.test`);
   await passwordAccepted(app, username);
   const session = await login(app, username, PW);
   const site = (await call(session, 'GET', '/sites')).json()[0].id as string;

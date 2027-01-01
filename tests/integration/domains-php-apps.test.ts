@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { APP_IDS } from '@dogpanel/shared';
-import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted, accountWithDomain } from './helpers';
 
 /** Tipos de dominio, límites de PHP por plan y servidor, y permisos del instalador. */
 let ctx: Awaited<ReturnType<typeof startApi>>;
@@ -31,8 +31,8 @@ beforeAll(async () => {
       name: 'Profesional', maxSites: 2, maxSubdomains: 2, maxDatabases: 2, maxUploadMb: 256, disabledApps: ['nextcloud'], disabledExtensions: ['soap'],
     })
   ).id;
-  await ok(admin, 'POST', '/accounts', { username: 'ana', password: PW, planId, domain: 'ana.test' });
-  await ok(admin, 'POST', '/accounts', { username: 'beto', password: PW, planId, domain: 'beto.test' });
+  await accountWithDomain(ctx.app, admin, { username: 'ana', password: PW, planId }, 'ana.test');
+  await accountWithDomain(ctx.app, admin, { username: 'beto', password: PW, planId }, 'beto.test');
   await passwordAccepted(ctx.app, 'ana', 'beto');
   ana = await login(ctx.app, 'ana', PW);
   beto = await login(ctx.app, 'beto', PW);
@@ -42,7 +42,7 @@ afterAll(async () => ctx?.close?.());
 describe('tipos de dominio', () => {
   it('el primero es principal, con public_html propio', async () => {
     const s = await site(ana, 'ana.test');
-    expect(s).toMatchObject({ kind: 'primary', docRoot: 'public_html', parentId: null });
+    expect(s).toMatchObject({ kind: 'domain', docRoot: 'public_html', parentId: null });
     expect(existsSync(path.join(ctx.agent.config.sitesRoot, s.slug, 'public_html'))).toBe(true);
     expect(existsSync(path.join(ctx.agent.config.sitesRoot, s.slug, 'public'))).toBe(false);
   });
@@ -53,7 +53,7 @@ describe('tipos de dominio', () => {
     const sub = await site(ana, 'tienda.ana.test');
     expect(sub).toMatchObject({ kind: 'subdomain', parentId: parent.id, docRoot: 'public_html' });
     expect(sub.slug).not.toBe(parent.slug);
-    expect(sandbox(`etc/nginx/dogpanel/sites/${sub.slug}.conf`)).toContain(`/${sub.slug}/public_html`);
+    expect(sandbox(`etc/nginx/dogpanel/sites/${sub.slug}.conf`)).toContain('/dominios/tienda.ana.test/public_html');
     await ok(ana, 'PUT', '/files/write', { siteId: sub.id, path: 'public_html/index.php', content: '<?php echo 1;' });
 
     await ok(ana, 'POST', '/domains', { siteId: parent.id, name: 'www.ana.test', kind: 'alias' });
@@ -61,10 +61,10 @@ describe('tipos de dominio', () => {
     expect(await sites(ana)).toHaveLength(2);
   });
 
-  it('un dominio adicional es independiente y cuenta como sitio', async () => {
-    await ok(ana, 'POST', '/domains', { name: 'otro-ana.test', kind: 'addon' });
-    expect(await site(ana, 'otro-ana.test')).toMatchObject({ kind: 'addon', docRoot: 'public_html', aliases: [] });
-    const r = await call(ana, 'POST', '/domains', { name: 'tercero-ana.test', kind: 'addon' });
+  it('un segundo dominio es independiente y cuenta como sitio', async () => {
+    await ok(ana, 'POST', '/domains', { name: 'otro-ana.test', kind: 'domain' });
+    expect(await site(ana, 'otro-ana.test')).toMatchObject({ kind: 'domain', docRoot: 'public_html', aliases: [] });
+    const r = await call(ana, 'POST', '/domains', { name: 'tercero-ana.test', kind: 'domain' });
     expect(r.json().error.code).toBe('LIMIT_REACHED');
     const o = await ok<{ usage: { sites: number; subdomains: number } }>(ana, 'GET', '/my/overview');
     expect(o.usage).toMatchObject({ sites: 2, subdomains: 2 });
@@ -75,7 +75,7 @@ describe('tipos de dominio', () => {
     const theirs = await site(ana, 'ana.test');
     expect((await call(beto, 'POST', '/domains', { siteId: mine.id, name: 'x.ana.test', kind: 'subdomain' })).statusCode).toBe(400);
     expect((await call(beto, 'POST', '/domains', { siteId: theirs.id, name: 'x.ana.test', kind: 'subdomain' })).statusCode).toBe(404);
-    expect((await call(beto, 'POST', '/domains', { name: 'x.ana.test', kind: 'addon' })).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await call(beto, 'POST', '/domains', { name: 'x.ana.test', kind: 'domain' })).statusCode).toBeGreaterThanOrEqual(400);
   });
 
   it('no se borra un dominio con subdominios, y borrar conserva los archivos salvo que se pida', async () => {

@@ -65,7 +65,7 @@ export async function importSql(ctx: Ctx, engine: Engine, database: string, file
     const props = [
       'DynamicUser=yes', `EnvironmentFile=${envFile}`, `StandardInput=file:${input}`, `StandardOutput=file:${errors}`, `StandardError=file:${errors}`, 'ProtectSystem=strict', 'ProtectHome=true',
       'PrivateTmp=true', 'NoNewPrivileges=true', 'IPAddressDeny=any', 'IPAddressAllow=localhost', 'MemoryMax=512M', 'TasksMax=32',
-      'RuntimeMaxSec=3600', `InaccessiblePaths=-${path.dirname(ctx.config.sitesRoot)} -${ctx.config.backupDir}`,
+      'RuntimeMaxSec=3600', `InaccessiblePaths=-${path.dirname(ctx.config.sitesRoot)} -${ctx.config.backupDir} -${ctx.config.homesRoot}`,
       // Sin intérprete de órdenes: "\\!", "\\copy ... program" y "\\o |orden" de psql no pueden ejecutar nada.
       'InaccessiblePaths=-/usr/bin/sh -/usr/bin/bash -/usr/bin/dash',
     ];

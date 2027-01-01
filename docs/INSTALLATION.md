@@ -110,7 +110,7 @@ Si un paso falla, el instalador indica el paso, la línea y el registro. Todos l
 | Usuarios | `dogpanel` (sistema). Por cada sitio: `dp_<sitio>`. Por cada cuenta SFTP: el usuario elegido (grupo `dogpanel-sftp`) |
 | Servicios | `dogpanel-agent`, `dogpanel-api`; habilita `nginx` y `postgresql`; por sitio: `dogpanel-app-<sitio>` (Node/Python) |
 | Nginx | `conf.d/dogpanel-panel.conf`, `conf.d/dogpanel-sites.conf`, `/etc/nginx/dogpanel/sites/` |
-| Otros | `/etc/dogpanel/`, `/opt/dogpanel/`, `/var/lib/dogpanel`, `/var/log/dogpanel`, `/var/www/dogpanel`, `/var/backups/dogpanel`, `/usr/local/sbin/dogpanel`, `/usr/lib/dogpanel/cron-wrapper`, `/etc/logrotate.d/dogpanel`, `/etc/cron.d/dogpanel-jobs` (al crear tareas), `/etc/ssh/sshd_config.d/50-dogpanel-sftp.conf` (al crear la primera cuenta SFTP) |
+| Otros | `/etc/dogpanel/`, `/opt/dogpanel/`, `/var/lib/dogpanel`, `/var/log/dogpanel`, `/var/www/dogpanel`, `/home/<usuario>/dominios`, `/var/backups/dogpanel`, `/usr/local/sbin/dogpanel`, `/usr/lib/dogpanel/cron-wrapper`, `/etc/logrotate.d/dogpanel`, `/etc/cron.d/dogpanel-jobs` (al crear tareas), `/etc/ssh/sshd_config.d/50-dogpanel-sftp.conf` (al crear la primera cuenta SFTP) |
 | Firewall | Solo la regla del puerto del panel, si se autorizó |
 
 **No** se modifica: `nginx.conf`, sitios Nginx existentes, `pg_hba.conf`, `sshd_config` principal, reglas de firewall existentes, Docker.

@@ -20,7 +20,9 @@
 | Python | `public` | Entorno virtual en `app/venv`; comando ej. `venv/bin/gunicorn -b 127.0.0.1:8001 app:app` (use el puerto configurado) |
 | Proxy inverso | — | Destino `http://127.0.0.1:PUERTO` de un servicio existente |
 
-Estructura de cada sitio: `/var/www/dogpanel/<slug>/{public,app,logs,tmp,acme,backups}`.
+Estructura de cada dominio: `/home/<usuario>/dominios/<dominio>/{public_html,deploy,process,app,logs,tmp,acme,backups}`. `public_html/` es la única carpeta pública. `/var/www/dogpanel/<slug>` es un enlace a ella.
+
+Los dominios creados antes de la 1.0.2 siguen en `/var/www/dogpanel/<slug>/` hasta pulsar **Dominios → Trasladar a /home** (cierre antes las sesiones SFTP). La carpeta original se conserva en `/var/www/dogpanel/.anterior/`: bórrela cuando haya comprobado los sitios.
 
 Estados: **Activo**, **Desactivado** (vhost guardado como `.disabled`), **Error** (ver "Último error"; corrija y pulse "Reaplicar configuración").
 

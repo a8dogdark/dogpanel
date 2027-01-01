@@ -71,8 +71,9 @@ describe('consola de instalación', () => {
     expect((await ctx.app.inject({ method: 'GET', url: `/api/tasks/${id}/stream` })).statusCode).toBe(401);
     const post = (url: string, payload: object) => ctx.app.inject({ method: 'POST', url: `/api${url}`, headers: authed(admin), payload });
     const plan = await post('/plans', { name: 'Básico', diskMb: null, maxSites: 1, maxSubdomains: 1, maxDatabases: 1, maxSftp: 1, maxCron: 1, maxBackups: 1 });
-    const account = await post('/accounts', { username: 'cliente', password: ADMIN_PW, planId: plan.json().id, domain: 'cliente.test' });
+    const account = await post('/accounts', { username: 'cliente', password: ADMIN_PW, planId: plan.json().id });
     expect(account.statusCode, account.body).toBeLessThan(300);
+    await post('/sites', { domain: 'cliente.test', type: 'php', accountId: account.json().account.id });
     await ctx.db.query("UPDATE users SET must_change_password = false WHERE username = 'cliente'");
     const client = await login(ctx.app, 'cliente', ADMIN_PW);
     expect((await get(`/tasks/${id}/events`, client)).statusCode).toBe(404);

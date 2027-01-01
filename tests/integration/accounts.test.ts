@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted } from './helpers';
+import { ADMIN_PW, authed, login, startApi, type Session, passwordAccepted, accountWithDomain } from './helpers';
 
 let ctx: Awaited<ReturnType<typeof startApi>>;
 let admin: Session;
@@ -48,11 +48,9 @@ beforeAll(async () => {
   admin = await login(ctx.app, 'admin', ADMIN_PW);
 
   planA = ((await ok(admin, 'POST', '/plans', { name: 'Básico', diskMb: null, maxSites: 1, maxSubdomains: 1, maxDatabases: 1, maxSftp: 1, maxCron: 1, maxBackups: 2 })) as { id: string }).id;
-  const a = (await ok(admin, 'POST', '/accounts', { username: 'alice', password: PW, planId: planA, domain: 'alice.test' })) as { account: { id: string }; siteError: string | null };
-  const b = (await ok(admin, 'POST', '/accounts', { username: 'bob', password: PW, planId: planA, domain: 'bob.test' })) as { account: { id: string }; siteError: string | null };
+  const a = await accountWithDomain(ctx.app, admin, { username: 'alice', password: PW, planId: planA }, 'alice.test');
+  const b = await accountWithDomain(ctx.app, admin, { username: 'bob', password: PW, planId: planA }, 'bob.test');
   await passwordAccepted(ctx.app, 'alice', 'bob');
-  expect(a.siteError).toBeNull();
-  expect(b.siteError).toBeNull();
   aliceAccount = a.account.id;
   bobAccount = b.account.id;
   alice = await login(ctx.app, 'alice', PW);
@@ -274,7 +272,7 @@ describe('cliente: reglas de su cuenta y límites del plan', () => {
 describe('cuota de disco', () => {
   it('bloquea nuevas escrituras al superar la cuota del plan', async () => {
     const small = ((await ok(admin, 'POST', '/plans', { name: 'Mini', diskMb: 1 })) as { id: string }).id;
-    await ok(admin, 'POST', '/accounts', { username: 'carol', password: PW, planId: small, domain: 'carol.test' });
+    await accountWithDomain(ctx.app, admin, { username: 'carol', password: PW, planId: small }, 'carol.test');
     await passwordAccepted(ctx.app, 'carol');
     const carol = await login(ctx.app, 'carol', PW);
     const siteId = ((await ok(carol, 'GET', '/sites')) as Array<{ id: string }>)[0]!.id;

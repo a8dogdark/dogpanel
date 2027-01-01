@@ -51,13 +51,39 @@ async function request<T>(method: string, url: string, body?: unknown, init: Req
   return (await res.text()) as unknown as T;
 }
 
+/** fetch no informa del avance de una subida: se usa XMLHttpRequest. */
+function uploadWithProgress<T>(url: string, form: FormData, onProgress: (percent: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api${url}`);
+    xhr.setRequestHeader('accept', 'application/json');
+    if (csrfToken) xhr.setRequestHeader('x-csrf-token', csrfToken);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+    xhr.onerror = () => reject(new ApiError(0, 'NETWORK', 'Se cortó la conexión durante la subida'));
+    xhr.onload = () => {
+      if (xhr.status === 401) onUnauthenticated?.();
+      type Body = { error?: { code: string; message: string } } | null;
+      let body = null as Body;
+      try {
+        body = JSON.parse(xhr.responseText) as Body;
+      } catch {
+        /* respuesta de nginx sin JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
+      else reject(new ApiError(xhr.status, body?.error?.code ?? 'HTTP', body?.error?.message ?? (xhr.status === 413 ? 'El archivo supera el tamaño máximo de subida' : `Error ${xhr.status}`)));
+    };
+    xhr.send(form);
+  });
+}
+
 export const api = {
   get: <T>(url: string) => request<T>('GET', url),
   post: <T>(url: string, body: unknown = {}) => request<T>('POST', url, body),
   put: <T>(url: string, body: unknown = {}) => request<T>('PUT', url, body),
   patch: <T>(url: string, body: unknown = {}) => request<T>('PATCH', url, body),
   del: <T>(url: string, body?: unknown) => request<T>('DELETE', url, body),
-  upload: <T>(url: string, form: FormData) => request<T>('POST', url, form),
+  upload: <T>(url: string, form: FormData, onProgress?: (percent: number) => void) =>
+    onProgress ? uploadWithProgress<T>(url, form, onProgress) : request<T>('POST', url, form),
 };
 
 export function qs(params: Record<string, string | number | boolean | null | undefined>): string {

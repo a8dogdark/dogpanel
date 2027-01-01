@@ -10,7 +10,7 @@ import { sizeText } from './Php';
 const LIMIT_MIN: Partial<Record<string, number>> = { diskMb: 1, appMemoryMb: 64, cpuPercent: 5, ramMb: 64, trafficGb: 1 };
 const LIMIT_FIELDS = [
   ['diskMb', 'Espacio en disco (MB)'],
-  ['maxSites', 'Sitios web (dominio principal y adicionales)'],
+  ['maxSites', 'Dominios (sin contar subdominios)'],
   ['maxApps', 'Aplicaciones Node.js/Python/ASP.NET (0 = ninguna)'],
   ['appMemoryMb', 'Memoria por aplicación (MB; vacío = predeterminada)'],
   ['maxSubdomains', 'Subdominios y alias'],

@@ -59,6 +59,8 @@ export interface SiteDTO {
   phpVersion: string | null;
   appPort: number | null;
   appCommand: string | null;
+  /** app o deploy/<proyecto>. */
+  appDir: string;
   proxyTarget: string | null;
   enabled: boolean;
   sslEnabled: boolean;
@@ -69,8 +71,11 @@ export interface SiteDTO {
   systemUser: string;
   rootPath: string;
   aliases: string[];
-  /** Dominio principal, dominio adicional o subdominio (los alias van en `aliases`). */
-  kind: 'primary' | 'addon' | 'subdomain';
+  /** Dominio independiente o subdominio (los alias van en `aliases`). */
+  kind: 'domain' | 'subdomain';
+  /** Sus archivos están en /home/<usuario>/dominios/<dominio>/. */
+  inHome: boolean;
+  accountId: string | null;
   parentId: string | null;
   createdAt: string;
   updatedAt: string;

@@ -59,7 +59,7 @@ cat <<EOF
 EOF
 title "Se CONSERVARÁ"
 cat <<EOF
-  • Sitios web: ${DP_SITES} y su configuración Nginx (${DP_NGINX_SITES_DIR}, ${DP_NGINX_SITES})
+  • Sitios web: ${DP_SITES}, /home/<usuario>/dominios y su configuración Nginx (${DP_NGINX_SITES_DIR}, ${DP_NGINX_SITES})
   • Servicios de los sitios (dogpanel-php-*, dogpanel-app-*, dogpanel-web-*, dogpanel-cron-*),
     reglas de red entre clientes, tareas cron (/etc/cron.d/dogpanel-jobs) y cuentas SFTP
   • Correo, DNS y zonas, si se instalaron (dejan de poder administrarse desde el panel)

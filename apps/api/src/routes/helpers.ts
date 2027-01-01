@@ -31,9 +31,10 @@ export function router(app: FastifyInstance) {
   return { get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PATCH'), del: add('DELETE') };
 }
 
-export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.proxy_target, s.dotnet_version,
+export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.app_dir, s.proxy_target, s.dotnet_version,
   s.enabled, s.force_https, s.ssl_enabled, s.ssl_cert_path, s.ssl_key_path, s.ssl_expires_at, s.status, s.last_error,
-  s.created_at, s.updated_at, s.account_id, s.suspended,
+  s.created_at, s.updated_at, s.account_id, s.suspended, s.in_home,
+  (SELECT u.username FROM accounts a JOIN users u ON u.id = a.user_id WHERE a.id = s.account_id) AS owner_name,
   (SELECT p.app_memory_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS app_memory_mb,
   (SELECT p.cpu_percent FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS cpu_percent,
   (SELECT p.ram_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS ram_mb,
@@ -57,6 +58,7 @@ export interface SiteRow {
   php_version: string | null;
   app_port: number | null;
   app_command: string | null;
+  app_dir: string;
   proxy_target: string | null;
   enabled: boolean;
   force_https: boolean;
@@ -69,6 +71,8 @@ export interface SiteRow {
   created_at: Date;
   updated_at: Date;
   account_id: string | null;
+  in_home: boolean;
+  owner_name: string | null;
   suspended: boolean;
   app_memory_mb: number | null;
   cpu_percent: number | null;
@@ -122,6 +126,9 @@ export function siteDTO(r: SiteRow, sitesRoot = '/var/www/dogpanel'): SiteDTO {
     phpVersion: r.php_version,
     appPort: r.app_port,
     appCommand: r.app_command,
+    appDir: r.app_dir,
+    inHome: r.in_home,
+    accountId: r.account_id,
     proxyTarget: r.proxy_target,
     enabled: r.enabled,
     forceHttps: r.force_https,
@@ -184,6 +191,7 @@ export function buildSpec(s: SiteRow): SiteSpec {
     phpVersion: s.php_version,
     appPort: s.app_port,
     appMemoryMb: s.app_memory_mb,
+    owner: s.account_id && s.owner_name ? { id: s.account_id, name: s.owner_name.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32) || 'cuenta' } : null,
     account: s.account_id ? accountLimits(s.account_id, s.cpu_percent, s.ram_mb) : null,
     readOnly: s.over_quota,
     overTraffic: s.over_traffic,
@@ -198,6 +206,7 @@ export function buildSpec(s: SiteRow): SiteSpec {
     apachePort: s.apache_port,
     clientMaxBodyMb: clientBodyMb(appliedPhpSettings(s)),
     appCommand: s.app_command,
+    appDir: s.app_dir,
     proxyTarget: s.proxy_target,
     enabled: s.enabled,
     forceHttps: s.force_https,

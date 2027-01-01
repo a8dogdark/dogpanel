@@ -175,7 +175,7 @@ describe('doble factor obligatorio', () => {
   it('usuarios nuevos y clientes quedan pendientes; el restablecimiento es controlado y auditado', async () => {
     expect((await req('POST', '/users', admin, { username: 'opera', role: 'operator', password: PW, mustChangePassword: false })).statusCode).toBe(201);
     const plan = (await req('POST', '/plans', admin, { name: 'Básico', diskMb: null, maxSites: 1, maxSubdomains: 1, maxDatabases: 1, maxSftp: 1, maxCron: 1, maxBackups: 1 })).json();
-    expect((await req('POST', '/accounts', admin, { username: 'cliente', password: PW, planId: plan.id, domain: 'cliente.test' })).statusCode).toBeLessThan(300);
+    expect((await req('POST', '/accounts', admin, { username: 'cliente', password: PW, planId: plan.id })).statusCode).toBeLessThan(300);
     for (const u of ['opera', 'cliente']) {
       const s = await passwordStep(ctx.app, u, PW);
       expect(s.mfa).toBe('setup');

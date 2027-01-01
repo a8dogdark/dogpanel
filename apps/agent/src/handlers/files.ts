@@ -38,15 +38,15 @@ export async function list(ctx: Ctx, p: { slug: string; path: string }) {
   return { path: p.path, entries, truncated: r.truncated };
 }
 
-export async function read(ctx: Ctx, p: { slug: string; path: string; maxBytes: number }) {
-  return op<{ name: string; size: number; contentBase64: string }>(ctx, p.slug, { op: 'read', path: p.path, maxBytes: p.maxBytes });
+export async function read(ctx: Ctx, p: { slug: string; path: string; maxBytes: number; offset?: number; length?: number }) {
+  return op<{ name: string; size: number; contentBase64: string }>(ctx, p.slug, { op: 'read', path: p.path, maxBytes: p.maxBytes, offset: p.offset, length: p.length });
 }
 
-export async function write(ctx: Ctx, p: { slug: string; path: string; contentBase64: string; overwrite: boolean }) {
+export async function write(ctx: Ctx, p: { slug: string; path: string; contentBase64: string; overwrite: boolean; part?: { id: string; done: boolean; abort?: boolean } }) {
   if (Buffer.byteLength(p.contentBase64, 'base64') > ctx.config.maxUploadBytes) {
     throw new AgentError('TOO_LARGE', 'El archivo supera el tamaño máximo permitido');
   }
-  return op<{ written: number }>(ctx, p.slug, { op: 'write', path: p.path, contentBase64: p.contentBase64, overwrite: p.overwrite });
+  return op<{ written: number }>(ctx, p.slug, { op: 'write', path: p.path, contentBase64: p.contentBase64, overwrite: p.overwrite, part: p.part, maxBytes: ctx.config.maxUploadBytes });
 }
 
 export async function mkdir(ctx: Ctx, p: { slug: string; path: string }) {
@@ -65,8 +65,8 @@ export async function move(ctx: Ctx, p: { slug: string; path: string; dest: stri
   return op(ctx, p.slug, { op: 'move', path: p.path, dest: p.dest });
 }
 
-export async function extract(ctx: Ctx, p: { slug: string; path: string }) {
-  return op(ctx, p.slug, { op: 'extract', path: p.path });
+export async function extract(ctx: Ctx, p: { slug: string; path: string; overwrite: boolean; maxBytes?: number }) {
+  return op<{ added: number; skippedCount: number; skipped: string[]; links: number }>(ctx, p.slug, { op: 'extract', path: p.path, overwrite: p.overwrite, maxBytes: p.maxBytes });
 }
 
 export async function remove(ctx: Ctx, p: { slug: string; path: string }) {

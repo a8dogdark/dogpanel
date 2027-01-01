@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { appBindingSchema, renderAppLocations } from './apps.js';
 import { phpSettingsSchema } from './php.js';
 import { accountLimitsSchema, DOTNET_VERSIONS, type DotnetVersion } from './runtime.js';
+import { homeDirectives } from './runtime.js';
 import { appPortSchema, domainSchema, isSafeRelativePath, phpVersionSchema, slugSchema } from './validation.js';
 
 export const SITE_TYPES = ['static', 'react', 'php', 'laravel', 'wordpress', 'node', 'python', 'aspnet', 'proxy'] as const;
@@ -67,7 +68,23 @@ export const docRootSchema = z
   .regex(/^[A-Za-z0-9._/-]+$/, 'Ruta inválida')
   .refine((p) => isSafeRelativePath(p) && !p.startsWith('.'), 'Ruta inválida');
 
+/** Carpeta privada desde la que se ejecuta una aplicación: app/ o un proyecto dentro de deploy/. */
+export const appDirSchema = z
+  .string()
+  .trim()
+  .regex(/^(app|deploy\/[A-Za-z0-9_][A-Za-z0-9._-]{0,63})$/, 'Use app o deploy/nombre-del-proyecto');
+
+/** Nombre de un proyecto dentro de deploy/. */
+export const projectNameSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/, 'Nombre de proyecto no válido (sin espacios ni barras)');
+
+/** Carpetas privadas de cada sitio: nunca pueden publicarse. */
+export function isPrivateDocRoot(docRoot: string): boolean {
+  return ['deploy', 'process'].includes(docRoot.split('/').filter((s) => s && s !== '.')[0] ?? '');
+}
+
 export const siteSpecSchema = z.object({
+  /** Cuenta propietaria del dominio: decide su carpeta en /home. */
+  owner: z.object({ id: z.string().uuid(), name: z.string().regex(/^[a-z0-9._-]{1,32}$/) }).nullable().optional(),
   slug: slugSchema,
   domain: domainSchema,
   aliases: z.array(domainSchema).max(50).default([]),
@@ -78,6 +95,7 @@ export const siteSpecSchema = z.object({
   /** Límite de memoria del plan; null = el predeterminado del servidor. */
   appMemoryMb: z.number().int().min(64).max(65536).nullable().optional(),
   appCommand: appCommandSchema.nullable().default(null),
+  appDir: appDirSchema.default('app'),
   proxyTarget: proxyTargetSchema.nullable().default(null),
   enabled: z.boolean().default(true),
   ssl: z
@@ -256,6 +274,8 @@ export function renderAppUnit(opts: {
   domain: string;
   user: string;
   workDir: string;
+  /** Carpeta del sitio; hace falta si workDir está a más de un nivel (deploy/proyecto). */
+  siteDir?: string;
   command: string;
   port: number;
   memoryMaxMb: number;
@@ -270,7 +290,7 @@ export function renderAppUnit(opts: {
   const [first, ...rest] = cmd.split(/\s+/);
   const exec = first && (first.includes('/') ? `${opts.workDir}/${first.replace(/^\.\//, '')}` : `/usr/bin/env ${first}`);
   // Carpeta del sitio. Se calcula aquí porque systemd rechaza rutas con "..".
-  const siteDir = opts.workDir.replace(/\/+[^/]+\/*$/, '');
+  const siteDir = opts.siteDir ?? opts.workDir.replace(/\/+[^/]+\/*$/, '');
   // ASP.NET no lee PORT ni HOST. LatestPatch: recibe parches, pero nunca salta de versión.
   const dotnet = opts.dotnetVersion
     ? `# dp-dotnet: ${opts.dotnetVersion} ${dotnetAssembly(cmd)}
@@ -281,6 +301,7 @@ Environment=DOTNET_ROLL_FORWARD=LatestPatch
     : '';
   return `# Generado por DOGPANEL — aplicación de ${opts.domain}
 # dp-port: ${opts.port} ${opts.user}
+# dp-appdir: ${opts.workDir.slice(siteDir.length + 1)}
 [Unit]
 Description=DOGPANEL app ${opts.domain}
 After=network.target dogpanel-netguard.service
@@ -312,7 +333,7 @@ ProtectProc=invisible
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+${homeDirectives(siteDir, opts.readOnly ?? false).join('\n')}
 ReadWritePaths=${opts.readOnly ? `${siteDir}/tmp` : siteDir}
 ProtectKernelTunables=true
 ProtectControlGroups=true

@@ -4,7 +4,8 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { APPS, type AccountLimits, type AppId, type AppVersion } from '@dogpanel/shared';
+import { APPS, type AccountLimits, type AppId, type AppVersion, homeDirectives,
+} from '@dogpanel/shared';
 import { AgentError, ensureDir, type Ctx } from '../context.js';
 import { exists, readIfExists } from '../fsutil.js';
 import { phpLayout } from '../php-layout.js';
@@ -502,7 +503,7 @@ async function runPhp(ctx: Ctx, run: PhpRun, script: string, params: unknown, la
     const props = [
       ...(run.account ? [`Slice=${run.account.slice}`] : []),
       `User=${user}`, `Group=${user}`, `WorkingDirectory=${dir}`, 'UMask=0027',
-      'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', 'NoNewPrivileges=true',
+      'ProtectSystem=strict', ...homeDirectives(ctx.siteDir(run.slug), false), 'PrivateTmp=true', 'NoNewPrivileges=true',
       `ReadWritePaths=${dir}`, 'MemoryMax=1024M', 'TasksMax=128', 'RuntimeMaxSec=1800',
     ];
     const r = await runTransient(

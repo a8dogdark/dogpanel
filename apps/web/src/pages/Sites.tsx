@@ -1,3 +1,4 @@
+import { OwnerSelect } from './Domains';
 import { useInstallConsole } from '../components/InstallConsole';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -34,6 +35,7 @@ interface SiteForm {
   phpVersion: string;
   appPort: string;
   appCommand: string;
+  appDir: string;
   proxyTarget: string;
   forceHttps: boolean;
   webServer: 'nginx' | 'apache';
@@ -48,6 +50,7 @@ const emptyForm = (): SiteForm => ({
   phpVersion: '',
   appPort: '3000',
   appCommand: 'node server.js',
+  appDir: 'app',
   proxyTarget: 'http://127.0.0.1:8080',
   forceHttps: true,
   webServer: 'nginx',
@@ -55,7 +58,7 @@ const emptyForm = (): SiteForm => ({
   dotnetVersion: '',
 });
 
-export const DOMAIN_KIND: Record<SiteDTO['kind'], string> = { primary: 'Principal', addon: 'Adicional', subdomain: 'Subdominio' };
+export const DOMAIN_KIND: Record<SiteDTO['kind'], string> = { domain: 'Dominio', subdomain: 'Subdominio' };
 
 const usesWebServer = (type: SiteType) => ['php', 'static'].includes(SITE_TYPE_INFO[type].runtime);
 
@@ -67,6 +70,7 @@ function toPayload(f: SiteForm, includeDomain: boolean) {
     phpVersion: rt === 'php' ? f.phpVersion || null : undefined,
     appPort: rt === 'process' ? Number(f.appPort) : undefined,
     appCommand: rt === 'process' ? f.appCommand.trim() : undefined,
+    appDir: rt === 'process' ? f.appDir.trim() || 'app' : undefined,
     proxyTarget: rt === 'proxy' ? f.proxyTarget.trim() : undefined,
     forceHttps: f.forceHttps,
     webServer: usesWebServer(f.type) ? f.webServer : undefined,
@@ -129,7 +133,10 @@ function SiteFields({ f, set, creating }: { f: SiteForm; set: (p: Partial<SiteFo
               {(id) => <Input id={id} type="number" min={1024} max={65535} value={f.appPort} onChange={(e) => set({ appPort: e.target.value })} />}
             </Field>
           )}
-          <Field label="Comando de inicio" hint={f.type === 'aspnet' ? 'DLL publicada, subida a app/. Ej.: dotnet MiApp.dll' : 'Se ejecuta en app/ como usuario del sitio. Ej.: npm start, gunicorn app:app'}>
+          <Field label="Carpeta de la aplicación" hint="Privada: app o deploy/mi-proyecto.">
+            {(id) => <Input id={id} value={f.appDir} onChange={(e) => set({ appDir: e.target.value })} className="mono" />}
+          </Field>
+          <Field label="Comando de inicio" hint={f.type === 'aspnet' ? 'DLL publicada, subida a app/. Ej.: dotnet MiApp.dll' : 'Se ejecuta en la carpeta de la aplicación como usuario del sitio. Ej.: npm start, gunicorn app:app'}>
             {(id) => <Input id={id} value={f.appCommand} onChange={(e) => set({ appCommand: e.target.value })} className="mono" />}
           </Field>
         </div>
@@ -189,12 +196,15 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const { me } = useAuth();
+  const staff = me?.user.role !== 'client';
+  const [accountId, setAccountId] = useState('');
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
     try {
-      await api.post('/sites', toPayload(f, true));
+      await api.post('/sites', { ...toPayload(f, true), ...(staff ? { accountId } : {}) });
       toast.success(`Sitio ${f.domain} creado`);
       onCreated();
       onClose();
@@ -208,6 +218,7 @@ function CreateSiteModal({ onClose, onCreated }: { onClose: () => void; onCreate
   return (
     <Modal title="Nuevo sitio web" onClose={onClose}>
       <form onSubmit={submit}>
+        {staff && <OwnerSelect value={accountId} onChange={setAccountId} />}
         <SiteFields f={f} set={(p) => setF({ ...f, ...p })} creating />
         <Alert level="info">
           Se creará el usuario del sistema del sitio, su carpeta en el servidor, la configuración de Nginx (validada con <code>nginx -t</code>) y, según
@@ -272,6 +283,7 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
     phpVersion: site.phpVersion ?? '',
     appPort: String(site.appPort ?? 3000),
     appCommand: site.appCommand ?? '',
+    appDir: site.appDir,
     proxyTarget: site.proxyTarget ?? '',
     forceHttps: site.forceHttps,
     webServer: site.webServer,
@@ -507,7 +519,7 @@ export function SitesPage() {
                       {s.aliases.length > 0 && <div className="small faint">+{s.aliases.length} alias</div>}
                     </td>
                     <td>
-                      <Badge tone={s.kind === 'primary' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
+                      <Badge tone={s.kind === 'domain' ? 'brand' : 'info'}>{DOMAIN_KIND[s.kind]}</Badge>
                     </td>
                     <td>{SITE_TYPE_INFO[s.type].label}</td>
                     <td>
@@ -536,14 +548,45 @@ export function SitesPage() {
 // ───────────── Aplicaciones ─────────────
 
 const GUIDES: Record<string, string> = {
-  node: 'Suba el código a app/ (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
+  node: 'Suba el código a app/ o a deploy/proyecto (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
   python: 'Cree un entorno virtual en app/venv e indique el comando (ej.: venv/bin/gunicorn -b 127.0.0.1:$PORT app:app → use el puerto configurado).',
   aspnet: 'Publique con «dotnet publish -c Release», suba el resultado a app/ (SFTP o Archivos) y use «Reiniciar».',
-  react: 'Compile localmente (npm run build) y suba el contenido de dist/ a public_html/. Las rutas del SPA redirigen a index.html.',
+  react: 'Suba el proyecto a deploy/nombre y use «Compilar y publicar»: el resultado (dist/ o build/) se copia a public_html/.',
   php: 'Suba los archivos a la carpeta pública del dominio. Cada sitio tiene su propio pool PHP-FPM con open_basedir.',
   laravel: 'Suba el proyecto a app/. El document root es app/public. Configure .env y ejecute las migraciones con una tarea cron puntual o por SSH.',
   wordpress: 'Instale WordPress desde el Instalador de aplicaciones: crea la base de datos y el usuario administrador.',
 };
+
+/** Compila un proyecto de deploy/ y copia el resultado a la carpeta pública. */
+function PublishProject({ s }: { s: SiteDTO }) {
+  const [project, setProject] = useState('');
+  const { run, busy } = useAction();
+  const openConsole = useInstallConsole();
+  return (
+    <form
+      className="row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(
+          'publish',
+          async () => {
+            const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/publish`, { project: project.trim() });
+            openConsole(taskId);
+            const t = await waitForTask(taskId);
+            if (t.status === 'failed') throw new Error(t.error ?? 'Falló la compilación');
+          },
+          'Proyecto publicado en la carpeta pública',
+        );
+      }}
+    >
+      <span className="mono small">deploy/</span>
+      <Input aria-label="Proyecto en deploy" value={project} onChange={(e) => setProject(e.target.value)} placeholder="mi-proyecto" required className="input--sm" style={{ width: 200 }} />
+      <Button size="sm" type="submit" icon="upload" loading={busy === 'publish'}>
+        Compilar y publicar
+      </Button>
+    </form>
+  );
+}
 
 function AppRow({ s }: { s: SiteDTO }) {
   const { can } = useAuth();
@@ -599,7 +642,7 @@ function AppRow({ s }: { s: SiteDTO }) {
                     size="sm"
                     icon="download"
                     loading={busy === 'deps'}
-                    title={s.type === 'node' ? 'npm install en app/' : 'pip install -r requirements.txt en app/venv'}
+                    title={s.type === 'node' ? `npm install en ${s.appDir}/` : `pip install -r requirements.txt en ${s.appDir}/venv`}
                     onClick={() =>
                       void run('deps', async () => {
                         const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/dependencies`);
@@ -620,6 +663,7 @@ function AppRow({ s }: { s: SiteDTO }) {
           </div>
         </div>
       )}
+      {(s.type === 'react' || s.type === 'static') && can('apps:control') && <PublishProject s={s} />}
       {s.type === 'wordpress' && can('sites:write') && (
         <Link className="btn btn--sm" to="/installer">
           Ir al instalador de aplicaciones
@@ -631,7 +675,8 @@ function AppRow({ s }: { s: SiteDTO }) {
 
 export function AppsPage() {
   const q = useQuery<SiteDTO[]>('/sites');
-  const apps = (q.data ?? []).filter((s) => s.type !== 'static' && s.type !== 'proxy');
+  // Los dominios estáticos también salen: desde aquí se publica un proyecto de deploy/.
+  const apps = (q.data ?? []).filter((s) => s.type !== 'proxy');
   return (
     <div className="stack">
       <PageHead title="Aplicaciones" subtitle="Node.js, Python, ASP.NET, PHP, Laravel, WordPress y React. Cada aplicación se ejecuta con el usuario aislado de su sitio." />

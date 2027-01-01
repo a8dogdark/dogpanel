@@ -10,28 +10,14 @@ DOGPANEL funciona con dos áreas, como WHM + cPanel:
 ## Flujo del administrador
 
 1. **Planes** → *Nuevo plan*: disco (MB), sitios, subdominios/alias, bases de datos, SFTP, cron y backups. Un límite vacío es *ilimitado*.
-2. **Cuentas** → *Nueva cuenta*: usuario, contraseña, plan y (opcional) el dominio principal, que se crea junto con la cuenta.
+2. **Clientes** → *Nuevo cliente*: usuario, contraseña, plan y estado. **No crea ningún dominio**.
 3. Entregue al cliente su usuario y contraseña. Entra por la misma URL del panel.
-4. Desde *Cuentas* puede cambiar el plan, restablecer la contraseña, **suspender** (desactiva sus sitios y bloquea su panel), reactivar o eliminar la cuenta (borra sitios, archivos, bases de datos, SFTP, cron y backups).
+4. **Dominios** → *Añadir dominio* → «Nuevo dominio»: elija el usuario propietario. El usuario también puede registrar sus dominios y subdominios desde su panel.
+5. Desde *Clientes* puede cambiar el plan, restablecer la contraseña, **suspender** (desactiva sus sitios y bloquea su panel), reactivar o eliminar la cuenta (borra sitios, archivos, bases de datos, SFTP, cron y backups).
 
-## Registro público y pagos (fase de pruebas)
+## Alta de cuentas
 
-Un visitante sin sesión puede ver los planes, registrarse y pagar, sin intervención del administrador.
-
-1. **Planes** → edite un plan: ponga precio, moneda y periodo (mensual/anual) y marque *«Mostrar en la página pública»*.
-2. **Planes** → tarjeta *Registro público*: active *«Permitir que los visitantes se registren»*. **Viene desactivado** porque crea usuarios y sitios reales.
-3. Quien visite la dirección del panel sin iniciar sesión ve los planes (si el registro está desactivado ve el inicio de sesión de siempre).
-
-| Plan | Qué se pide | Qué ocurre |
-|---|---|---|
-| **Gratis** | Usuario y correo (dominio opcional) | La cuenta y su sitio se crean al instante |
-| **De pago** | Usuario y correo (dominio opcional) | La cuenta queda **pendiente de pago**; al pagar se activa y se crea el sitio |
-
-- **Contraseña:** se genera una temporal (16 caracteres) que se muestra **una sola vez** en pantalla y debe cambiarse al primer acceso. No se envía por correo.
-- **Dominio de prueba:** si el visitante no tiene dominio se le asigna `usuario.dogpanel.test` (el sufijo se cambia en *Registro público*). Ese dominio no existe en internet: sirve para probar el alta, y para verlo en un navegador hay que apuntarlo a la IP del servidor en el archivo *hosts*.
-- **Pagos:** están en **modo de pruebas**. El botón *«Pagar (simulado)»* activa la cuenta sin cobrar nada. Para cobrar de verdad hay que conectar una pasarela (Stripe, Mercado Pago, Flow, Webpay…): su confirmación (*webhook*) debe llamar a `activateAccount()` en `apps/api/src/lib/signup.ts`. Mientras tanto, el administrador puede activar a mano una cuenta pendiente (*Cuentas → ✓*).
-- **Protecciones:** máximo 5 registros por hora y por IP, nombres reservados (`admin`, `root`, `soporte`…), un solo registro por correo, y un cliente con el pago pendiente puede entrar pero no operar.
-- **Limitación conocida:** el correo **no se verifica**. Antes de abrir el registro a internet conviene añadir verificación por correo o un captcha.
+No hay registro público: las cuentas las crea el administrador. Una cuenta antigua pendiente de pago puede activarse a mano; activarla no crea dominios.
 
 ## Reglas que aplica la API
 

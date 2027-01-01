@@ -29,6 +29,16 @@ TasksAccounting=true
 ${a.cpuPercent ? `CPUQuota=${a.cpuPercent}%\n` : ''}${a.memoryMb ? `MemoryMax=${a.memoryMb}M\n` : ''}${a.tasks ? `TasksMax=${a.tasks}\n` : ''}`;
 }
 
+/**
+ * Visibilidad de /home para el código de un cliente. Si su dominio está en
+ * /home/<usuario>/dominios/, /home aparece vacío salvo su propia carpeta.
+ */
+export function homeDirectives(siteDir: string, readOnly: boolean, extraWritable: string[] = []): string[] {
+  if (!/\/dominios\/[^/]+$/.test(siteDir)) return ['ProtectHome=true'];
+  if (!readOnly) return ['ProtectHome=tmpfs', `BindPaths=${siteDir}`];
+  return ['ProtectHome=tmpfs', `BindReadOnlyPaths=${siteDir}`, `BindPaths=${[`${siteDir}/tmp`, ...extraWritable].join(' ')}`];
+}
+
 /** Aislamiento común de las unidades que ejecutan código del cliente. */
 function sandbox(siteDir: string, readOnly: boolean, extraWritable: string[] = []): string {
   // Sobre la cuota de disco, el sitio queda en solo lectura (salvo tmp/, para las sesiones).
@@ -36,7 +46,7 @@ function sandbox(siteDir: string, readOnly: boolean, extraWritable: string[] = [
   return `NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+${homeDirectives(siteDir, readOnly, extraWritable).join('\n')}
 ReadWritePaths=${writable}
 ProtectKernelTunables=true
 ProtectKernelModules=true

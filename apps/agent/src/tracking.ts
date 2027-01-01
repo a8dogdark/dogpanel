@@ -69,6 +69,7 @@ const INSTALLS: Partial<Record<AgentAction, (p: Record<string, unknown>) => stri
   'versions.phpInstall': (p) => `PHP ${String(p.version)}`,
   'versions.nodeInstall': (p) => `Node.js ${String(p.version)}`,
   'apps.install': (p) => `dependencias de ${String(p.slug)}`,
+  'apps.build': (p) => `compilación de ${String(p.project)}`,
   'php.extensionInstall': (p) => `extensión ${String(p.extension)} de PHP ${String(p.version)}`,
   'webapps.install': (p) => `${String(p.app)} ${String(p.version)}`,
   'webapps.update': (p) => `actualización de ${String(p.app)} a ${String(p.version)}`,

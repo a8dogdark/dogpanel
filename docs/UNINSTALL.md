@@ -21,7 +21,7 @@ La web pública (`dogpanel-public.conf`) se retira y el sitio de bienvenida de N
 
 ## Se conserva
 
-- **Sitios web**: `/var/www/dogpanel`, sus vhosts (`/etc/nginx/dogpanel/sites`, `conf.d/dogpanel-sites.conf`), pools PHP-FPM, servicios `dogpanel-app-*`, tareas cron (`/etc/cron.d/dogpanel-jobs`, `/etc/dogpanel/cron`, `/usr/lib/dogpanel/cron-wrapper`) y cuentas SFTP. Los sitios siguen funcionando.
+- **Sitios web**: `/home/<usuario>/dominios`, `/var/www/dogpanel`, sus vhosts (`/etc/nginx/dogpanel/sites`, `conf.d/dogpanel-sites.conf`), pools PHP-FPM, servicios `dogpanel-app-*`, tareas cron (`/etc/cron.d/dogpanel-jobs`, `/etc/dogpanel/cron`, `/usr/lib/dogpanel/cron-wrapper`) y cuentas SFTP. Los sitios siguen funcionando.
 - **Bases de datos de los usuarios** (MariaDB/PostgreSQL).
 - **Certificados**: `/etc/letsencrypt`, `/etc/dogpanel/tls`.
 - **Backups**: `/var/backups/dogpanel`.

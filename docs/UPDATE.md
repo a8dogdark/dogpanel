@@ -46,6 +46,10 @@ La recuperación **no** desinstala los paquetes del sistema que la versión nuev
 - Drop-ins de systemd (`systemctl edit dogpanel-api`).
 - `/etc/dogpanel/nginx-panel-custom.conf`.
 
+## Desde una versión anterior a la 1.0.2
+
+Los dominios existentes siguen funcionando donde están. Para moverlos a `/home/<usuario>/dominios/`, use **Dominios → Trasladar a /home** con las sesiones SFTP cerradas. Cada dominio se detiene unos segundos; si algo falla, se queda como estaba.
+
 ## Rollback manual
 
 ```bash

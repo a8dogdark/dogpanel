@@ -20,7 +20,6 @@ const NEW_PW = 'Mi-Clave-Propia-2026!';
 
 interface Created {
   account: { id: string; userId: string };
-  siteError: string | null;
   temporaryPassword: string | null;
 }
 
@@ -69,8 +68,9 @@ describe('alta de clientes desde la administración', () => {
   let temp: string;
 
   it('genera una contraseña temporal que se muestra una sola vez y no se guarda en claro', async () => {
-    const r = await ok<Created>(admin, 'POST', '/accounts', { username: 'maria', fullName: 'María Pérez', email: 'maria@ejemplo.com', planId: basic, domain: 'maria.test' });
-    expect(r.siteError).toBeNull();
+    const r = await ok<Created>(admin, 'POST', '/accounts', { username: 'maria', fullName: 'María Pérez', email: 'maria@ejemplo.com', planId: basic });
+    // Crear la cuenta no crea dominios, sitios ni carpetas.
+    expect((await ctx.app.db.query('SELECT 1 FROM sites')).rows).toHaveLength(0);
     temp = r.temporaryPassword!;
     clientId = r.account.userId;
     expect(temp).toHaveLength(16);
@@ -86,6 +86,8 @@ describe('alta de clientes desde la administración', () => {
     expect((await req(maria, 'GET', '/sites')).json().error.code).toBe('PASSWORD_CHANGE_REQUIRED');
     await ok(maria, 'POST', '/auth/change-password', { currentPassword: temp, newPassword: NEW_PW });
     await ok(maria, 'GET', '/sites');
+    // El dominio lo registra la propia usuaria.
+    await ok(maria, 'POST', '/domains', { siteId: null, name: 'maria.test', kind: 'domain' });
   });
 
   it('no asigna planes desactivados ni inexistentes', async () => {
@@ -95,8 +97,10 @@ describe('alta de clientes desde la administración', () => {
   });
 
   it('asigna un segundo servicio al mismo cliente y modifica sus datos', async () => {
-    const r = await ok<Created>(admin, 'POST', `/clients/${clientId}/services`, { planId: pro, domain: 'maria-tienda.test' });
+    const r = await ok<Created>(admin, 'POST', `/clients/${clientId}/services`, { planId: pro });
     expect(r.account.userId).toBe(clientId);
+    expect((await req(admin, 'POST', `/clients/${clientId}/services`, { planId: pro, domain: 'x.test' })).statusCode).toBe(422);
+    await ok(admin, 'POST', '/sites', { domain: 'maria-tienda.test', type: 'php', accountId: r.account.id });
     await ok(admin, 'PATCH', `/clients/${clientId}`, { fullName: 'María P. Soto' });
     const list = await ok<Array<{ id: string; fullName: string; email: string }>>(admin, 'GET', '/clients');
     expect(list.find((c) => c.id === clientId)).toMatchObject({ fullName: 'María P. Soto', email: 'maria@ejemplo.com' });
