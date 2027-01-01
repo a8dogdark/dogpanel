@@ -28,8 +28,7 @@ Cada sesión tiene un token CSRF aleatorio, entregado por `GET /api/auth/me`. To
 | Rol | Permisos |
 |---|---|
 | `admin` | Todo |
-| `operator` | Gestión de sitios, apps, Nginx, BD, archivos, dominios, SSL, SFTP, backups (sin restaurar), cron, servicios; lectura de logs/seguridad/software. Sin usuarios, firewall, instalación de software ni restauración |
-| `viewer` | Solo lectura (sin usuarios ni auditoría) |
+| `staff` | Administrador secundario: solo los permisos marcados. La API decide ruta por ruta (`apps/api/src/lib/admin-access.ts`) y deniega lo que no figure. Nunca gestiona administradores |
 
 Cada ruta declara obligatoriamente su permiso (`router()`); el `preHandler` global lo comprueba. Protecciones adicionales: no se puede eliminar/degradar al último administrador, ni cambiarse el propio rol o desactivarse.
 

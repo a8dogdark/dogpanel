@@ -204,7 +204,7 @@ export async function opsRoutes(app: FastifyInstance) {
       // Los archivos se extraen con el usuario del sitio y las bases con un usuario limitado a ellas.
       ensureOwned(req, b.account_id, 'Backup');
       if (b.site_id) await siteFor(db, req, b.site_id);
-    } else if (!can(req.user!.role, 'backups:restore')) {
+    } else if (!(can(req.user!.role, 'backups:restore') || req.user!.adminPermissions.includes('backups.restore'))) {
       throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
     }
     const slug = b.site_id ? (await getSite(db, b.site_id)).slug : null;

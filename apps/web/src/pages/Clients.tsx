@@ -408,7 +408,7 @@ type Dialog =
   | { kind: 'edit' | 'suspend' | 'delete'; account: AccountDTO };
 
 export function ClientsPage() {
-  const { can } = useAuth();
+  const { can, allow } = useAuth();
   const clients = useQuery<ClientDTO[]>('/clients');
   const accounts = useQuery<AccountDTO[]>('/accounts');
   const plans = useQuery<PlanDTO[]>('/plans');
@@ -436,7 +436,7 @@ export function ClientsPage() {
         title="Clientes"
         subtitle="Cuentas creadas por la administración. Cada cliente ve y gestiona solo sus servicios."
         actions={
-          write && (
+          allow('clients.create') && (
             <Button variant="primary" icon="plus" disabled={!plans.data?.some((p) => p.active)} onClick={() => setDialog({ kind: 'new' })}>
               Nuevo cliente
             </Button>
@@ -445,7 +445,7 @@ export function ClientsPage() {
       />
       {plans.data && !plans.data.some((p) => p.active) && <Alert level="warning">Primero cree al menos un plan activo en «Planes».</Alert>}
       {note && <Alert level="warning" title="El servicio se asignó, pero el dominio no se pudo aplicar">{note}</Alert>}
-      <Orders write={write} onChange={reload} />
+      {allow('billing.view') && <Orders write={allow('billing.manage')} onChange={reload} />}
       {error && <ErrorBox error={error} onRetry={reload} />}
       {!clients.data || !accounts.data ? (
         !error && <Loading />
@@ -473,21 +473,27 @@ export function ClientsPage() {
                     </div>
                     {write && (
                       <div className="client__actions">
+                        {allow('clients.edit') && (
                         <Button size="sm" icon="edit" onClick={() => setDialog({ kind: 'data', client: c })}>
                           Datos
                         </Button>
+                        )}
+                        {allow('plans.assign') && (
                         <Button size="sm" icon="plus" onClick={() => setDialog({ kind: 'add', client: c })}>
                           Añadir servicio
                         </Button>
+                        )}
+                        {allow('clients.password') && (
                         <Button size="sm" icon="key" onClick={() => setDialog({ kind: 'password', client: c })}>
                           Nueva contraseña
                         </Button>
-                        {c.sessions > 0 && (
+                        )}
+                        {allow('clients.status') && c.sessions > 0 && (
                           <Button size="sm" loading={busy === `s${c.id}`} onClick={() => void run(`s${c.id}`, async () => { await api.del(`/clients/${c.id}/sessions`); reload(); }, 'Sesiones cerradas')}>
                             Cerrar sesiones
                           </Button>
                         )}
-                        {c.active ? (
+                        {!allow('clients.status') ? null : c.active ? (
                           <Button size="sm" icon="stop" onClick={() => setDialog({ kind: 'block', client: c })}>
                             Suspender
                           </Button>
@@ -534,12 +540,12 @@ export function ClientsPage() {
                               {write && (
                                 <>
                                   <Button size="sm" variant="ghost" icon="refresh" aria-label="Recalcular uso" title="Recalcular uso de disco" loading={busy === `u${a.id}`} onClick={() => void run(`u${a.id}`, async () => { await api.post(`/accounts/${a.id}/refresh-usage`); await accounts.reload(); })} />
-                                  <Button size="sm" variant="ghost" icon="edit" aria-label="Editar servicio" title="Plan, vencimiento y notas" onClick={() => setDialog({ kind: 'edit', account: a })} />
-                                  {a.status === 'active' && <Button size="sm" variant="ghost" icon="stop" aria-label="Suspender servicio" title="Suspender servicio" onClick={() => setDialog({ kind: 'suspend', account: a })} />}
-                                  {a.status === 'suspended' && (
+                                  <Button size="sm" variant="ghost" icon="edit" disabled={!allow('clients.edit') && !allow('plans.assign')} aria-label="Editar servicio" title="Plan, vencimiento y notas" onClick={() => setDialog({ kind: 'edit', account: a })} />
+                                  {allow('clients.status') && a.status === 'active' && <Button size="sm" variant="ghost" icon="stop" aria-label="Suspender servicio" title="Suspender servicio" onClick={() => setDialog({ kind: 'suspend', account: a })} />}
+                                  {allow('clients.status') && a.status === 'suspended' && (
                                     <Button size="sm" variant="ghost" icon="play" aria-label="Reactivar servicio" title="Reactivar servicio" loading={busy === `r${a.id}`} onClick={() => void run(`r${a.id}`, async () => { await api.post(`/accounts/${a.id}/unsuspend`); await accounts.reload(); }, 'Servicio reactivado')} />
                                   )}
-                                  <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar servicio" onClick={() => setDialog({ kind: 'delete', account: a })} />
+                                  {allow('clients.delete') && <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar servicio" onClick={() => setDialog({ kind: 'delete', account: a })} />}
                                 </>
                               )}
                             </td>

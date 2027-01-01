@@ -2,7 +2,7 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.6**. La actualización desde la 1.0.3 se probó en AlmaLinux 9.9 (SELinux *enforcing*) y Debian 13, y la instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04, todo en x86_64. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); y la de la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
+> Estado: **1.0.7**. La actualización desde la 1.0.3 se probó en AlmaLinux 9.9 (SELinux *enforcing*) y Debian 13, y la instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04, todo en x86_64. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); y la de la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
@@ -23,7 +23,7 @@ Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Ng
 | Seguridad | Firewall (ufw/firewalld), puertos en escucha, Fail2ban, auditoría completa |
 | Servicios | Estado, inicio/parada/reinicio y diagnóstico de servicios permitidos |
 | Software | Detección de versiones e instalación de componentes desde los repositorios oficiales |
-| Usuarios | Usuarios del panel con roles (admin / operator / viewer) |
+| Administradores | Cuenta principal y administradores con permisos individuales, perfiles y registro de actividad |
 | Cuentas de hosting | Planes con límites de CPU, memoria, disco, tráfico y cantidades; funciones y versiones por plan; panel propio del cliente. Ver [docs/HOSTING.md](docs/HOSTING.md) |
 
 Interfaz propia en React con CSS escrito a mano (sin frameworks CSS), tema claro/oscuro y diseño responsive.

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { MeDTO, Permission } from '@dogpanel/shared';
+import type { AdminPermission, MeDTO, Permission } from '@dogpanel/shared';
 import { useNavigate } from 'react-router-dom';
 import { api, ApiError, setCsrfToken, setUnauthenticatedHandler } from './api';
 
@@ -10,6 +10,11 @@ interface AuthState {
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
   can: (p: Permission) => boolean;
+  /**
+   * Restringe controles solo a los administradores secundarios; para la cuenta principal y los clientes
+   * es siempre cierto (a estos los limita `can`). La API manda.
+   */
+  allow: (p: AdminPermission) => boolean;
 }
 
 const Ctx = createContext<AuthState | null>(null);
@@ -64,7 +69,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const can = useCallback((p: Permission) => Boolean(me?.permissions.includes(p)), [me]);
 
-  return <Ctx.Provider value={{ me, loading, login, logout, refresh, can }}>{children}</Ctx.Provider>;
+  const allow = useCallback((p: AdminPermission) => me?.user.role !== 'staff' || Boolean(me.adminPermissions?.includes(p)), [me]);
+
+  return <Ctx.Provider value={{ me, loading, login, logout, refresh, can, allow }}>{children}</Ctx.Provider>;
 }
 
 /** Sesión si la hay; la web pública se muestra sin AuthProvider. */

@@ -51,6 +51,8 @@ export async function streamTask(app: FastifyInstance, req: FastifyRequest, repl
   let beat = Date.now();
   try {
     while (!closed && Date.now() - started < MAX_STREAM_MS) {
+      // Una cuenta desactivada o con la contraseña restablecida deja de recibir al instante.
+      if (!(await app.db.query('SELECT 1 FROM sessions WHERE id = $1', [req.session!.id])).rows.length) break;
       // El estado se lee antes que los eventos: si ya terminó, no puede quedar ninguno sin enviar.
       const row = (await app.db.query('SELECT * FROM tasks WHERE id = $1', [id])).rows[0];
       if (!row) break;

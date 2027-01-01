@@ -4,7 +4,15 @@
 
 1. Abra `https://IP:8443`, acepte/importe el certificado (ver INSTALLATION.md) e inicie sesión.
 2. **Ajustes**: revise la información del servidor y sus sesiones activas.
-3. **Usuarios**: cree cuentas con el rol mínimo necesario (operator/viewer). Evite compartir la cuenta de administrador.
+3. **Administradores**: dé a cada persona su propia cuenta con los permisos justos. No comparta la cuenta principal.
+
+## Administradores
+
+La cuenta creada al instalar es la **cuenta principal**: tiene todos los permisos, no se puede desactivar ni eliminar desde el panel y es la única que crea, cambia o elimina administradores. Su contraseña se cambia en «Ajustes» (o, como último recurso, con `dogpanel-cli reset-password` en el servidor).
+
+Cada administrador tiene permisos marcados uno a uno; los perfiles solo rellenan las casillas. Un permiso de gestión no incluye el de ver: marque «Ver» para que la sección aparezca. Crear, eliminar, cambiar permisos o contraseñas pide de nuevo la contraseña de la cuenta principal. Desactivar o restablecer la contraseña cierra las sesiones; un cambio de permisos se aplica en la siguiente petición.
+
+«Actividad» muestra quién hizo qué, cuándo, sobre qué y con qué resultado, también los intentos denegados. Se conserva un año y no se puede editar ni borrar desde el panel.
 4. **Software**: instale lo que necesitarán sus sitios (PHP-FPM, MariaDB, certbot…).
 
 ## Sitios web

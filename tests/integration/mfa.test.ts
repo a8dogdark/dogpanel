@@ -50,7 +50,7 @@ describe('TOTP (RFC 6238)', () => {
 });
 
 describe('doble factor obligatorio', () => {
-  const PRIVATE = ['/sites', '/users', '/tasks', '/databases', '/software', '/settings', '/mfa/users', '/auth/sessions', '/auth/mfa/status', '/files/list'];
+  const PRIVATE = ['/sites', '/admins', '/tasks', '/databases', '/software', '/settings', '/mfa/users', '/auth/sessions', '/auth/mfa/status', '/files/list'];
   let recovery: string[];
   let secret: string;
   let admin: Session;
@@ -80,8 +80,8 @@ describe('doble factor obligatorio', () => {
     expect(new Set(recovery).size).toBe(10);
     admin = cookieOf(done);
     expect(admin.cookie).not.toBe(s.cookie);
-    expect((await req('GET', '/users', admin)).statusCode).toBe(200);
-    expect((await req('GET', '/users', s)).statusCode).toBe(401);
+    expect((await req('GET', '/admins', admin)).statusCode).toBe(200);
+    expect((await req('GET', '/admins', s)).statusCode).toBe(401);
   });
 
   it('la base de datos y la API no exponen secretos ni códigos', async () => {
@@ -91,7 +91,7 @@ describe('doble factor obligatorio', () => {
       (await ctx.db.query('SELECT * FROM recovery_codes')).rows,
       (await ctx.db.query('SELECT * FROM audit_log')).rows,
       (await req('GET', '/mfa/users', admin)).json(),
-      (await req('GET', '/users', admin)).json(),
+      (await req('GET', '/admins', admin)).json(),
       (await req('GET', '/auth/me', admin)).json(),
     ]);
     expect(dump).not.toContain(secret);
@@ -166,14 +166,14 @@ describe('doble factor obligatorio', () => {
     expect(left.rows[0]!.m).toBeLessThanOrEqual(10);
     await ctx.db.query("UPDATE sessions SET expires_at = now() - interval '1 second'");
     expect((await req('GET', '/auth/me', s)).statusCode).toBe(401);
-    expect((await req('GET', '/users', admin)).statusCode).toBe(401);
+    expect((await req('GET', '/admins', admin)).statusCode).toBe(401);
     await nextPeriod();
     const p = await passwordStep(ctx.app, 'admin', ADMIN_PW);
     admin = cookieOf(await req('POST', '/auth/mfa/verify', p, { code: now(secret) }));
   });
 
   it('usuarios nuevos y clientes quedan pendientes; el restablecimiento es controlado y auditado', async () => {
-    expect((await req('POST', '/users', admin, { username: 'opera', role: 'operator', password: PW, mustChangePassword: false })).statusCode).toBe(201);
+    expect((await req('POST', '/admins', admin, { firstName: 'Opera', username: 'opera', email: 'opera@example.com', password: PW, passwordConfirm: PW, permissions: ['domains.view'], mustChangePassword: false, currentPassword: ADMIN_PW })).statusCode).toBe(201);
     const plan = (await req('POST', '/plans', admin, { name: 'Básico', diskMb: null, maxSites: 1, maxSubdomains: 1, maxDatabases: 1, maxSftp: 1, maxCron: 1, maxBackups: 1 })).json();
     expect((await req('POST', '/accounts', admin, { username: 'cliente', password: PW, planId: plan.id })).statusCode).toBeLessThan(300);
     for (const u of ['opera', 'cliente']) {
@@ -205,7 +205,7 @@ describe('doble factor obligatorio', () => {
   it('revocar el propio autenticador cierra las sesiones y obliga a registrar otro', async () => {
     await nextPeriod();
     expect((await req('POST', '/auth/mfa/revoke', admin, { password: ADMIN_PW, code: now(secret) })).statusCode).toBe(200);
-    expect((await req('GET', '/users', admin)).statusCode).toBe(401);
+    expect((await req('GET', '/admins', admin)).statusCode).toBe(401);
     expect((await passwordStep(ctx.app, 'admin', ADMIN_PW)).mfa).toBe('setup');
   });
 });

@@ -55,7 +55,7 @@ async function login(page: Page) {
 test('sin registrar el autenticador no se llega a ninguna sección', async ({ page }) => {
   await passwordStep(page);
   await expect(page.getByRole('img', { name: /Código QR/ })).toBeVisible();
-  for (const url of ['/users', '/files', '/software']) {
+  for (const url of ['/admins', '/files', '/software']) {
     await page.goto(url);
     await expect(page.getByRole('img', { name: /Código QR/ })).toBeVisible();
     await expect(page.getByRole('navigation')).toHaveCount(0);
@@ -176,7 +176,7 @@ test('todas las secciones cargan sin errores', async ({ page }) => {
     ['Servicios', 'Servicios'],
     ['Seguridad', 'Seguridad'],
     ['Software', 'Software'],
-    ['Usuarios', 'Usuarios del panel'],
+    ['Administradores', 'Administradores'],
     ['Ajustes', 'Ajustes'],
     ['Actualizar DOGPANEL', 'Actualización de DOGPANEL'],
   ];
@@ -326,4 +326,96 @@ test('administrador de archivos: subidas, editor, archivo nuevo y descompresión
   await extracciones.getByRole('button', { name: 'Quitar el aviso' }).click();
   await expect(extracciones).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('varios administradores: cada uno ve y puede solo lo suyo', async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  // El acceso está limitado por IP y las pruebas anteriores ya han entrado muchas veces.
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': '10.20.0.1' });
+  await login(page);
+  await page.getByRole('link', { name: 'Administradores' }).click();
+  await expect(page.getByRole('cell', { name: 'Cuenta principal' })).toBeVisible();
+  // La cuenta principal no ofrece eliminarse ni desactivarse.
+  await expect(page.getByRole('button', { name: 'Eliminar admin', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Desactivar admin', exact: true })).toHaveCount(0);
+
+  const profiles = [
+    ['sara', 'support'],
+    ['teo', 'technical'],
+    ['lola', 'readonly'],
+    ['fidel', 'full'],
+  ] as const;
+  const clave = 'Personal-E2e-Segura-1!';
+  for (const [username, profile] of profiles) {
+    await page.getByRole('button', { name: 'Nuevo administrador' }).click();
+    const alta = page.getByRole('dialog', { name: 'Nuevo administrador' });
+    await alta.getByLabel('Nombre', { exact: true }).fill(username);
+    await alta.getByLabel('Usuario', { exact: true }).fill(username);
+    await alta.getByLabel('Correo electrónico').fill(`${username}@example.com`);
+    await alta.getByLabel('Contraseña', { exact: true }).fill(clave);
+    await alta.getByLabel('Confirmar contraseña').fill(clave);
+    await alta.getByLabel('Exigir cambio de contraseña en el primer acceso').uncheck();
+    await alta.getByLabel('Perfil').selectOption(profile);
+    await alta.getByLabel('Su contraseña actual').fill(PW);
+    await alta.getByRole('button', { name: 'Guardar' }).click();
+    await expect(alta).toBeHidden();
+    await expect(page.getByRole('cell', { name: new RegExp(`^${username} `) }).first()).toBeVisible();
+  }
+  await page.screenshot({ path: 'test-results/administradores.png', fullPage: true });
+  await page.getByRole('button', { name: 'Editar sara' }).click();
+  const editar = page.getByRole('dialog', { name: 'Editar sara' });
+  await expect(editar.getByLabel('Perfil')).toHaveValue('support');
+  await page.screenshot({ path: 'test-results/permisos.png', fullPage: true });
+  await editar.getByRole('button', { name: 'Cancelar' }).click();
+  await page.getByRole('tab', { name: 'Actividad' }).click();
+  await expect(page.getByRole('cell', { name: 'admins.create' }).first()).toBeVisible();
+
+  // Cada administrador recorre todas las secciones que se le muestran sin toparse con un rechazo.
+  for (const [index, [username]] of profiles.entries()) {
+    const context = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': `10.20.1.${index + 1}` } });
+    const other = await context.newPage();
+    const refused: string[] = [];
+    other.on('response', (r) => {
+      if (r.status() === 403 && !r.url().endsWith('/api/auth/me')) refused.push(`${other.url()} → ${r.url()}`);
+    });
+    await other.goto('/login');
+    await other.getByLabel('Usuario').fill(username);
+    await other.getByLabel('Contraseña').fill(clave);
+    await other.getByRole('button', { name: 'Iniciar sesión' }).click();
+    const qr = other.getByRole('img', { name: /Código QR/ });
+    const uri = new URL(scanQr((await qr.getAttribute('src'))!));
+    await other.getByLabel('Código de 6 dígitos').fill(totpAt(uri.searchParams.get('secret')!, stepAt(Date.now())));
+    await other.getByRole('button', { name: 'Activar doble factor' }).click();
+    await other.getByLabel('He guardado los códigos en un lugar seguro').check();
+    await other.getByRole('button', { name: 'Continuar' }).click();
+    await expect(other.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+    refused.length = 0;
+    const links = await other.getByRole('navigation').getByRole('link').allInnerTexts();
+    for (const label of links) {
+      await other.getByRole('navigation').getByRole('link', { name: label.trim(), exact: true }).click();
+      await other.waitForLoadState('networkidle');
+      // Cada pestaña por su nombre: la lista puede cambiar al moverse entre ellas.
+      for (const name of await other.getByRole('tab').allInnerTexts()) {
+        const tab = other.getByRole('tab', { name: name.trim(), exact: true });
+        if (!(await tab.isVisible())) continue;
+        await tab.click();
+        await other.waitForLoadState('networkidle');
+      }
+    }
+    expect.soft(refused, `${username}: ${links.join(', ')}`).toEqual([]);
+    if (username === 'sara') {
+      expect(links.map((l) => l.trim())).not.toContain('Servicios');
+      expect(links.map((l) => l.trim())).not.toContain('Archivos');
+    }
+    await context.close();
+  }
+
+  // Desactivar corta la sesión y el acceso.
+  await page.getByRole('tab', { name: 'Administradores' }).click();
+  await page.getByRole('button', { name: 'Desactivar sara' }).click();
+  const baja = page.getByRole('dialog', { name: 'Desactivar administrador' });
+  await baja.getByLabel('Su contraseña actual').fill(PW);
+  await baja.getByRole('button', { name: 'Confirmar' }).click();
+  await expect(baja).toBeHidden();
+  await expect(page.getByRole('cell', { name: 'desactivado' })).toBeVisible();
 });

@@ -28,7 +28,7 @@ describe('actualización del panel', () => {
     t = await startApi();
     t.app.cfg.releaseFetch = (async () => new Response(body(), { status })) as typeof fetch;
     t.app.cfg.hostFacts = { node: '22.0.0', distro: 'ubuntu', distroVersion: '24.04', arch: 'x86_64' };
-    await t.db.query("INSERT INTO users (username, role, password_hash) VALUES ('oper', 'operator', $1)", [await hashPassword(ADMIN_PW)]);
+    await t.db.query("INSERT INTO users (username, role, password_hash) VALUES ('oper', 'staff', $1)", [await hashPassword(ADMIN_PW)]);
     admin = await login(t.app, 'admin', ADMIN_PW);
     operator = await login(t.app, 'oper', ADMIN_PW);
   });
@@ -45,7 +45,7 @@ describe('actualización del panel', () => {
 
   it('detecta una versión nueva; un fallo de GitHub no borra lo conocido', async () => {
     const ok = (await call(admin, 'POST', '/panel-update/check')).json();
-    expect(ok).toMatchObject({ installed: '1.0.6', state: 'available', checkError: null, latest: { version: '1.1.0' } });
+    expect(ok).toMatchObject({ installed: '1.0.7', state: 'available', checkError: null, latest: { version: '1.1.0' } });
     expect((await call(admin, 'GET', '/panel-update/notice')).json()).toEqual({ version: '1.1.0' });
     status = 500;
     const bad = (await call(admin, 'POST', '/panel-update/check')).json();
@@ -83,14 +83,14 @@ describe('actualización del panel', () => {
     expect(t.agent.exec.log.some((h) => JSON.stringify(h).includes('dogpanel-selfupdate'))).toBe(true);
     await writeFile(path.join(dir, 'status.json'), JSON.stringify(op));
     expect((await call(admin, 'POST', '/panel-update/apply', { version: '1.1.0' })).statusCode).toBe(409);
-    expect((await call(admin, 'POST', '/users', {})).json().error.code).toBe('UPDATING');
+    expect((await call(admin, 'POST', '/admins', {})).json().error.code).toBe('UPDATING');
     expect((await call(admin, 'GET', '/panel-update')).json().operation.state).toBe('running');
     const log = await t.db.query("SELECT 1 FROM audit_log WHERE action = 'panel.update_start'");
     expect(log.rows.length).toBe(1);
     // Al terminar se vuelven a admitir cambios.
     await writeFile(path.join(dir, 'status.json'), JSON.stringify({ ...op, state: 'succeeded' }));
     await new Promise((r) => setTimeout(r, 2100));
-    expect((await call(admin, 'POST', '/users', {})).statusCode).toBe(422);
+    expect((await call(admin, 'POST', '/admins', {})).statusCode).toBe(422);
     await rm(dir, { recursive: true });
   });
 });

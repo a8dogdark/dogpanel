@@ -249,7 +249,7 @@ Al actualizar desde una versión anterior se cierran todas las sesiones y cada u
 | Situación | Solución |
 |---|---|
 | Perdió el teléfono | En la pantalla del código, «usar un código de recuperación»; después, Ajustes → Revocar mi autenticador |
-| Sin teléfono ni códigos (usuario) | Un administrador: Usuarios → Doble factor de los usuarios → Restablecer (pide su contraseña, su código y el motivo) |
+| Sin teléfono ni códigos (usuario) | Un administrador: Administradores → Doble factor → Restablecer (pide su contraseña, su código y el motivo) |
 | Sin teléfono ni códigos (único administrador) | En el servidor, como root: `sudo dogpanel mfa-reset <usuario>` (pide confirmación, queda auditado) |
 
 Tras un restablecimiento, **inicie sesión enseguida**: el primero que entre con la contraseña registra el autenticador. Si sospecha que la contraseña se conoce, cámbiela antes con `sudo dogpanel reset-password <usuario>`.

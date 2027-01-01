@@ -1,5 +1,6 @@
 import type { Db } from '../db.js';
 import { HttpError } from './errors.js';
+import { verifyPassword } from './password.js';
 import { decryptSecret, hashRecoveryCode, matchTotp, newRecoveryCodes } from './totp.js';
 
 /** Intentos por tanda antes de bloquear; el bloqueo se duplica en cada tanda (máximo 24 h). */
@@ -31,6 +32,14 @@ export async function reserveAttempt(db: Db, userId: string): Promise<void> {
 
 export async function clearAttempts(db: Db, userId: string): Promise<void> {
   await db.query('UPDATE users SET mfa_failed = 0, failed_attempts = 0, locked_until = NULL WHERE id = $1', [userId]);
+}
+
+/** Reautenticación: la contraseña actual, con el mismo límite de intentos que el segundo factor. */
+export async function confirmPassword(db: Db, userId: string, value: string): Promise<void> {
+  const u = (await db.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [userId])).rows[0]!;
+  await reserveAttempt(db, userId);
+  if (!(await verifyPassword(value, u.password_hash))) throw new HttpError(400, 'INVALID_PASSWORD', 'La contraseña es incorrecta');
+  await clearAttempts(db, userId);
 }
 
 /**

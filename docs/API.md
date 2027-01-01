@@ -43,10 +43,10 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST` | `/api/auth/change-password` | authenticated |
 | `GET` | `/api/auth/sessions` | authenticated |
 | `DELETE` | `/api/auth/sessions/:id` | authenticated |
-| `GET` | `/api/users` | users:read |
-| `POST` | `/api/users` | users:write |
-| `PATCH` | `/api/users/:id` | users:write |
-| `DELETE` | `/api/users/:id` | users:write |
+| `GET` | `/api/admins` · `/api/admins/:id` | admins.view |
+| `POST` | `/api/admins` | cuenta principal |
+| `PATCH` · `DELETE` | `/api/admins/:id` | cuenta principal |
+| `POST` · `DELETE` | `/api/admins/:id/password` · `/api/admins/:id/sessions` | cuenta principal |
 | `GET` | `/api/databases/status` | databases:read |
 | `GET` | `/api/databases` | databases:read |
 | `POST` | `/api/databases` | databases:write |
@@ -175,8 +175,8 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `GET /logs/read?source&lines` | `source` de `GET /logs/sources` |
 | `POST /security/firewall/rules` | `{port, protocol: tcp\|udp, source: CIDR \| null}` (DELETE igual) |
 | `POST /software/install` | `{component: nginx\|php\|nodejs\|dotnet8\|dotnet10\|python\|mariadb\|postgresql\|certbot\|fail2ban\|openssl\|apache\|dbadmin\|dns\|mail}` |
-| `POST /users` | `{username, email?, role: admin\|operator\|viewer, password, mustChangePassword?}` |
-| `PATCH /users/:id` | `{email?, role?, isActive?, password?}` |
+| `POST /admins` | `{firstName, lastName?, username, email, password, passwordConfirm, isActive?, mustChangePassword?, permissions[], currentPassword}` |
+| `PATCH /admins/:id` | `{firstName?, lastName?, email?, isActive?, permissions?, currentPassword}` (la contraseña actual, si cambian estado o permisos) |
 
 ### Hosting de clientes
 
@@ -211,3 +211,5 @@ Solo administradores (`panel:update`). Durante una actualización las demás pet
 | `GET` | `/api/panel-update/notice` | `{ version }` si hay una versión nueva instalable |
 | `POST` | `/api/panel-update/check` | Consulta los metadatos oficiales |
 | `POST` | `/api/panel-update/apply` | `{ version }` autorizada; 202 si se inicia |
+
+La tabla de permisos muestra el que se comprueba a clientes y a la cuenta principal. A un administrador (`staff`) se le exige además el permiso concreto de cada ruta, definido en `apps/api/src/lib/admin-access.ts`.

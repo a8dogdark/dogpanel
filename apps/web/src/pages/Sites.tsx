@@ -558,7 +558,7 @@ function SiteDetail({ site, onClose, onChanged }: { site: SiteDTO; onClose: () =
 }
 
 export function SitesPage() {
-  const { can } = useAuth();
+  const { allow } = useAuth();
   const q = useQuery<SiteDTO[]>('/sites');
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -574,7 +574,7 @@ export function SitesPage() {
         actions={
           <>
             <Input placeholder="Buscar dominio…" value={filter} onChange={(e) => setFilter(e.target.value)} className="input--sm" style={{ width: 200 }} />
-            {can('sites:write') && (
+            {allow('domains.create') && (
               <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>
                 Nuevo sitio
               </Button>

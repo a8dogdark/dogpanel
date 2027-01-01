@@ -99,16 +99,17 @@ describe('cuentas: administración (WHM)', () => {
   });
 
   it('los clientes no aparecen en la gestión de usuarios del personal y no pueden crearse allí', async () => {
-    const users = (await ok(admin, 'GET', '/users')) as Array<{ username: string }>;
+    const users = (await ok(admin, 'GET', '/admins')) as Array<{ username: string }>;
     expect(users.map((u) => u.username)).toEqual(['admin']);
-    expect((await call(admin, 'POST', '/users', { username: 'mallory', role: 'client', password: PW })).statusCode).toBe(422);
+    // El formulario de administradores no admite elegir rol: no hay forma de crear ahí un cliente ni otra cuenta principal.
+    expect((await call(admin, 'POST', '/admins', { username: 'mallory', role: 'admin', password: PW })).statusCode).toBe(422);
   });
 });
 
 describe('cliente: denegación por defecto de las rutas de administración', () => {
   const adminRoutes: Array<[string, string, unknown?]> = [
     ['GET', '/dashboard'], ['GET', '/system/info'], ['GET', '/metrics/history'], ['GET', '/settings'],
-    ['GET', '/users'], ['POST', '/users', { username: 'x1x', role: 'admin', password: PW }],
+    ['GET', '/admins'], ['POST', '/admins', { username: 'x1x', role: 'admin', password: PW }],
     ['GET', '/accounts'], ['POST', '/accounts', {}], ['GET', '/plans'], ['POST', '/plans', { name: 'Hack' }],
     ['GET', '/services'], ['POST', '/services/nginx/restart'], ['GET', '/security/firewall'], ['GET', '/security/ports'],
     ['GET', '/software'], ['POST', '/software/install', { component: 'php' }], ['GET', '/audit'],

@@ -66,7 +66,7 @@ export const NAV: Array<{ group: string; items: NavItem[] }> = [
   {
     group: 'Panel',
     items: [
-      { to: '/users', label: 'Usuarios', icon: 'users', perm: 'users:read' },
+      { to: '/admins', label: 'Administradores', icon: 'users', perm: 'users:read' },
       { to: '/panel-update', label: 'Actualizar DOGPANEL', icon: 'download', perm: 'panel:update' },
       { to: '/settings', label: 'Ajustes', icon: 'cog', perm: 'dashboard:read' },
     ],
@@ -147,7 +147,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <span className="row small muted">
             <Icon name="user" size={16} />
             <strong style={{ color: 'var(--text)' }}>{me?.user.username}</strong>
-            <span className="badge badge--plain">{me?.user.role}</span>
+            <span className="badge badge--plain">{me?.user.role === 'admin' ? 'principal' : me?.user.role === 'staff' ? 'administrador' : 'cliente'}</span>
           </span>
           <Button variant="ghost" icon="logout" aria-label="Cerrar sesión" title="Cerrar sesión" onClick={() => void logout()} />
         </header>

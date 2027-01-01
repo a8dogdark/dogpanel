@@ -65,6 +65,8 @@ async function main() {
         const policy = checkPasswordPolicy(password, username);
         if (!policy.ok) fail(`Contraseña insegura: ${policy.errors.join('; ')}`);
         if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Email inválido');
+        const primary = (await db.query<{ username: string }>("SELECT username FROM users WHERE role = 'admin'")).rows[0];
+        if (primary) fail(`Ya existe la cuenta principal "${primary.username}". Los demás administradores se crean desde el panel, en «Administradores».`);
         const exists = await db.query('SELECT 1 FROM users WHERE lower(username) = lower($1)', [username]);
         if (exists.rows.length) fail(`El usuario "${username}" ya existe. Use reset-password para cambiar su contraseña.`);
         await db.query("INSERT INTO users (username, email, role, password_hash) VALUES ($1, $2, 'admin', $3)", [

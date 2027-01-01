@@ -26,9 +26,9 @@ const SETTINGS_TABS: Array<{ id: 'general' | 'integrations'; label: string }> = 
 ];
 
 export function SettingsPage() {
-  const { me } = useAuth();
+  const { me, allow } = useAuth();
   const settings = useQuery<PanelSettings>('/settings');
-  const info = useQuery<SystemInfo>('/system/info');
+  const info = useQuery<SystemInfo>(allow('server.status') || allow('config.view') ? '/system/info' : null);
   const sessions = useQuery<SessionDTO[]>('/auth/sessions');
   const [theme, toggle] = useTheme();
   const { run } = useAction();
@@ -70,7 +70,7 @@ export function SettingsPage() {
                 <dd>DOGPANEL {settings.data.version}</dd>
                 <dt>Usuario</dt>
                 <dd>
-                  {me?.user.username} <Badge plain>{me?.user.role}</Badge>
+                  {me?.user.username} <Badge plain>{me?.user.role === 'admin' ? 'cuenta principal' : 'administrador'}</Badge>
                 </dd>
                 <dt>URL de acceso</dt>
                 <dd className="mono">{settings.data.publicUrl ?? window.location.origin}</dd>

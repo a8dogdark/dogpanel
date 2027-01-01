@@ -3,6 +3,16 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.7 - 2027-01-01
+
+Varios administradores, cada uno con sus credenciales y sus permisos.
+
+- Nueva sección «Administradores» (sustituye a «Usuarios»): crear, editar, activar, desactivar, restablecer contraseñas y eliminar.
+- La cuenta de administración que ya existía pasa a ser la cuenta principal, sin cambiar su usuario, contraseña ni doble factor. Está protegida y es la única que gestiona administradores.
+- Permisos individuales por módulos y perfiles de partida (completo, soporte, técnico, solo lectura), comprobados por la API en cada operación.
+- Los usuarios con los antiguos roles del personal pasan a ser administradores con los permisos equivalentes.
+- Registro de actividad por administrador, incluidas las operaciones rechazadas y las que fallan.
+
 ## 1.0.6 - 2027-01-01
 
 Editor de archivos, creación de archivos nuevos y avance visible al descomprimir.

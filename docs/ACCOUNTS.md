@@ -4,7 +4,7 @@ DOGPANEL funciona con dos áreas, como WHM + cPanel:
 
 | Área | Quién | Qué ve |
 |---|---|---|
-| **Administrador** | `admin` (y `operator`/`viewer` del personal) | Todo el servidor, además de **Cuentas** y **Planes** |
+| **Administración** | `admin` (cuenta principal) y `staff` (administradores) | La principal, todo; los demás, lo que tengan marcado |
 | **Cliente** | rol `client`, titular de una cuenta | Una portada de iconos con SU hosting: sitios, dominios, SSL, archivos, SFTP, backups, bases de datos y cron |
 
 ## Flujo del administrador

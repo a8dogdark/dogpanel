@@ -43,7 +43,7 @@ describe('sin sesión', () => {
   it('no existe ninguna vía de registro ni de planes públicos', async () => {
     const attempts: Array<[Method, string]> = [
       ['POST', '/public/signup'], ['GET', '/public/plans'], ['GET', '/public/orders/' + 'a'.repeat(32)],
-      ['POST', '/accounts'], ['POST', '/users'], ['POST', '/my/services'], ['GET', '/plans'], ['GET', '/clients'],
+      ['POST', '/accounts'], ['POST', '/admins'], ['POST', '/my/services'], ['GET', '/plans'], ['GET', '/clients'],
     ];
     for (const [method, url] of attempts) {
       for (const headers of [{}, PORTAL]) {

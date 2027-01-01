@@ -50,6 +50,6 @@ describe('versiones publicadas de DOGPANEL', () => {
 
   it('solo el administrador puede actualizar el panel', () => {
     expect(can('admin', 'panel:update')).toBe(true);
-    for (const role of ['operator', 'viewer', 'client'] as const) expect(can(role, 'panel:update'), role).toBe(false);
+    for (const role of ['staff', 'client'] as const) expect(can(role, 'panel:update'), role).toBe(false);
   });
 });

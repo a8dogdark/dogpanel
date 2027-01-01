@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { checkPasswordPolicy, PANEL_USER_RE, permissionsFor, STAFF_ROLES, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
-import { badRequest, conflict, HttpError, isUniqueViolation, notFound, parse } from '../lib/errors.js';
+import { checkPasswordPolicy, permissionsFor, staffUiPermissions, type MeDTO, type SessionDTO, type UserDTO } from '@dogpanel/shared';
+import { badRequest, HttpError, notFound, parse } from '../lib/errors.js';
 import { dummyVerify, hashPassword, verifyPassword } from '../lib/password.js';
 import { audit, createSession, fromPortal, iso, cookieName, sessionCookie } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
-import { router, uuidParam } from './helpers.js';
+import { router } from './helpers.js';
 
 const MAX_FAILED = 8;
 const LOCK_MINUTES = 15;
@@ -77,7 +77,7 @@ export async function authRoutes(app: FastifyInstance) {
       // completar el segundo factor.
       const { token, csrfToken } = await createSession(db, u.id, req.ip, req.headers['user-agent'] ?? null, app.cfg.sessionTtlHours);
       reply.setCookie(cookieName(req), token, sessionCookie(app.cfg));
-      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, accountId: null, accountStatus: null };
+      req.user = { id: u.id, username: u.username, role: u.role, mustChangePassword: u.must_change_password, adminPermissions: [], accountId: null, accountStatus: null };
       await audit(db, req, 'auth.login', u.username, true, { step: 'contraseña' });
       return { ok: true, mfa: u.totp_enabled_at ? 'verify' : 'setup', csrfToken, mustChangePassword: u.must_change_password };
     },
@@ -122,7 +122,8 @@ export async function authRoutes(app: FastifyInstance) {
         mfa,
         notices: notices.map((n) => ({ id: n.id, message: n.message, createdAt: iso(n.created_at)! })),
         // Sin el segundo factor no hay ningún permiso.
-        permissions: mfa === 'ok' ? permissionsFor(req.user!.role) : [],
+        permissions: mfa !== 'ok' ? [] : req.user!.role === 'staff' ? staffUiPermissions(req.user!.adminPermissions) : permissionsFor(req.user!.role),
+        ...(mfa === 'ok' && req.user!.role === 'staff' ? { adminPermissions: req.user!.adminPermissions as MeDTO['adminPermissions'] } : {}),
         csrfToken: req.session!.csrfToken,
         sandbox: (await getSystemInfo(app))?.agentMode === 'sandbox',
       };
@@ -175,96 +176,6 @@ export async function authRoutes(app: FastifyInstance) {
     if (!/^[a-f0-9]{16}$/.test(prefix)) throw notFound('Sesión');
     await db.query("DELETE FROM sessions WHERE user_id = $1 AND id LIKE $2::text || '%' AND id <> $3", [req.user!.id, prefix, req.session!.id]);
     await audit(db, req, 'auth.revoke_session', prefix);
-    return { ok: true };
-  });
-
-  // ───────────── Usuarios del panel (solo admin) ─────────────
-
-  const userCreate = z.object({
-    username: z.string().regex(PANEL_USER_RE, 'Usuario inválido (3-32, letras, números, . _ -)'),
-    email: z.string().email().max(200).nullable().optional(),
-    role: z.enum(STAFF_ROLES),
-    password: z.string().max(256),
-    mustChangePassword: z.boolean().default(true),
-  });
-
-  r.get('/users', 'users:read', async () => {
-    const res = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE role <> 'client' ORDER BY username`);
-    return res.rows.map(userDTO);
-  });
-
-  r.post('/users', 'users:write', async (req, reply) => {
-    const b = parse(userCreate, req.body);
-    const policy = checkPasswordPolicy(b.password, b.username);
-    if (!policy.ok) throw badRequest(policy.errors.join('. '));
-    try {
-      const res = await db.query<UserRow>(
-        `INSERT INTO users (username, email, role, password_hash, must_change_password) VALUES ($1,$2,$3,$4,$5) RETURNING ${USER_COLS}`,
-        [b.username, b.email ?? null, b.role, await hashPassword(b.password), b.mustChangePassword],
-      );
-      await audit(db, req, 'users.create', b.username, true, { role: b.role });
-      return reply.status(201).send(userDTO(res.rows[0]!));
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('El usuario ya existe');
-      throw e;
-    }
-  });
-
-  async function adminCount(): Promise<number> {
-    const r2 = await db.query<{ c: number }>("SELECT count(*)::int AS c FROM users WHERE role = 'admin' AND is_active");
-    return r2.rows[0]?.c ?? 0;
-  }
-
-  r.patch('/users/:id', 'users:write', async (req) => {
-    const id = uuidParam(req);
-    const b = parse(
-      z.object({
-        email: z.string().email().max(200).nullable().optional(),
-        role: z.enum(STAFF_ROLES).optional(),
-        isActive: z.boolean().optional(),
-        password: z.string().max(256).optional(),
-      }),
-      req.body,
-    );
-    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1 AND role <> 'client'`, [id]);
-    const u = cur.rows[0];
-    if (!u) throw notFound('Usuario');
-    const losingAdmin = u.role === 'admin' && u.is_active && ((b.role && b.role !== 'admin') || b.isActive === false);
-    if (losingAdmin && (await adminCount()) <= 1) throw conflict('Debe existir al menos un administrador activo');
-    if (id === req.user!.id && (b.isActive === false || (b.role && b.role !== u.role))) {
-      throw conflict('No puede cambiar su propio rol ni desactivarse');
-    }
-    let hash: string | null = null;
-    if (b.password) {
-      const policy = checkPasswordPolicy(b.password, u.username);
-      if (!policy.ok) throw badRequest(policy.errors.join('. '));
-      hash = await hashPassword(b.password);
-    }
-    const res = await db.query<UserRow>(
-      `UPDATE users SET email = CASE WHEN $2::boolean THEN $3::text ELSE email END,
-         role = COALESCE($4::text, role), is_active = COALESCE($5::boolean, is_active),
-         password_hash = COALESCE($6::text, password_hash),
-         must_change_password = CASE WHEN $6::text IS NOT NULL THEN true ELSE must_change_password END,
-         failed_attempts = CASE WHEN $6::text IS NOT NULL THEN 0 ELSE failed_attempts END,
-         locked_until = CASE WHEN $6::text IS NOT NULL THEN NULL ELSE locked_until END,
-         updated_at = now()
-       WHERE id = $1 RETURNING ${USER_COLS}`,
-      [id, b.email !== undefined, b.email ?? null, b.role ?? null, b.isActive ?? null, hash],
-    );
-    if (b.isActive === false || hash) await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
-    await audit(db, req, 'users.update', u.username, true, { role: b.role, isActive: b.isActive, passwordReset: Boolean(hash) });
-    return userDTO(res.rows[0]!);
-  });
-
-  r.del('/users/:id', 'users:write', async (req) => {
-    const id = uuidParam(req);
-    if (id === req.user!.id) throw conflict('No puede eliminar su propio usuario');
-    const cur = await db.query<UserRow>(`SELECT ${USER_COLS} FROM users WHERE id = $1 AND role <> 'client'`, [id]);
-    const u = cur.rows[0];
-    if (!u) throw notFound('Usuario');
-    if (u.role === 'admin' && (await adminCount()) <= 1) throw conflict('Debe existir al menos un administrador activo');
-    await db.query('DELETE FROM users WHERE id = $1', [id]);
-    await audit(db, req, 'users.delete', u.username);
     return { ok: true };
   });
 }

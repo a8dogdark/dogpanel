@@ -60,6 +60,17 @@ export function computeAlerts(metrics: SystemMetrics | null, services: ServiceSt
   return alerts;
 }
 
+/** Un cliente ve sus tareas; un administrador sin acceso al software ni a los registros, también. */
+function ownTasksOnly(req: FastifyRequest): string | null {
+  const u = req.user!;
+  if (u.role === 'admin') return null;
+  if (u.role === 'staff' && (u.adminPermissions.includes('software.view') || u.adminPermissions.includes('server.logs'))) return null;
+  return u.username;
+}
+
+/** ¿Puede ver esto quien pregunta? La cuenta principal, siempre. */
+const sees = (req: FastifyRequest, ...perms: string[]) => req.user!.role !== 'staff' || perms.some((p) => req.user!.adminPermissions.includes(p));
+
 export async function systemRoutes(app: FastifyInstance) {
   const r = router(app);
   const db = app.db;
@@ -72,7 +83,7 @@ export async function systemRoutes(app: FastifyInstance) {
 
   r.get('/system/info', 'dashboard:read', async () => getSystemInfo(app, true));
 
-  r.get('/dashboard', 'dashboard:read', async (): Promise<DashboardDTO> => {
+  r.get('/dashboard', 'dashboard:read', async (req): Promise<DashboardDTO> => {
     const agentOnline = await app.agent.ping();
     const [info, metrics, services] = agentOnline
       ? await Promise.all([
@@ -92,18 +103,24 @@ export async function systemRoutes(app: FastifyInstance) {
       "SELECT domain, ssl_expires_at FROM sites WHERE ssl_enabled AND ssl_expires_at < now() + interval '14 days'",
     );
     const activity = await db.query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 12');
+    const server = sees(req, 'server.status');
+    const stats = sees(req, 'stats.view');
     return {
-      info,
-      metrics,
-      services,
-      alerts: computeAlerts(
-        metrics,
-        services,
-        agentOnline,
-        expiring.rows.map((e) => `${e.domain}: expira ${new Date(e.ssl_expires_at).toLocaleDateString('es')}`),
-      ),
-      activity: activity.rows.map(auditDTO),
-      counts: { sites: counts.sites, databases: counts.databases, backups: counts.backups, cronJobs: counts.cron, sftp: counts.sftp },
+      info: server ? info : null,
+      metrics: server ? metrics : null,
+      services: server ? services : [],
+      alerts: server
+        ? computeAlerts(
+            metrics,
+            services,
+            agentOnline,
+            expiring.rows.map((e) => `${e.domain}: expira ${new Date(e.ssl_expires_at).toLocaleDateString('es')}`),
+          )
+        : [],
+      activity: sees(req, 'audit.view') ? activity.rows.map(auditDTO) : [],
+      counts: stats
+        ? { sites: counts.sites, databases: counts.databases, backups: counts.backups, cronJobs: counts.cron, sftp: counts.sftp }
+        : { sites: 0, databases: 0, backups: 0, cronJobs: 0, sftp: 0 },
       agentOnline,
     };
   });
@@ -203,15 +220,18 @@ export async function systemRoutes(app: FastifyInstance) {
         limit: z.coerce.number().int().min(1).max(500).default(100),
         offset: z.coerce.number().int().min(0).default(0),
         q: z.string().max(100).optional(),
+        /** Solo la actividad de los administradores. */
+        admins: z.enum(['1']).optional(),
       }),
       req.query,
     );
-    const res = q.q
-      ? await db.query(
-          "SELECT * FROM audit_log WHERE action ILIKE '%' || $3::text || '%' OR target ILIKE '%' || $3::text || '%' OR username ILIKE '%' || $3::text || '%' ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-          [q.limit, q.offset, q.q],
-        )
-      : await db.query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT $1 OFFSET $2', [q.limit, q.offset]);
+    const res = await db.query(
+      `SELECT * FROM audit_log
+        WHERE ($3::text IS NULL OR action ILIKE '%' || $3 || '%' OR target ILIKE '%' || $3 || '%' OR username ILIKE '%' || $3 || '%')
+          AND (NOT $4::boolean OR actor_role IN ('admin', 'staff'))
+        ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
+      [q.limit, q.offset, q.q || null, q.admins === '1'],
+    );
     return res.rows.map(auditDTO);
   });
 
@@ -283,13 +303,13 @@ export async function systemRoutes(app: FastifyInstance) {
   // ───────────── Tareas ─────────────
 
   r.get('/tasks', 'tasks:read', async (req) => {
-    const own = req.user?.role === 'client' ? req.user.username : null;
+    const own = ownTasksOnly(req);
     const res = await db.query('SELECT * FROM tasks WHERE ($1::text IS NULL OR created_by = $1) ORDER BY created_at DESC LIMIT 100', [own]);
     return res.rows.map(taskRow);
   });
 
   r.get('/tasks/:id', 'tasks:read', async (req) => {
-    const own = req.user?.role === 'client' ? req.user.username : null;
+    const own = ownTasksOnly(req);
     const res = await db.query('SELECT * FROM tasks WHERE id = $1 AND ($2::text IS NULL OR created_by = $2)', [uuidParam(req), own]);
     if (!res.rows[0]) throw notFound('Tarea');
     return taskRow(res.rows[0]);
@@ -297,7 +317,7 @@ export async function systemRoutes(app: FastifyInstance) {
 
   /** La tarea, solo si quien pregunta puede verla (un cliente, únicamente las suyas). */
   const visibleTask = async (req: FastifyRequest) => {
-    const own = req.user?.role === 'client' ? req.user.username : null;
+    const own = ownTasksOnly(req);
     const id = uuidParam(req);
     const res = await db.query('SELECT * FROM tasks WHERE id = $1 AND ($2::text IS NULL OR created_by = $2)', [id, own]);
     if (!res.rows[0]) throw notFound('Tarea');
@@ -321,7 +341,7 @@ export async function systemRoutes(app: FastifyInstance) {
   // ───────────── Ajustes / información de acceso ─────────────
 
   r.get('/settings', 'dashboard:read', async () => ({
-    version: process.env.DOGPANEL_VERSION ?? '1.0.6',
+    version: process.env.DOGPANEL_VERSION ?? '1.0.7',
     publicUrl: app.cfg.publicUrl,
     sessionTtlHours: app.cfg.sessionTtlHours,
     sessionIdleMinutes: app.cfg.sessionIdleMinutes,

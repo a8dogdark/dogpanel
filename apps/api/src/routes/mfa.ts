@@ -2,8 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { MfaStatusDTO, MfaUserDTO } from '@dogpanel/shared';
 import { conflict, HttpError, notFound, parse } from '../lib/errors.js';
-import { consumeFactor, issueRecoveryCodes, notify, reserveAttempt, resetMfa, clearAttempts } from '../lib/mfa.js';
-import { verifyPassword } from '../lib/password.js';
+import { consumeFactor, issueRecoveryCodes, notify, reserveAttempt, resetMfa, clearAttempts, confirmPassword } from '../lib/mfa.js';
 import { audit, createSession, iso, cookieName, sessionCookie } from '../lib/services.js';
 import { decryptSecret, encryptSecret, matchTotp, newSecret, otpauthUri, qrDataUri } from '../lib/totp.js';
 import { router, uuidParam } from './helpers.js';
@@ -31,12 +30,7 @@ export async function mfaRoutes(app: FastifyInstance) {
   const enrolled = async (userId: string) =>
     (await db.query('SELECT 1 FROM users WHERE id = $1 AND totp_enabled_at IS NOT NULL', [userId])).rows.length > 0;
 
-  async function checkPassword(req: FastifyRequest, value: string): Promise<void> {
-    const u = (await db.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [req.user!.id])).rows[0]!;
-    await reserveAttempt(db, req.user!.id);
-    if (!(await verifyPassword(value, u.password_hash))) throw new HttpError(400, 'INVALID_PASSWORD', 'La contraseña es incorrecta');
-    await clearAttempts(db, req.user!.id);
-  }
+  const checkPassword = (req: FastifyRequest, value: string) => confirmPassword(db, req.user!.id, value);
 
   async function requireFactor(req: FastifyRequest, f: { code?: string; recoveryCode?: string }, action: string): Promise<'totp' | 'recovery'> {
     const used = await consumeFactor(db, key, req.user!.id, f);
@@ -158,11 +152,16 @@ export async function mfaRoutes(app: FastifyInstance) {
 
   // ───────────── Administración (nunca devuelve secretos ni códigos) ─────────────
 
-  r.get('/mfa/users', 'users:read', async (): Promise<MfaUserDTO[]> => {
+  r.get('/mfa/users', 'users:read', async (req): Promise<MfaUserDTO[]> => {
+    // Un administrador secundario ve solo la parte que sus permisos le dejan ver.
+    const mine = req.user!.adminPermissions;
+    const staff = req.user!.role === 'admin' || mine.includes('admins.view');
+    const clients = req.user!.role === 'admin' || mine.includes('clients.view');
     const res = await db.query<{ id: string; username: string; role: MfaUserDTO['role']; is_active: boolean; totp_enabled_at: Date | null; left: number }>(
       `SELECT id, username, role, is_active, totp_enabled_at,
          (SELECT count(*)::int FROM recovery_codes c WHERE c.user_id = users.id AND used_at IS NULL) AS left
-       FROM users ORDER BY role = 'client', username`,
+       FROM users WHERE (role = 'client' AND $1::boolean) OR (role <> 'client' AND $2::boolean) ORDER BY role = 'client', username`,
+      [clients, staff],
     );
     return res.rows.map((u) => ({ id: u.id, username: u.username, role: u.role, isActive: u.is_active, enabledAt: iso(u.totp_enabled_at), recoveryRemaining: u.left }));
   });
@@ -175,8 +174,9 @@ export async function mfaRoutes(app: FastifyInstance) {
       const id = uuidParam(req);
       const b = parse(z.object({ password, code, reason: z.string().trim().min(5, 'Indique el motivo').max(300) }).strict(), req.body);
       if (id === req.user!.id) throw conflict('Para su propia cuenta use «Revocar mi autenticador» en Ajustes');
-      const target = (await db.query<{ username: string }>('SELECT username FROM users WHERE id = $1', [id])).rows[0];
+      const target = (await db.query<{ username: string; role: string }>('SELECT username, role FROM users WHERE id = $1', [id])).rows[0];
       if (!target) throw notFound('Usuario');
+      if (target.role !== 'client' && req.user!.role !== 'admin') throw new HttpError(403, 'FORBIDDEN', 'Solo la cuenta principal puede restablecer el doble factor de un administrador');
       await checkPassword(req, b.password);
       await requireFactor(req, { code: b.code }, 'mfa.admin_reset');
       await resetMfa(db, id);

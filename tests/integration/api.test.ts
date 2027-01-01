@@ -49,8 +49,11 @@ describe('salud y autenticación', () => {
 
 describe('usuarios y RBAC', () => {
   let viewer: Session;
+  const nuevo = (username: string, password: string, extra: object = {}) => ({
+    firstName: 'Prueba', username, email: `${username}@example.com`, password, passwordConfirm: password, permissions: ['domains.view'], currentPassword: ADMIN_PW, ...extra,
+  });
   it('crea un lector y exige cambio de contraseña', async () => {
-    const r = await inject('POST', '/api/users', admin, { username: 'lector', role: 'viewer', password: 'Visor-Seguro-2026!', mustChangePassword: true });
+    const r = await inject('POST', '/api/admins', admin, nuevo('lector', 'Visor-Seguro-2026!'));
     expect(r.statusCode).toBe(201);
     viewer = await login(ctx.app, 'lector', 'Visor-Seguro-2026!');
     expect((await inject('GET', '/api/sites', viewer)).json().error.code).toBe('PASSWORD_CHANGE_REQUIRED');
@@ -62,20 +65,20 @@ describe('usuarios y RBAC', () => {
     const w = await inject('POST', '/api/sites', viewer, { domain: 'x.test', type: 'static' });
     expect(w.statusCode).toBe(403);
     expect(w.json().error.code).toBe('FORBIDDEN');
-    expect((await inject('GET', '/api/users', viewer)).statusCode).toBe(403);
+    expect((await inject('GET', '/api/admins', viewer)).statusCode).toBe(403);
     expect((await inject('GET', '/api/audit', viewer)).statusCode).toBe(403);
   });
   it('rechaza contraseñas débiles', async () => {
-    const r = await inject('POST', '/api/users', admin, { username: 'debil', role: 'viewer', password: 'password' });
+    const r = await inject('POST', '/api/admins', admin, nuevo('debil', 'password'));
     expect(r.statusCode).toBe(400);
   });
-  it('protege al último administrador', async () => {
-    const users = (await inject('GET', '/api/users', admin)).json() as Array<{ id: string; username: string }>;
+  it('protege la cuenta principal', async () => {
+    const users = (await inject('GET', '/api/admins', admin)).json() as Array<{ id: string; username: string }>;
     const me = users.find((u) => u.username === 'admin')!;
-    expect((await inject('DELETE', `/api/users/${me.id}`, admin)).statusCode).toBe(409);
+    expect((await inject('DELETE', `/api/admins/${me.id}`, admin, { currentPassword: ADMIN_PW })).statusCode).toBe(409);
   });
   it('bloqueo tras intentos fallidos', async () => {
-    await inject('POST', '/api/users', admin, { username: 'victima', role: 'viewer', password: 'Clave-Segura-2026!', mustChangePassword: false });
+    await inject('POST', '/api/admins', admin, nuevo('victima', 'Clave-Segura-2026!', { mustChangePassword: false }));
     let last = 0;
     for (let i = 0; i < 9; i++) last = (await inject('POST', '/api/auth/login', null, { username: 'victima', password: `mala${i}` })).statusCode;
     expect(last).toBe(429);
@@ -217,7 +220,7 @@ describe('sitios, dominios y módulos', () => {
   it('la auditoría registra las acciones', async () => {
     const a = (await inject('GET', '/api/audit?limit=200', admin)).json() as Array<{ action: string; success: boolean }>;
     const actions = a.map((x) => x.action);
-    for (const x of ['auth.login', 'sites.create', 'sites.delete', 'databases.create', 'users.create']) expect(actions).toContain(x);
+    for (const x of ['auth.login', 'sites.create', 'sites.delete', 'databases.create', 'admins.create']) expect(actions).toContain(x);
     expect(a.some((x) => x.action === 'auth.login' && !x.success)).toBe(true);
   });
 });

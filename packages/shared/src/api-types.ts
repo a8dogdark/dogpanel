@@ -1,3 +1,4 @@
+import type { AdminPermission } from './admins.js';
 import type { PhpSettings } from './php.js';
 import type { PlanFeature, PlanOptIn } from './runtime.js';
 import type { Permission, Role } from './rbac.js';
@@ -9,6 +10,8 @@ import type { ServiceStatus, SystemInfo, SystemMetrics } from './agent-protocol.
 export interface MeDTO {
   user: UserDTO;
   permissions: Permission[];
+  /** Permisos marcados a un administrador secundario (rol `staff`). */
+  adminPermissions?: AdminPermission[];
   csrfToken: string;
   sandbox: boolean;
   /** 'ok' si superó el segundo factor; si no, qué le falta. */
@@ -37,6 +40,22 @@ export interface UserDTO {
   role: Role;
   isActive: boolean;
   mustChangePassword: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AdminDTO {
+  id: string;
+  username: string;
+  firstName: string | null;
+  lastName: string | null;
+  email: string | null;
+  /** La cuenta principal (superadministrador): todos los permisos, no se puede desactivar ni eliminar. */
+  primary: boolean;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  mfaEnabled: boolean;
+  permissions: AdminPermission[];
   createdAt: string;
   lastLoginAt: string | null;
 }

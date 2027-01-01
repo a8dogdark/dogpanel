@@ -1,15 +1,15 @@
 /**
  * Control de acceso basado en roles (RBAC).
- * admin    → todo.
- * operator → gestión diaria de sitios, BD, archivos, backups, cron, SSL; sin usuarios ni firewall/software.
- * viewer   → solo lectura.
+ * admin    → cuenta principal: todo.
+ * staff    → administrador secundario: lo que tenga marcado en sus permisos (ver admins.ts). Aquí no
+ *            tiene ninguno: la API decide ruta por ruta y deniega por defecto.
  * client   → titular de una cuenta de hosting (estilo cPanel): solo ve y gestiona los recursos de SU cuenta,
  *            dentro de los límites de su plan. Nunca accede a rutas de administración (denegación por defecto).
  */
-export const ROLES = ['admin', 'operator', 'viewer', 'client'] as const;
+export const ROLES = ['admin', 'staff', 'client'] as const;
 export type Role = (typeof ROLES)[number];
-/** Roles del personal que administra el servidor (los clientes se crean desde "Cuentas"). */
-export const STAFF_ROLES = ['admin', 'operator', 'viewer'] as const;
+/** Roles del personal que administra el servidor (los clientes se crean desde "Clientes"). */
+export const STAFF_ROLES = ['admin', 'staff'] as const;
 
 export const PERMISSIONS = [
   'dashboard:read',
@@ -41,17 +41,6 @@ export const PERMISSIONS = [
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
-const READ_ONLY = PERMISSIONS.filter((p) => p.endsWith(':read'));
-
-/** Solo para administradores: usuarios, auditoría, cuentas de hosting y planes. */
-const ADMIN_READ_ONLY: Permission[] = ['users:read', 'accounts:read', 'plans:read'];
-
-const OPERATOR: Permission[] = [
-  ...READ_ONLY.filter((p) => !ADMIN_READ_ONLY.includes(p)),
-  'sites:write', 'apps:control', 'webserver:write', 'databases:write', 'files:write',
-  'domains:write', 'dns:write', 'mail:write', 'ssl:write', 'ssl:renew', 'sftp:write', 'backups:write', 'cron:write', 'services:control',
-];
-
 /** Lo que puede hacer el titular de una cuenta (siempre acotado a su cuenta en la API). */
 const CLIENT: Permission[] = [
   'my:use', 'tasks:read',
@@ -71,8 +60,7 @@ const CLIENT: Permission[] = [
 
 export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
   admin: new Set(PERMISSIONS.filter((p) => p !== 'my:use')),
-  operator: new Set(OPERATOR),
-  viewer: new Set(READ_ONLY.filter((p) => p !== 'audit:read' && !ADMIN_READ_ONLY.includes(p))),
+  staff: new Set<Permission>(),
   client: new Set(CLIENT),
 };
 

@@ -8,20 +8,9 @@ describe('RBAC', () => {
     expect(can('admin', 'accounts:write')).toBe(true);
     expect(can('admin', 'plans:write')).toBe(true);
   });
-  it('operator no gestiona usuarios, firewall, software, cuentas ni planes', () => {
-    expect(can('operator', 'sites:write')).toBe(true);
-    expect(can('operator', 'users:write')).toBe(false);
-    expect(can('operator', 'users:read')).toBe(false);
-    expect(can('operator', 'security:write')).toBe(false);
-    expect(can('operator', 'software:write')).toBe(false);
-    expect(can('operator', 'backups:restore')).toBe(false);
-    expect(can('operator', 'accounts:read')).toBe(false);
-    expect(can('operator', 'plans:write')).toBe(false);
-  });
-  it('viewer solo lectura', () => {
-    for (const p of permissionsFor('viewer')) expect(p.endsWith(':read')).toBe(true);
-    expect(can('viewer', 'audit:read')).toBe(false);
-    expect(can('viewer', 'accounts:read')).toBe(false);
+  it('un administrador secundario no hereda ningún permiso por su rol', () => {
+    expect(permissionsFor('staff')).toEqual([]);
+    for (const p of PERMISSIONS) expect(can('staff', p), p).toBe(false);
   });
   it('client solo recibe permisos de su propia cuenta y ninguno de administración', () => {
     expect(can('client', 'my:use')).toBe(true);

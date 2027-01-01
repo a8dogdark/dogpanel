@@ -261,7 +261,7 @@ function DnsTab() {
 }
 
 export function DomainsPage() {
-  const { can } = useAuth();
+  const { can, allow } = useAuth();
   const [tab, setTab] = useState<'domains' | 'dns' | 'cloudflare'>('domains');
   const sites = useQuery<SiteDTO[]>('/sites');
   const q = useQuery<DomainDTO[]>('/domains');
@@ -287,7 +287,7 @@ export function DomainsPage() {
         subtitle={can('dns:read') ? 'Dominios, subdominios, alias y registros DNS.' : 'Dominios, subdominios y alias.'}
         actions={
           tab === 'domains' &&
-          can('domains:write') && (
+          allow('domains.create') && (
             <Button variant="primary" icon="plus" disabled={!sites.data} onClick={() => setAdding(true)}>
               Añadir dominio
             </Button>
@@ -368,7 +368,7 @@ export function DomainsPage() {
                       <td>{d.siteDomain}</td>
                       <td className="small muted">reemitir certificado para incluirlo</td>
                       <td className="actions">
-                        {can('domains:write') && <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => setDel(d)} />}
+                        {allow('domains.delete') && <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => setDel(d)} />}
                       </td>
                     </tr>
                   ))}

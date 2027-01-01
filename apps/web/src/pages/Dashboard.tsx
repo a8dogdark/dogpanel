@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatBytes, formatDuration, percent, type DashboardDTO, type MetricSampleDTO } from '@dogpanel/shared';
+import { useAuth } from '../lib/auth';
 import { useQuery, timeAgo } from '../lib/hooks';
 import { Icon, type IconName } from '../components/Icon';
 import { LineChart, Sparkline } from '../components/Charts';
@@ -49,8 +50,9 @@ function useLiveHistory(d: DashboardDTO | undefined) {
 }
 
 export function DashboardPage() {
+  const { allow } = useAuth();
   const q = useQuery<DashboardDTO>('/dashboard', { interval: 10_000 });
-  const history = useQuery<MetricSampleDTO[]>('/metrics/history?hours=24', { interval: 120_000 });
+  const history = useQuery<MetricSampleDTO[]>(allow('server.status') || allow('stats.view') ? '/metrics/history?hours=24' : null, { interval: 120_000 });
   const live = useLiveHistory(q.data);
 
   if (q.error && !q.data) return <ErrorBox error={q.error} onRetry={q.reload} />;
@@ -80,6 +82,8 @@ export function DashboardPage() {
         </div>
       )}
 
+      {allow('server.status') && (
+      <>
       <div className="grid grid--stats">
         <Stat icon="cpu" label="CPU" value={m ? `${m.cpu.usage.toFixed(1)}%` : '—'} sub={m ? `${m.cpu.cores} núcleos · carga ${m.cpu.load.map((l) => l.toFixed(2)).join(' / ')}` : undefined}>
           <Sparkline values={live.cpu} max={100} />
@@ -105,7 +109,10 @@ export function DashboardPage() {
         </Stat>
       </div>
 
-      <div className="grid grid--counts">
+      </>
+      )}
+
+      {allow('stats.view') && <div className="grid grid--counts">
         {(
           [
             ['globe', 'Sitios', d.counts.sites, '/sites'],
@@ -125,9 +132,9 @@ export function DashboardPage() {
             <div className="stat__value">{n}</div>
           </Link>
         ))}
-      </div>
+      </div>}
 
-      <div className="grid grid--2">
+      {allow('server.status') && <div className="grid grid--2">
         <Card title="Uso últimas 24 h" icon="activity">
           {h.length > 1 ? (
             <LineChart
@@ -167,10 +174,10 @@ export function DashboardPage() {
             </table>
           </div>
         </Card>
-      </div>
+      </div>}
 
       <div className="grid grid--2">
-        <Card title="Almacenamiento" icon="disk">
+        {allow('server.status') && <Card title="Almacenamiento" icon="disk">
           <div className="stack" style={{ gap: 12 }}>
             {m?.disks.map((x) => (
               <div key={x.mount}>
@@ -186,8 +193,8 @@ export function DashboardPage() {
               </div>
             ))}
           </div>
-        </Card>
-        <Card title="Actividad reciente" icon="activity" flush actions={<Link to="/security">Auditoría</Link>}>
+        </Card>}
+        {allow('audit.view') && <Card title="Actividad reciente" icon="activity" flush actions={<Link to="/security">Auditoría</Link>}>
           <ul className="activity">
             {d.activity.length === 0 && <li className="muted">Sin actividad registrada.</li>}
             {d.activity.map((a) => (
@@ -202,7 +209,7 @@ export function DashboardPage() {
               </li>
             ))}
           </ul>
-        </Card>
+        </Card>}
       </div>
     </div>
   );

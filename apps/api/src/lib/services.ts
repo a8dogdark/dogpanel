@@ -10,6 +10,8 @@ export interface SessionUser {
   username: string;
   role: Role;
   mustChangePassword: boolean;
+  /** Permisos marcados (solo rol staff). Se leen en cada petición: un cambio se aplica al instante. */
+  adminPermissions: string[];
   /** Cuenta de hosting (solo rol client). */
   accountId: string | null;
   accountStatus: 'active' | 'suspended' | 'pending_payment' | null;
@@ -85,9 +87,11 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
     expires_at: Date;
     mfa_ok: boolean;
     enrolled: boolean;
+    admin_permissions: string[];
   }>(
     `SELECT s.id, s.csrf_token, s.last_seen_at, s.expires_at, s.mfa_ok, u.totp_enabled_at IS NOT NULL AS enrolled, u.id AS user_id, u.username, u.role, u.must_change_password, u.is_active,
-            a.id AS account_id, a.status AS account_status
+            a.id AS account_id, a.status AS account_status,
+            COALESCE((SELECT array_agg(ap.permission) FROM admin_permissions ap WHERE ap.user_id = u.id), '{}') AS admin_permissions
        FROM sessions s JOIN users u ON u.id = s.user_id
        LEFT JOIN LATERAL (
          -- El servicio elegido en la sesión; si no, el primero activo.
@@ -117,6 +121,7 @@ export async function loadSession(db: Db, token: string, idleMinutes: number): P
       username: s.username,
       role: s.role,
       mustChangePassword: s.must_change_password,
+      adminPermissions: s.role === 'staff' ? s.admin_permissions : [],
       accountId: s.account_id,
       accountStatus: (s.account_status as 'active' | 'suspended' | 'pending_payment' | null) ?? null,
     },
@@ -133,8 +138,10 @@ export async function audit(
   success = true,
   details: unknown = null,
 ): Promise<void> {
+  // La red de seguridad de app.ts anota las operaciones que ninguna ruta haya registrado.
+  (req as { audited?: boolean }).audited = true;
   await db
-    .query('INSERT INTO audit_log (user_id, username, action, target, ip, success, details) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
+    .query('INSERT INTO audit_log (user_id, username, action, target, ip, success, details, actor_role) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
       req.user?.id ?? null,
       req.user?.username ?? null,
       action,
@@ -142,6 +149,7 @@ export async function audit(
       req.ip ?? null,
       success,
       details === null ? null : JSON.stringify(details),
+      req.user?.role ?? null,
     ])
     .catch(() => {});
 }

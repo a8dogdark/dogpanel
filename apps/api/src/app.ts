@@ -8,9 +8,10 @@ import { can, type Permission } from '@dogpanel/shared';
 import type { ApiConfig } from './config.js';
 import type { Db } from './db.js';
 import type { AgentClient } from './lib/agent-client.js';
+import { staffAllowed } from './lib/admin-access.js';
 import { HttpError, zodToHttp } from './lib/errors.js';
 import { createMaintenance, type Maintenance } from './lib/maintenance.js';
-import { cookieName, fromPortal, loadSession, type SessionInfo, type SessionUser } from './lib/services.js';
+import { audit, cookieName, fromPortal, loadSession, type SessionInfo, type SessionUser } from './lib/services.js';
 import { registerRoutes } from './routes/index.js';
 
 declare module 'fastify' {
@@ -19,10 +20,13 @@ declare module 'fastify' {
     agent: AgentClient;
     cfg: ApiConfig;
     maintenance: Maintenance;
+    /** Rutas con permiso («MÉTODO /ruta»), para comprobar que todas tienen regla de administrador. */
+    protectedRoutes: Set<string>;
   }
   interface FastifyRequest {
     user: SessionUser | null;
     session: SessionInfo | null;
+    audited?: boolean;
   }
   interface FastifyContextConfig {
     /** Ruta accesible sin sesión. */
@@ -37,6 +41,8 @@ declare module 'fastify' {
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+/** Peticiones que no cambian nada o que forman parte de otra ya registrada (no van al registro de actividad). */
+const UNLOGGED = /^\/api\/(auth\/(notices\/read|mfa\/setup)|files\/uploads\/:id|webserver\/test|ssl\/:id\/refresh|updates\/preview|accounts\/:id\/refresh-usage)$/;
 
 export interface BuildOptions {
   config: ApiConfig;
@@ -56,6 +62,12 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
   app.decorate('agent', opts.agent);
   app.decorate('cfg', opts.config);
   app.decorate('maintenance', createMaintenance(opts.agent));
+  const protectedRoutes = new Set<string>();
+  app.decorate('protectedRoutes', protectedRoutes);
+  app.addHook('onRoute', (route) => {
+    if (!route.config || !(route.config as { perm?: string }).perm) return;
+    for (const method of [route.method].flat()) if (method !== 'HEAD') protectedRoutes.add(`${method} ${route.url.replace(/^\/api/, '')}`);
+  });
   app.decorateRequest('user', null);
   app.decorateRequest('session', null);
 
@@ -127,13 +139,33 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
         throw new HttpError(403, 'ACCOUNT_PENDING_PAYMENT', 'Su cuenta se activará cuando se complete el pago.');
       }
     }
-    if (cfg?.perm && !can(session.user.role, cfg.perm)) {
+    // Administradores secundarios: permiso concreto para cada ruta. Las rutas sin `perm` son las de la
+    // propia sesión (contraseña, doble factor, sesiones abiertas).
+    if (cfg?.perm && session.user.role === 'staff') {
+      if (!(await staffAllowed(app.db, req))) {
+        await audit(app.db, req, 'auth.denied', `${req.method} ${req.routeOptions.url}`, false);
+        throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
+      }
+    } else if (cfg?.perm && !can(session.user.role, cfg.perm)) {
       throw new HttpError(403, 'FORBIDDEN', 'No tiene permisos para esta acción');
     }
     // Con el panel actualizándose no se admiten cambios (iniciar y cerrar sesión sí).
     if (MUTATING.has(req.method) && !req.url.startsWith('/api/auth/') && !req.url.startsWith('/api/panel-update/') && (await app.maintenance.isActive())) {
       throw new HttpError(503, 'UPDATING', 'DOGPANEL se está actualizando: vuelva a intentarlo en unos minutos');
     }
+  });
+
+  // Toda operación de un administrador queda registrada, también las que fallan y las que la ruta
+  // no anote por sí misma. Del cuerpo solo se guarda el elemento afectado, nunca contraseñas.
+  app.addHook('onResponse', async (req, reply) => {
+    const role = req.user?.role;
+    if (req.audited || (role !== 'admin' && role !== 'staff') || !MUTATING.has(req.method)) return;
+    const url = req.routeOptions.url ?? '';
+    if (UNLOGGED.test(url)) return;
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const params = Object.values((req.params ?? {}) as Record<string, string>);
+    const affected = [b.domain, b.name, b.username, b.path, b.from, ...params].filter((v): v is string => typeof v === 'string' && v.length > 0);
+    await audit(app.db, req, `${req.method} ${url.replace(/^\/api/, '')}`, affected.join(' ').slice(0, 300) || null, reply.statusCode < 400);
   });
 
   // Ninguna respuesta de la API debe almacenarse en caché.

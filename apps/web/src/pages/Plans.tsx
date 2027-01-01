@@ -173,7 +173,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
 }
 
 export function PlansPage() {
-  const { can } = useAuth();
+  const { can, allow } = useAuth();
   const q = useQuery<PlanDTO[]>('/plans');
   const [editing, setEditing] = useState<PlanDTO | null | 'new'>(null);
   const [del, setDel] = useState<PlanDTO | null>(null);
@@ -185,7 +185,7 @@ export function PlansPage() {
         title="Planes de hosting"
         subtitle="Defina los límites que recibe cada cuenta de cliente. Un límite vacío significa ilimitado."
         actions={
-          write && (
+          allow('plans.create') && allow('plans.limits') && (
             <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
               Nuevo plan
             </Button>
@@ -246,8 +246,8 @@ export function PlansPage() {
                     <td className="actions">
                       {write && (
                         <>
-                          <Button size="sm" variant="ghost" icon="edit" aria-label="Editar" onClick={() => setEditing(p)} />
-                          <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => setDel(p)} />
+                          {(allow('plans.edit') || allow('plans.limits')) && <Button size="sm" variant="ghost" icon="edit" aria-label="Editar" onClick={() => setEditing(p)} />}
+                          {allow('plans.delete') && <Button size="sm" variant="ghost" icon="trash" aria-label="Eliminar" onClick={() => setDel(p)} />}
                         </>
                       )}
                     </td>

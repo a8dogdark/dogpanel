@@ -12,7 +12,8 @@ PostgreSQL ≥ 13 (se usa `gen_random_uuid()` integrado). En producción, base `
 
 | Tabla | Contenido |
 |---|---|
-| `users` | Usuarios del panel: `username` (único sin mayúsculas), `email`, `password_hash` (scrypt), `role`, `is_active`, `must_change_password`, `failed_attempts`, `locked_until`, `last_login_at` |
+| `users` | Usuarios del panel: `username` (único sin mayúsculas), `email`, `password_hash` (scrypt), `role` (`admin` cuenta principal, única; `staff`; `client`), `first_name`, `last_name`, `is_active`, `must_change_password`, `failed_attempts`, `locked_until`, `last_login_at` |
+| `admin_permissions` | Permisos marcados de cada administrador (`user_id`, `permission`) |
 | `sessions` | `id` = SHA-256 del token, `user_id`, `csrf_token`, `ip`, `user_agent`, `expires_at`, `last_seen_at` |
 | `audit_log` | Quién, qué, sobre qué, IP, éxito y detalles (JSON) |
 | `sites` | Dominio, slug, tipo, docroot, PHP, puerto/comando de app, destino de proxy, estado, SSL (rutas y expiración), último error |
