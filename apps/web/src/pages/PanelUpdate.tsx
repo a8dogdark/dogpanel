@@ -94,6 +94,19 @@ export function PanelUpdatePage() {
 
       {operation && (
         <Card title={running ? 'Progreso' : 'Última operación'} icon="activity">
+          {/* Solo si el actualizador terminó bien y el panel que responde ya es la versión nueva. */}
+          {operation.state === 'succeeded' && installed === operation.to && (
+            <Alert level="info" title="¡Actualización completada correctamente!">
+              <p>DOGPANEL se ha actualizado a la versión {installed}.</p>
+              <p>Todos los procesos han finalizado y el panel está listo para utilizarse.</p>
+              <p>Ya puedes continuar navegando por DOGPANEL.</p>
+            </Alert>
+          )}
+          {operation.state === 'succeeded' && installed !== operation.to && (
+            <Alert level="warning">
+              El actualizador terminó, pero el panel que responde sigue en la versión {installed} y no en la {operation.to}. Recargue en unos segundos; si no cambia, revise la actividad.
+            </Alert>
+          )}
           <Outcome op={operation} />
           {operation.state === 'succeeded' && <Button onClick={() => window.location.reload()}>Recargar el panel</Button>}
           {log.length > 0 && <pre className="small" style={{ maxHeight: 320, overflow: 'auto' }}>{log.join('\n')}</pre>}

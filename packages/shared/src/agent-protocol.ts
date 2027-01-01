@@ -183,7 +183,7 @@ export const AGENT_ACTIONS = {
   'files.list': fileTarget,
   'files.read': fileTarget
     .extend({
-      maxBytes: z.number().int().min(1).max(1024 * 1024 * 1024).default(5 * 1024 * 1024),
+      maxBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(5 * 1024 * 1024),
       /** Lectura por tramos: la API no carga archivos grandes enteros en memoria. */
       offset: z.number().int().min(0).optional(),
       length: z.number().int().min(1).max(8 * 1024 * 1024).optional(),
@@ -194,9 +194,13 @@ export const AGENT_ACTIONS = {
       contentBase64: z.string().max(1500 * 1024 * 1024),
       overwrite: z.boolean().default(false),
       /** Subida por tramos: se acumulan en un temporal y `done` lo coloca en su destino. */
-      part: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), done: z.boolean(), abort: z.boolean().optional() }).strict().optional(),
+      part: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), done: z.boolean(), abort: z.boolean().optional() , offset: z.number().int().min(0).optional(), total: z.number().int().min(0).optional()}).strict().optional(),
     })
     .strict(),
+  /** Tamaño de un destino y espacio libre del disco: base de las comprobaciones de cuota. */
+  'files.probe': fileTarget,
+  /** Bytes que ocupa un árbol o, si es un archivo comprimido, lo que ocupará al extraerlo. */
+  'files.measure': fileTarget.extend({ archive: z.boolean().default(false) }).strict(),
   'files.mkdir': fileTarget,
   'files.rename': fileTarget.extend({ newName: fileNameSchema }).strict(),
   'files.delete': fileTarget,
@@ -217,6 +221,24 @@ export const AGENT_ACTIONS = {
   'sftp.create': z.object({ username: unixUserSchema, slug: slugSchema, password: servicePasswordSchema }).strict(),
   'sftp.delete': z.object({ username: unixUserSchema }).strict(),
   'sftp.password': z.object({ username: unixUserSchema, password: servicePasswordSchema }).strict(),
+  /** Cuentas cuyo espacio vigila el agente mientras haya sesiones SFTP abiertas. */
+  'sftp.guard': z
+    .object({
+      accounts: z
+        .array(
+          z
+            .object({
+              id: z.string().uuid(),
+              /** Espacio para el contenido: la cuota menos lo reservado por subidas del panel. */
+              quotaBytes: z.number().int().min(0),
+              slugs: z.array(slugSchema).max(5000),
+              users: z.array(unixUserSchema).max(5000),
+            })
+            .strict(),
+        )
+        .max(20_000),
+    })
+    .strict(),
   'sftp.setEnabled': z.object({ username: unixUserSchema, enabled: z.boolean() }).strict(),
 
   // Backups

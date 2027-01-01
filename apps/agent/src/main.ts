@@ -4,7 +4,9 @@ import { loadConfig } from './config.js';
 import { Executor } from './exec.js';
 import { closeInterrupted } from './operations.js';
 import { detectPlatform } from './platform.js';
+import { createCtx } from './context.js';
 import { createAgentServer, listenOnSocket } from './server.js';
+import { startSftpGuard } from './sftp-guard.js';
 import { HELPER_FLAG, runSiteFsHelper } from './sitefs-run.js';
 
 async function main() {
@@ -44,6 +46,8 @@ async function main() {
   console.log(
     `DOGPANEL agente escuchando en ${config.socketPath} (modo=${config.mode}, so=${platform.prettyName}, systemd=${platform.systemd})`,
   );
+
+  if (config.mode === 'production') startSftpGuard(createCtx(config, exec, platform, 'sftp-guard'), (m) => console.log(m));
 
   const shutdown = () => {
     console.log('Deteniendo agente…');

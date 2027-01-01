@@ -54,19 +54,56 @@ async function readAt(fh: fs.FileHandle, position: number, length: number): Prom
   return buf;
 }
 
+const MAX_ENTRIES = 100_000;
+
+function u64(b: Buffer, at: number): number {
+  const n = Number(b.readBigUInt64LE(at));
+  if (!Number.isSafeInteger(n)) throw bad('El ZIP está dañado');
+  return n;
+}
+
+/** Campo extra 0x0001: sustituye, en orden, los valores que no cabían en 32 bits. */
+function zip64Fields(extra: Buffer, e: { size: number; packed: number; offset: number }): void {
+  for (let p = 0; p + 4 <= extra.length; p += 4 + extra.readUInt16LE(p + 2)) {
+    if (extra.readUInt16LE(p) !== 0x0001) continue;
+    const data = extra.subarray(p + 4, p + 4 + extra.readUInt16LE(p + 2));
+    let at = 0;
+    for (const key of ['size', 'packed', 'offset'] as const) {
+      if (e[key] !== 0xffffffff) continue;
+      if (at + 8 > data.length) throw bad('El ZIP está dañado');
+      e[key] = u64(data, at);
+      at += 8;
+    }
+    return;
+  }
+}
+
 async function directory(fh: fs.FileHandle, fileSize: number): Promise<{ entries: Entry[]; links: number }> {
   const tail = await readAt(fh, Math.max(0, fileSize - 65_557), Math.min(fileSize, 65_557));
   const at = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   if (at < 0 || at + 22 > tail.length) throw bad('No es un archivo ZIP válido');
-  const count = tail.readUInt16LE(at + 10);
-  const cdSize = tail.readUInt32LE(at + 12);
-  const cdOffset = tail.readUInt32LE(at + 16);
-  if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw bad('ZIP64 no admitido: divida el contenido en varios ZIP');
-  const end = fileSize - tail.length + at;
+  let count = tail.readUInt16LE(at + 10);
+  let cdSize = tail.readUInt32LE(at + 12);
+  let cdOffset = tail.readUInt32LE(at + 16);
+  let end = fileSize - tail.length + at;
+  // ZIP64 (más de 4 GB o de 65535 elementos): los valores reales están en otro registro.
+  if (end >= 20 && (await readAt(fh, end - 20, 4)).readUInt32LE(0) === 0x07064b50) {
+    const locator = await readAt(fh, end - 20, 20);
+    let pos = u64(locator, 8);
+    // Datos antepuestos: el registro está justo antes de su localizador.
+    if (pos + 56 > fileSize || (await readAt(fh, pos, 4)).readUInt32LE(0) !== 0x06064b50) pos = end - 20 - 56;
+    if (pos < 0) throw bad('El ZIP está dañado');
+    const record = await readAt(fh, pos, 56);
+    if (record.readUInt32LE(0) !== 0x06064b50) throw bad('El ZIP está dañado');
+    count = u64(record, 32);
+    cdSize = u64(record, 40);
+    cdOffset = u64(record, 48);
+    end = pos;
+  } else if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw bad('El ZIP está dañado');
   // Datos antepuestos (autoextraíbles): desplazan todas las posiciones.
   const shift = end - cdSize - cdOffset;
-  if (count > 60_000) throw new ZipError('TOO_MANY', 'El ZIP tiene más de 60000 elementos');
-  if (shift < 0 || cdSize > 32 * 1024 * 1024) throw bad('El ZIP está dañado');
+  if (count > MAX_ENTRIES) throw new ZipError('TOO_MANY', `El ZIP tiene más de ${MAX_ENTRIES} elementos`);
+  if (shift < 0 || cdSize > 64 * 1024 * 1024) throw bad('El ZIP está dañado');
   const cd = await readAt(fh, cdOffset + shift, cdSize);
   const utf8 = new TextDecoder('utf-8', { fatal: true });
   const entries: Entry[] = [];
@@ -91,8 +128,10 @@ async function directory(fh: fs.FileHandle, fileSize: number): Promise<{ entries
       crc: cd.readUInt32LE(p + 16),
       packed: cd.readUInt32LE(p + 20),
       size: cd.readUInt32LE(p + 24),
-      offset: cd.readUInt32LE(p + 42) + shift,
+      offset: cd.readUInt32LE(p + 42),
     };
+    zip64Fields(cd.subarray(p + 46 + nameLen, p + 46 + nameLen + cd.readUInt16LE(p + 30)), e);
+    e.offset += shift;
     p = next;
     const name = safeEntryName(raw);
     if (!name) continue;
@@ -110,6 +149,18 @@ async function directory(fh: fs.FileHandle, fileSize: number): Promise<{ entries
   return { entries, links };
 }
 
+/** Tamaño declarado del contenido. La extracción nunca escribe más que esto. */
+export async function zipSize(file: string): Promise<number> {
+  const fh = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw bad('No es un archivo regular');
+    return (await directory(fh, st.size)).entries.reduce((n, e) => n + (e.dir ? 0 : e.size), 0);
+  } finally {
+    await fh.close();
+  }
+}
+
 /** Extrae `file` dentro de `dest` (carpeta vacía). */
 export async function extractZip(file: string, dest: string, maxBytes: number, room: (bytes: number) => Promise<void>): Promise<{ links: number }> {
   const fh = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -118,7 +169,7 @@ export async function extractZip(file: string, dest: string, maxBytes: number, r
     if (!st.isFile()) throw bad('No es un archivo regular');
     const { entries, links } = await directory(fh, st.size);
     const total = entries.reduce((n, e) => n + (e.dir ? 0 : e.size), 0);
-    if (total > maxBytes) throw new ZipError('TOO_LARGE', `El contenido descomprimido (${Math.ceil(total / 1048576)} MB) supera el espacio disponible`);
+    if (total > maxBytes) throw new ZipError('TOO_LARGE', `No hay espacio suficiente: el contenido descomprimido ocupa ${Math.ceil(total / 1048576)} MB y quedan ${Math.floor(maxBytes / 1048576)} MB disponibles`);
     await room(total);
     for (const e of entries) {
       const target = path.join(dest, e.name);

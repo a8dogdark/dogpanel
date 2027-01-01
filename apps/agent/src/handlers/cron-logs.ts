@@ -1,3 +1,4 @@
+import { ensureSiteFolder } from '../site-folders.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { cronUnitName, renderCronUnit, type AccountLimits, type LogSource } from '@dogpanel/shared';
@@ -40,6 +41,8 @@ export async function cronSync(ctx: Ctx, p: { jobs: CronJob[] }) {
     keep.add(`${j.id}.sh`);
     const siteDir = ctx.siteDir(j.slug);
     const user = ctx.siteUser(j.slug);
+    // La unidad de la tarea monta tmp/: los sitios estáticos no la tienen hasta que hace falta.
+    if (await exists(siteDir)) await ensureSiteFolder(ctx, j.slug, 'tmp', 0o2770);
     const script = `#!/bin/sh\n# DOGPANEL cron ${j.id} (${j.slug})\numask 007\nPATH='${RUNTIME_PATH}'; export PATH\ncd '${siteDir}/app' 2>/dev/null || cd '${siteDir}' || exit 1\n${j.command}\n`;
     // Legible solo por el propio sitio: los comandos pueden llevar contraseñas.
     const scriptFile = path.join(scriptsDir, `${j.id}.sh`);

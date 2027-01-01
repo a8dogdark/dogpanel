@@ -133,7 +133,7 @@ export async function enforceLimit(db: Db, accountId: string, kind: LimitKind): 
 }
 
 /** Recalcula el disco usado por los sitios de la cuenta (con caché por defecto de 5 minutos). */
-export async function refreshDisk(app: FastifyInstance, accountId: string, opts: { force?: boolean; maxAgeMs?: number } = {}): Promise<number> {
+export async function refreshDisk(app: FastifyInstance, accountId: string, opts: { force?: boolean; maxAgeMs?: number; strict?: boolean } = {}): Promise<number> {
   const db = app.db;
   const cur = await db.query<{ disk_used_bytes: string | number; usage_checked_at: Date | null }>(
     'SELECT disk_used_bytes, usage_checked_at FROM accounts WHERE id = $1',
@@ -150,7 +150,9 @@ export async function refreshDisk(app: FastifyInstance, accountId: string, opts:
   for (const s of sites.rows) {
     try {
       total += (await app.agent.call<{ bytes: number }>('sites.usage', { slug: s.slug })).bytes;
-    } catch {
+    } catch (e) {
+      // Al reservar espacio no se puede dar por vacío lo que no se pudo medir.
+      if (opts.strict) throw e;
       /* directorio aún inexistente o agente no disponible: se cuenta como 0 */
     }
   }
@@ -166,13 +168,6 @@ export async function ensureDiskAvailable(app: FastifyInstance, accountId: strin
   if (used >= disk_mb * 1024 * 1024) {
     throw new HttpError(403, 'QUOTA_EXCEEDED', `Ha superado la cuota de disco de su plan (${disk_mb} MB). Libere espacio o solicite un plan superior.`);
   }
-}
-
-/** Bytes que la cuenta aún puede ocupar, medidos ahora; null si su plan no limita el disco. */
-export async function remainingDiskBytes(app: FastifyInstance, accountId: string): Promise<number | null> {
-  const { disk_mb } = await planOf(app.db, accountId);
-  if (disk_mb === null) return null;
-  return Math.max(0, disk_mb * 1024 * 1024 - (await refreshDisk(app, accountId, { force: true })));
 }
 
 export async function accountPrefix(db: Db, accountId: string): Promise<string> {

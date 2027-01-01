@@ -20,7 +20,22 @@
 | Python | `public` | Entorno virtual en `app/venv`; comando ej. `venv/bin/gunicorn -b 127.0.0.1:8001 app:app` (use el puerto configurado) |
 | Proxy inverso | — | Destino `http://127.0.0.1:PUERTO` de un servicio existente |
 
-Estructura de cada dominio: `/home/<usuario>/dominios/<dominio>/{public_html,deploy,process,app,logs,tmp,acme,backups}`. `public_html/` es la única carpeta pública. `/var/www/dogpanel/<slug>` es un enlace a ella.
+Cada dominio vive en `/home/<usuario>/dominios/<dominio>/` (`/var/www/dogpanel/<slug>` es un enlace). Solo se crean las carpetas que el sitio usa; `public_html/` es la única pública:
+
+| Tipo | Carpetas al crear |
+|---|---|
+| HTML estático, proxy | `public_html`, `logs` |
+| React / SPA | `public_html`, `logs`, `deploy` |
+| PHP, Laravel, WordPress | `public_html`, `logs`, `tmp` |
+| Node.js, Python, ASP.NET | `public_html`, `logs`, `tmp`, `app` (o `deploy` si la aplicación se ejecuta desde ahí) |
+
+`acme` aparece al pedir un certificado, `backups` al exportar una base de datos y `tmp` al compilar o programar una tarea. Las carpetas de dominios anteriores no se borran. Con Apache se crea además `tmp`.
+
+El administrador de archivos se abre en la raíz del dominio. En la raíz se pueden crear carpetas, no subir archivos (es de `root`, como exige SFTP).
+
+### Cuota de almacenamiento y límites de PHP
+
+Son independientes. Los límites de PHP del plan afectan solo a PHP. La cuota de disco (`vacía` = ilimitada) se aplica a las subidas, extracciones y copias del panel, y a las sesiones SFTP: cada usuario SFTP tiene como tamaño máximo de archivo el espacio libre de la cuenta, y si varias escrituras juntas la rebasan se cierran las sesiones que escriben y se borra lo que subieron desde la última comprobación correcta (unas cuatro por segundo). Quien solo lista o borra no se corta. Puede quedar un exceso pequeño: hasta ~1 MB por archivo nuevo con la cuota llena, o archivos que empiecen y terminen entre dos comprobaciones. Lo que escriben las aplicaciones del sitio se controla cada 5 minutos. DOGPANEL no incluye servidor FTP.
 
 Los dominios creados antes de la 1.0.2 siguen en `/var/www/dogpanel/<slug>/` hasta pulsar **Dominios → Trasladar a /home** (cierre antes las sesiones SFTP). La carpeta original se conserva en `/var/www/dogpanel/.anterior/`: bórrela cuando haya comprobado los sitios.
 

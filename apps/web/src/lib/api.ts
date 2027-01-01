@@ -76,6 +76,36 @@ function uploadWithProgress<T>(url: string, form: FormData, onProgress: (percent
   });
 }
 
+/** Envía un fragmento de archivo, con avance y posibilidad de cancelar. */
+export function putChunk<T>(url: string, data: ArrayBuffer, sha256: string | null, onProgress: (bytes: number) => void, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.open('PUT', `/api${url}`);
+    xhr.setRequestHeader('accept', 'application/json');
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    if (sha256) xhr.setRequestHeader('x-chunk-sha256', sha256);
+    if (csrfToken) xhr.setRequestHeader('x-csrf-token', csrfToken);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onerror = () => reject(new ApiError(0, 'NETWORK', 'Se cortó la conexión durante la subida'));
+    xhr.onabort = () => reject(new ApiError(0, 'ABORTED', 'Subida cancelada'));
+    xhr.onloadend = () => signal.removeEventListener('abort', abort);
+    xhr.onload = () => {
+      if (xhr.status === 401) onUnauthenticated?.();
+      let body = null as { error?: { code: string; message: string } } | null;
+      try {
+        body = JSON.parse(xhr.responseText) as typeof body;
+      } catch {
+        /* respuesta de nginx sin JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
+      else reject(new ApiError(xhr.status, body?.error?.code ?? 'HTTP', body?.error?.message ?? `Error ${xhr.status}`));
+    };
+    signal.addEventListener('abort', abort);
+    xhr.send(data);
+  });
+}
+
 export const api = {
   get: <T>(url: string) => request<T>('GET', url),
   post: <T>(url: string, body: unknown = {}) => request<T>('POST', url, body),

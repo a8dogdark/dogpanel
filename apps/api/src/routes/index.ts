@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { authRoutes } from './auth-users.js';
 import { siteRoutes } from './sites.js';
 import { dataRoutes } from './data.js';
+import { uploadRoutes } from './uploads.js';
 import { opsRoutes } from './ops.js';
 import { systemRoutes } from './system.js';
 import { accountRoutes } from './accounts.js';
@@ -21,6 +22,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await mfaRoutes(app);
   await siteRoutes(app);
   await dataRoutes(app);
+  await uploadRoutes(app);
   await opsRoutes(app);
   await accountRoutes(app);
   await publicRoutes(app);

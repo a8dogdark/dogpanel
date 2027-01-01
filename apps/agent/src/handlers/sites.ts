@@ -18,6 +18,7 @@ import {
   type AccountLimits,
   type SiteSpec,
 } from '@dogpanel/shared';
+import { ensureSiteFolder } from '../site-folders.js';
 import { domainDir, ensureLayout, isLinked, removeSiteDir, treeSummary } from '../homes.js';
 import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
 import { dotnetVersions, runtimePath } from './versions.js';
@@ -91,25 +92,16 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
   // El directorio raíz del sitio pertenece a root (requisito del chroot SFTP).
   await ensureDir(dir, 0o755);
   await fs.chmod(dir, 0o755);
-  // La carpeta pública (public_html, public en sitios anteriores…) se crea más abajo según el sitio.
-  for (const [sub, mode] of [
-    ['app', 0o2750],
-    ['tmp', 0o2770],
-    ['backups', 0o2750],
-    // Privadas: solo el usuario del sitio. El servidor web (grupo) no puede entrar.
-    ['deploy', 0o2700],
-    ['process', 0o2700],
-  ] as const) {
-    const p = path.join(dir, sub);
-    if (!(await exists(p))) {
-      await ensureDir(p, mode);
-      await fs.chmod(p, mode);
-      await chown(ctx, p, `${user}:${user}`);
-    }
-  }
-  await ensureDir(path.join(dir, 'acme/.well-known/acme-challenge'), 0o755);
-  if (spec.webServer === 'apache') await ensureDir(path.join(dir, 'logs'), 0o2750);
+  // Solo las carpetas que este sitio usa; la pública se crea más abajo. Nunca se borra ninguna.
   const runtime = SITE_TYPE_INFO[spec.type].runtime;
+  // tmp/: sesiones y temporales de PHP, HOME de las aplicaciones y del Apache propio.
+  if (runtime === 'php' || runtime === 'process' || spec.webServer === 'apache') await ensureSiteFolder(ctx, spec.slug, 'tmp', 0o2770);
+  // app/ o deploy/<proyecto>: desde donde se ejecuta la aplicación. deploy/ es privada.
+  const fromDeploy = runtime === 'process' && (spec.appDir ?? 'app').startsWith('deploy/');
+  if (runtime === 'process' && !fromDeploy) await ensureSiteFolder(ctx, spec.slug, 'app', 0o2750);
+  // Un sitio React se compila desde deploy/<proyecto> y se publica en public_html.
+  if (fromDeploy || spec.type === 'react') await ensureSiteFolder(ctx, spec.slug, 'deploy', 0o2700);
+  if (spec.ssl) await ensureDir(path.join(dir, 'acme/.well-known/acme-challenge'), 0o755);
   await secureSiteLogs(ctx, spec.slug, [
     ...(runtime === 'process' ? ['app.log'] : runtime === 'php' ? ['php-error.log'] : []),
     ...(spec.webServer === 'apache' ? ['apache-error.log'] : []),
@@ -460,7 +452,7 @@ export async function status(ctx: Ctx, p: { slug: string }) {
 }
 
 /** Bytes que ocupa el directorio de un sitio (recorrido sin seguir enlaces simbólicos). */
-export async function usage(ctx: Ctx, p: { slug: string }) {
+export async function usage(ctx: Ctx, p: { slug: string }, watch?: Map<string, number>) {
   const root = ctx.siteDir(p.slug);
   let bytes = 0;
   let entries = 0;
@@ -479,7 +471,10 @@ export async function usage(ctx: Ctx, p: { slug: string }) {
       if (it.isDirectory()) pending.push(full);
       else if (it.isFile()) {
         try {
-          bytes += (await fs.lstat(full)).size;
+          const { size } = await fs.lstat(full);
+          bytes += size;
+          // Tamaño con el que se contó, para quien necesite descontarlo sin volver a medirlo.
+          if (watch?.has(full)) watch.set(full, size);
         } catch {
           /* archivo desaparecido durante el recorrido */
         }
@@ -566,6 +561,7 @@ export const buildMemoryMb = (planMb: number | null, appMb: number) => planMb ??
 async function runInSite(ctx: Ctx, slug: string, cwd: string, command: string, o: BuildLimits) {
   const dir = ctx.siteDir(slug);
   const user = ctx.siteUser(slug);
+  await ensureSiteFolder(ctx, slug, 'tmp', 0o2770);
   await applySlice(ctx, o.account);
   // systemd-run rechaza las propiedades que su versión no conoce (AlmaLinux 8: 239). En esos
   // equipos cubren /proc con hidepid=2 y los puertos las reglas nftables.

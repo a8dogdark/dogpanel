@@ -1,13 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { formatBytes, type FileEntry, type SiteDTO } from '@dogpanel/shared';
-import { api, errorMessage, qs } from '../lib/api';
+import { ApiError, api, errorMessage, qs } from '../lib/api';
+import { uploadFile } from '../lib/upload';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
 import { Icon } from '../components/Icon';
 import { Alert, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, Textarea, useAction, useToast } from '../components/ui';
 
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
+
+interface UploadItem {
+  key: number;
+  name: string;
+  size: number;
+  sent: number;
+  state: 'waiting' | 'sending' | 'done' | 'error';
+  error?: string;
+  cancel: () => void;
+}
+let uploadKey = 0;
 
 function Editor({ siteId, path, onClose }: { siteId: string; path: string; onClose: () => void }) {
   const { can } = useAuth();
@@ -43,10 +55,13 @@ export function FilesPage() {
   const [params, setParams] = useSearchParams();
   const sites = useQuery<SiteDTO[]>('/sites');
   const siteId = params.get('site') ?? sites.data?.[0]?.id ?? '';
-  // La carpeta pública del dominio elegido (public_html, o public en sitios anteriores).
   const site = sites.data?.find((s) => s.id === siteId);
+  // La carpeta pública del dominio elegido (public_html, o public en sitios anteriores).
   const home = site?.docRoot ?? '';
-  const [path, setPath] = useState(home);
+  // Se abre la raíz del sitio; la carpeta actual vive en la dirección y sobrevive a recargar.
+  const path = params.get('dir') ?? '';
+  const setPath = (dir: string) => setParams({ ...(siteId ? { site: siteId } : {}), ...(dir ? { dir } : {}) });
+  const root = useQuery<{ entries: FileEntry[] }>(site && path ? `/files/list${qs({ siteId, path: '' })}` : null);
   const list = useQuery<{ entries: FileEntry[] }>(site && siteId ? `/files/list${qs({ siteId, path })}` : null);
   const [editing, setEditing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
@@ -64,38 +79,41 @@ export function FilesPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const { run, busy } = useAction();
   const toast = useToast();
-  const limits = useQuery<{ maxUploadMb: number }>('/files/limits');
-  const [progress, setProgress] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<UploadItem[]>([]);
+  const queue = useRef<Promise<void>>(Promise.resolve());
   const [result, setResult] = useState<{ name: string; dir: string; added: number; files: string[]; skippedCount: number; skipped: string[]; links: number } | null>(null);
   const write = can('files:write');
-
-  useEffect(() => setPath(home), [siteId, home]);
+  // La cola sigue aunque se cambie de carpeta: se recarga la que esté a la vista.
+  const reload = useRef<() => void>(() => {});
+  reload.current = () => void list.reload();
 
   const crumbs = path ? path.split('/') : [];
+  // Los temporales de subidas y extracciones en curso no se muestran.
+  const entries = list.data?.entries.filter((e) => !/^\.dp-(upload|extract)-/.test(e.name)) ?? [];
 
-  async function upload(files: FileList | null) {
-    if (!files?.length) return;
-    for (const f of Array.from(files)) {
-      const max = limits.data?.maxUploadMb;
-      if (max && f.size > max * 1024 * 1024) {
-        toast.error(`${f.name}: supera el máximo de ${max} MB por archivo`);
-        continue;
-      }
-      const form = new FormData();
-      form.append('siteId', siteId);
-      form.append('path', path);
-      form.append('overwrite', String(overwrite));
-      form.append('file', f, f.name);
-      try {
-        setProgress(`Subiendo ${f.name}…`);
-        await api.upload('/files/upload', form, (p) => setProgress(p < 100 ? `Subiendo ${f.name}: ${p} %` : `Guardando ${f.name}…`));
-        toast.success(`Subido: ${f.name} (${formatBytes(f.size)})`);
-      } catch (e) {
-        toast.error(`${f.name}: ${errorMessage(e)}`);
-      }
+  const patch = (key: number, change: Partial<UploadItem>) => setUploads((all) => all.map((u) => (u.key === key ? { ...u, ...change } : u)));
+
+  /** Los archivos se suben de uno en uno, en el orden en que se eligieron. */
+  function upload(files: FileList | null) {
+    if (!path) return toast.error('En la raíz no se pueden subir archivos: abra public_html u otra carpeta');
+    const target = { siteId, path, overwrite };
+    for (const file of Array.from(files ?? [])) {
+      const key = ++uploadKey;
+      const controller = new AbortController();
+      setUploads((all) => [...all, { key, name: file.name, size: file.size, sent: 0, state: 'waiting', cancel: () => controller.abort() }]);
+      queue.current = queue.current.then(async () => {
+        if (controller.signal.aborted) return patch(key, { state: 'error', error: 'Subida cancelada' });
+        patch(key, { state: 'sending' });
+        try {
+          await uploadFile(file, target, (sent) => patch(key, { sent }), controller.signal);
+          patch(key, { state: 'done' });
+          reload.current();
+        } catch (e) {
+          const network = e instanceof ApiError && e.status === 0 && !controller.signal.aborted;
+          patch(key, { state: 'error', error: controller.signal.aborted ? 'Subida cancelada' : `${errorMessage(e)}${network ? '. Vuelva a elegir el archivo para continuar donde quedó' : ''}` });
+        }
+      });
     }
-    setProgress(null);
-    await list.reload();
   }
 
   /** Descomprime en la misma carpeta del archivo y dice qué no se pudo incorporar. */
@@ -113,7 +131,7 @@ export function FilesPage() {
         title="Administrador de archivos"
         subtitle="Acceso confinado a la carpeta de cada sitio. Los archivos creados pertenecen al usuario del sitio."
         actions={
-          <Select value={siteId} onChange={(e) => setParams({ site: e.target.value })} style={{ width: 280 }} aria-label="Sitio">
+          <Select value={siteId} onChange={(e) => (setUploads([]), setParams({ site: e.target.value }))} style={{ width: 280 }} aria-label="Sitio">
             {(
               [
                 ['domain', 'Dominios'],
@@ -160,13 +178,14 @@ export function FilesPage() {
                 [
                   [home, 'Carpeta pública (visible en Internet)'],
                   ['deploy', 'Privada: proyectos y código fuente'],
-                  ['process', 'Privada: configuración y datos de aplicaciones'],
                 ] as const
-              ).map(([dir, title]) => (
-                <Button key={dir} size="sm" variant="ghost" title={title} onClick={() => setPath(dir)}>
-                  {dir}
-                </Button>
-              ))}
+              )
+                .filter(([dir]) => dir === home || (path ? root.data : list.data)?.entries.some((e) => e.name === dir && e.type === 'dir'))
+                .map(([dir, title]) => (
+                  <Button key={dir} size="sm" variant="ghost" title={title} onClick={() => setPath(dir)}>
+                    {dir}
+                  </Button>
+                ))}
               <Button size="sm" icon="arrowUp" disabled={!path} onClick={() => setPath(crumbs.slice(0, -1).join('/'))} aria-label="Subir un nivel" />
               <Button size="sm" icon="refresh" onClick={() => void list.reload()} aria-label="Actualizar" />
               {write && (
@@ -184,16 +203,32 @@ export function FilesPage() {
                   <Button size="sm" icon="folder" onClick={() => (setNewName(''), setMkdir(true))}>
                     Carpeta
                   </Button>
-                  <Button size="sm" icon="upload" variant="primary" onClick={() => fileInput.current?.click()}>
-                    Subir
+                  <Button size="sm" icon="upload" variant="primary" disabled={!path} title={path ? undefined : 'Abra una carpeta para subir archivos'} onClick={() => fileInput.current?.click()}>
+                    Subir archivo
                   </Button>
-                  <input ref={fileInput} type="file" multiple hidden onChange={(e) => void upload(e.target.files).then(() => (e.target.value = ''))} />
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      upload(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
                 </>
               )}
             </>
           }
         >
-          {write && (
+          {write && !path && (
+            <div style={{ padding: 12 }}>
+              <Alert level="info">
+                Esta es la raíz de su alojamiento. Los archivos de la web van en <code>{home}</code>.
+              </Alert>
+            </div>
+          )}
+          {write && path && (
             <div
               className={`dropzone ${over ? 'over' : ''}`}
               style={{ margin: 12 }}
@@ -202,7 +237,7 @@ export function FilesPage() {
               onDrop={(e) => {
                 e.preventDefault();
                 setOver(false);
-                void upload(e.dataTransfer.files);
+                upload(e.dataTransfer.files);
               }}
             >
               <div className="row" style={{ justifyContent: 'center' }}>
@@ -211,10 +246,29 @@ export function FilesPage() {
               </div>
             </div>
           )}
-          {progress && (
-            <div style={{ padding: '0 12px 12px' }} role="status">
-              <Alert level="info">{progress}</Alert>
-            </div>
+          {uploads.length > 0 && (
+            <ul className="uploads" aria-label="Subidas">
+              {uploads.map((u) => (
+                <li key={u.key}>
+                  <span className="uploads__name">{u.name}</span>
+                  <span className="small muted">{formatBytes(u.size)}</span>
+                  <progress max={u.size || 1} value={u.state === 'done' ? u.size || 1 : u.sent} aria-label={`Progreso de ${u.name}`} />
+                  <span className={`small ${u.state === 'error' ? 'field__error' : ''}`} role="status">
+                    {u.state === 'waiting' && 'En espera'}
+                    {u.state === 'sending' && (u.sent < u.size ? `Subiendo ${Math.floor((u.sent / u.size) * 100)} %` : 'Guardando…')}
+                    {u.state === 'done' && 'Subido'}
+                    {u.error}
+                  </span>
+                  {u.state === 'sending' || u.state === 'waiting' ? (
+                    <Button size="sm" variant="ghost" onClick={u.cancel}>
+                      Cancelar
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="ghost" icon="x" aria-label={`Quitar ${u.name} de la lista`} onClick={() => setUploads((all) => all.filter((x) => x.key !== u.key))} />
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
           {list.error && (
             <div style={{ padding: 12 }}>
@@ -223,7 +277,7 @@ export function FilesPage() {
           )}
           {!list.data ? (
             !list.error && <Loading />
-          ) : list.data.entries.length === 0 ? (
+          ) : entries.length === 0 ? (
             <Empty icon="folder" title="Carpeta vacía" />
           ) : (
             <div className="table-wrap">
@@ -239,7 +293,7 @@ export function FilesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {list.data.entries.map((f) => {
+                  {entries.map((f) => {
                     const p = join(path, f.name);
                     return (
                       <tr key={f.name}>

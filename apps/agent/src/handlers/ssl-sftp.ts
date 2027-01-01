@@ -31,7 +31,10 @@ export async function sslStatus(ctx: Ctx, p: { domain: string; slug?: string }) 
 
 export async function sslIssue(ctx: Ctx, p: { slug: string; domains: string[]; email: string | null }) {
   const webroot = path.join(ctx.siteDir(p.slug), 'acme');
-  if (!(await exists(webroot))) throw new AgentError('SITE_NOT_FOUND', 'El sitio no existe');
+  if (!(await exists(ctx.siteDir(p.slug)))) throw new AgentError('SITE_NOT_FOUND', 'El sitio no existe');
+  // La carpeta del reto se crea solo cuando se pide un certificado.
+  await ensureDir(path.join(webroot, '.well-known/acme-challenge'), 0o755);
+  if (hasBinary('restorecon')) await ctx.exec.run('restorecon', ['-R', webroot], { mutating: true, allowFailure: true });
   const primary = p.domains[0] as string;
   const args = [
     'certonly', '--webroot', '-w', webroot, '--cert-name', primary,

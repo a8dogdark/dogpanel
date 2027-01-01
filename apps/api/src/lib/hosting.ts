@@ -1,3 +1,4 @@
+import { syncSftpGuard } from './storage.js';
 import type { FastifyInstance } from 'fastify';
 import { PLAN_FEATURE_LABEL, PLAN_OPT_IN, sliceName, type AccountLimits, type PlanFeature, type PlanOptIn } from '@dogpanel/shared';
 import type { Db } from '../db.js';
@@ -125,6 +126,7 @@ export async function reapplyAccount(app: FastifyInstance, accountId: string, ac
   for (const u of sftp.rows) {
     await app.agent.call('sftp.setEnabled', { username: u.username, enabled: allowed && u.enabled }, { actor }).catch(fail);
   }
+  await syncSftpGuard(app).catch(fail);
   return failed;
 }
 

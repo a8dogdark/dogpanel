@@ -16,7 +16,7 @@ En producción el instalador genera `/etc/dogpanel/dogpanel.env` (0640 root:dogp
 | `DOGPANEL_COOKIE_SECURE` | prod: `true` | Cookie solo por HTTPS |
 | `DOGPANEL_TRUST_PROXY` | `127.0.0.1` | Proxy de confianza para `X-Forwarded-For` |
 | `DOGPANEL_LOG_LEVEL` | `info` | `fatal` … `trace` |
-| `DOGPANEL_MAX_UPLOAD_MB` | `50` | Tamaño máximo de subida de archivos |
+| `DOGPANEL_MAX_UPLOAD_MB` | `50` | Máximo de **una sola petición** (p. ej. importaciones). El administrador de archivos sube por fragmentos y solo lo limitan la cuota del plan y el disco |
 | `DOGPANEL_PUBLIC_URL` | — | URL mostrada en Ajustes |
 | `DOGPANEL_SCHEDULER` | `true` | Métricas periódicas, backups programados y limpieza |
 

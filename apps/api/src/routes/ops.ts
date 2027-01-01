@@ -18,6 +18,7 @@ import { can } from '@dogpanel/shared';
 import { audit, iso, runTask } from '../lib/services.js';
 import { requireFeature } from '../lib/hosting.js';
 import { accountPrefix, enforceLimit, withAccountLock } from '../lib/accounts.js';
+import { syncSftpGuard } from '../lib/storage.js';
 import { actor, ensureOwned, getSite, router, scopeOf, siteFor, uuidParam } from './helpers.js';
 
 const cronExpr = z.string().trim().max(100).refine(isValidCron, 'Expresión cron inválida');
@@ -83,6 +84,8 @@ export async function opsRoutes(app: FastifyInstance) {
       await app.agent.call('sftp.create', { username, slug: site.slug, password }, { actor: actor(req) });
       await db.query('INSERT INTO sftp_accounts (username, site_id) VALUES ($1,$2)', [username, b.siteId]);
     });
+    // Antes de que el cliente se conecte: la cuota se aplica desde la primera sesión.
+    await syncSftpGuard(app);
     await audit(db, req, 'sftp.create', username, true, { site: site.domain });
     return reply.status(201).send({ ok: true, generatedPassword: b.password ? null : password, username });
   });

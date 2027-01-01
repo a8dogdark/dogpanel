@@ -1383,3 +1383,9 @@ pre,
 .app-card .row:last-child {
   margin-top: auto;
 }
+
+/* Lista de subidas del administrador de archivos */
+.uploads { list-style: none; margin: 0; padding: 0 12px 12px; display: grid; gap: 6px; }
+.uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.uploads__name { font-weight: 600; overflow-wrap: anywhere; }
+.uploads progress { flex: 1 1 140px; height: 8px; accent-color: var(--brand); }

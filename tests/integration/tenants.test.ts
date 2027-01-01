@@ -115,6 +115,7 @@ describe('archivos del cliente', () => {
   it('copia, mueve y extrae lo propio; no alcanza lo ajeno', async () => {
     const mine = (await sitesOf(ana)).find((s) => s.domain === 'ana.test')!;
     const theirs = (await sitesOf(beto)).find((s) => s.domain === 'beto.test')!;
+    await ok(ana, 'POST', '/files/mkdir', { siteId: mine.id, path: 'app' });
     await ok(ana, 'PUT', '/files/write', { siteId: mine.id, path: 'app/.env', content: 'CLAVE=1\n' });
     await ok(ana, 'POST', '/files/copy', { siteId: mine.id, path: 'app/.env', dest: 'app/.env.copia' });
     await ok(ana, 'POST', '/files/move', { siteId: mine.id, path: 'app/.env.copia', dest: 'public_html/nota.txt' });

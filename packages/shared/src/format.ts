@@ -24,3 +24,6 @@ export function percent(used: number, total: number): number {
   if (!total) return 0;
   return Math.min(100, Math.max(0, (used / total) * 100));
 }
+
+/** Tamaño de cada fragmento de una subida. No limita el tamaño del archivo. */
+export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;

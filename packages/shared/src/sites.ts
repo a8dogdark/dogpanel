@@ -14,9 +14,9 @@ export const SITE_TYPE_INFO: Record<SiteType, { label: string; runtime: 'nginx' 
   php: { label: 'PHP', runtime: 'php', defaultDocRoot: 'public_html' },
   laravel: { label: 'Laravel', runtime: 'php', defaultDocRoot: 'app/public' },
   wordpress: { label: 'WordPress', runtime: 'php', defaultDocRoot: 'public_html' },
-  node: { label: 'Node.js', runtime: 'process', defaultDocRoot: 'public' },
-  python: { label: 'Python (WSGI/ASGI)', runtime: 'process', defaultDocRoot: 'public' },
-  aspnet: { label: 'ASP.NET (.NET)', runtime: 'process', defaultDocRoot: 'public' },
+  node: { label: 'Node.js', runtime: 'process', defaultDocRoot: 'public_html' },
+  python: { label: 'Python (WSGI/ASGI)', runtime: 'process', defaultDocRoot: 'public_html' },
+  aspnet: { label: 'ASP.NET (.NET)', runtime: 'process', defaultDocRoot: 'public_html' },
   proxy: { label: 'Proxy inverso', runtime: 'proxy', defaultDocRoot: 'public' },
 };
 

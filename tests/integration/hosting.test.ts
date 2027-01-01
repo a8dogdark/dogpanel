@@ -75,8 +75,9 @@ describe('recursos y funciones del plan', () => {
 
   it('al superar el disco del plan el sitio queda en solo lectura, y se recupera', async () => {
     const s = await site(ana, 'ana.test');
-    await ctx.app.db.query('UPDATE plans SET disk_mb = 1 WHERE id = $1', [planId]);
     await ok(ana, 'PUT', '/files/write', { siteId: s.id, path: 'public_html/grande.txt', content: 'x'.repeat(1_500_000) });
+    // El plan se reduce por debajo de lo ya ocupado.
+    await ctx.app.db.query('UPDATE plans SET disk_mb = 1 WHERE id = $1', [planId]);
     await enforceUsage(ctx.app, () => {});
     expect((await site(ana, 'ana.test')).overQuota).toBe(true);
     expect((await site(beto, 'beto.test')).overQuota).toBe(false);

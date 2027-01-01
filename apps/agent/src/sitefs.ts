@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PathError, resolveInside } from './fsutil.js';
-import { extractZip, ZipError } from './unzip.js';
+import { extractZip, ZipError, zipSize } from './unzip.js';
 
 /**
  * Operaciones sobre los archivos de un sitio.
@@ -17,7 +17,9 @@ import { extractZip, ZipError } from './unzip.js';
 export type SiteFsOp =
   | { op: 'list'; path: string }
   | { op: 'read'; path: string; maxBytes: number; offset?: number; length?: number }
-  | { op: 'write'; path: string; contentBase64: string; overwrite: boolean; part?: { id: string; done: boolean; abort?: boolean }; maxBytes?: number }
+  | { op: 'write'; path: string; contentBase64: string; overwrite: boolean; part?: UploadPart; maxBytes?: number }
+  | { op: 'probe'; path: string }
+  | { op: 'measure'; path: string; archive?: boolean }
   | { op: 'mkdir'; path: string }
   | { op: 'rename'; path: string; newName: string }
   | { op: 'copy'; path: string; dest: string }
@@ -33,6 +35,16 @@ export type SiteFsOp =
   | { op: 'hashTree'; path: string; skip: string[]; algorithm?: 'md5' | 'sha256' }
   | { op: 'purge'; path: string; keep: string[] }
   | { op: 'emptiness'; path: string };
+
+export interface UploadPart {
+  id: string;
+  done: boolean;
+  abort?: boolean;
+  /** Posición del tramo: permite repetirlo o reanudar la subida sin duplicar bytes. */
+  offset?: number;
+  /** Tamaño declarado del archivo completo. */
+  total?: number;
+}
 
 export class SiteFsError extends Error {
   constructor(
@@ -55,9 +67,8 @@ export const PLACEHOLDER_MARK = 'Sitio creado con DOGPANEL';
 export const DIR_MODE = 0o2750;
 export const FILE_MODE = 0o640;
 
-/** Tope de lo que puede ocupar un archivo descomprimido cuando la cuenta no tiene cuota. */
-export const MAX_EXTRACT_BYTES = 4 * 1024 ** 3;
-const MAX_EXTRACT_ENTRIES = 60_000;
+/** Protege la memoria del proceso; el tamaño lo limitan la cuota y el disco. */
+const MAX_EXTRACT_ENTRIES = 100_000;
 
 /** Aplica la política a un árbol sin seguir enlaces. Lo que ya es privado (600, 700) no se abre. */
 export async function normalizeTree(abs: string): Promise<number> {
@@ -133,6 +144,34 @@ async function ensureRoom(dir: string, bytes: number): Promise<void> {
   if (bytes > st.bavail * st.bsize * 0.95) throw new SiteFsError('NO_SPACE', 'No hay espacio libre suficiente en el disco para descomprimir');
 }
 
+const tooBig = (total: number, max: number) =>
+  new SiteFsError('TOO_LARGE', `No hay espacio suficiente: el contenido descomprimido ocupa ${Math.ceil(total / 1048576)} MB y quedan ${Math.floor(max / 1048576)} MB disponibles`);
+
+/** Bytes que ocupará un archivo comprimido al extraerlo. */
+async function archiveSize(abs: string): Promise<number> {
+  if (/\.zip$/i.test(abs)) {
+    try {
+      return await zipSize(abs);
+    } catch (e) {
+      if (e instanceof ZipError) throw new SiteFsError(e.code, e.message);
+      throw e;
+    }
+  }
+  const listing = (await run('tar', ['--numeric-owner', '-tvf', abs])).split('\n');
+  if (listing.length > MAX_EXTRACT_ENTRIES) throw new SiteFsError('TOO_MANY', `El archivo tiene más de ${MAX_EXTRACT_ENTRIES} elementos`);
+  return listing.reduce((n, l) => n + Number(/^-\S+\s+\S+\s+(\d+)\s/.exec(l)?.[1] ?? 0), 0);
+}
+
+/** Bytes de los archivos de un árbol, sin seguir enlaces. */
+async function treeSize(abs: string): Promise<number> {
+  const st = await fs.lstat(abs);
+  if (st.isFile()) return st.size;
+  if (!st.isDirectory()) return 0;
+  let total = 0;
+  for (const name of await fs.readdir(abs)) total += await treeSize(path.join(abs, name));
+  return total;
+}
+
 export interface RawEntry {
   name: string;
   type: 'dir' | 'file' | 'symlink' | 'other';
@@ -144,7 +183,7 @@ export interface RawEntry {
 
 function run(bin: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, timeout: 600_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, timeout: 6 * 3600_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new SiteFsError('EXTRACT_FAILED', String(stderr).trim().split('\n').slice(-3).join('\n') || err.message));
       else resolve(String(stdout));
     });
@@ -152,7 +191,7 @@ function run(bin: string, args: string[]): Promise<string> {
 }
 
 /** Un tramo de una subida. El destino no se toca hasta tener el archivo completo. */
-async function writePart(abs: string, buf: Buffer, part: { id: string; done: boolean; abort?: boolean }, overwrite: boolean, maxBytes?: number): Promise<{ written: number }> {
+async function writePart(abs: string, buf: Buffer, part: UploadPart, overwrite: boolean, maxBytes?: number): Promise<{ written: number }> {
   const tmp = path.join(path.dirname(abs), `.dp-upload-${part.id}`);
   const discard = () => fs.rm(tmp, { force: true });
   if (part.abort) {
@@ -168,6 +207,16 @@ async function writePart(abs: string, buf: Buffer, part: { id: string; done: boo
   if (current && !current.isFile()) throw new SiteFsError('EXISTS', 'Ya existe una carpeta con ese nombre');
   const fh = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o640);
   let size: number;
+  if (part.offset !== undefined) {
+    const have = (await fh.stat()).size;
+    // Falta un tramo anterior: se conserva lo recibido para reanudar desde ahí.
+    if (have < part.offset) {
+      await fh.close();
+      throw new SiteFsError('OFFSET', `La subida debe continuar en el byte ${have}`);
+    }
+    // Un tramo repetido (respuesta perdida) sustituye al anterior.
+    if (have > part.offset) await fh.truncate(part.offset);
+  }
   try {
     await fh.writeFile(buf);
     size = (await fh.stat()).size;
@@ -182,6 +231,10 @@ async function writePart(abs: string, buf: Buffer, part: { id: string; done: boo
     throw new SiteFsError('TOO_LARGE', 'El archivo supera el tamaño máximo permitido');
   }
   if (!part.done) return { written: buf.length };
+  if (part.total !== undefined && size !== part.total) {
+    await discard();
+    throw new SiteFsError('INCOMPLETE', 'El archivo recibido no coincide con el tamaño declarado');
+  }
   try {
     if (current) {
       await fs.chmod(tmp, current.mode & 0o777);
@@ -315,17 +368,30 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
       else await fs.cp(abs, dest, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
       return { done: true };
     }
+    case 'probe': {
+      const abs = await inside(q.path);
+      const st = await fs.lstat(abs).catch(() => null);
+      let dir = path.dirname(abs);
+      while (!(await exists(dir))) dir = path.dirname(dir);
+      const disk = await fs.statfs(dir);
+      return { size: st?.isFile() ? st.size : 0, exists: Boolean(st), free: disk.bavail * disk.bsize };
+    }
+    case 'measure': {
+      const abs = await inside(q.path);
+      if (q.archive) return { bytes: await archiveSize(abs) };
+      return { bytes: await treeSize(abs) };
+    }
     case 'extract': {
       const abs = await inside(q.path);
       const dir = path.dirname(abs);
       const zip = /\.zip$/i.test(abs);
       if (!zip && !/\.(tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(abs)) throw new SiteFsError('UNSUPPORTED', 'Formato no admitido (zip, tar, tar.gz, tar.bz2, tar.xz)');
       if (!(await fs.lstat(abs).catch(() => null))?.isFile()) throw new SiteFsError('NOT_FILE', 'No es un archivo regular');
-      const maxBytes = Math.min(q.maxBytes ?? MAX_EXTRACT_BYTES, MAX_EXTRACT_BYTES);
+      // Sin cuota no hay más tope que el espacio real del disco.
+      const maxBytes = q.maxBytes ?? Number.MAX_SAFE_INTEGER;
       // Se extrae aparte para fijar los permisos (puede traer 775 o 777) y solo se incorpora
-      // cuando todo el archivo se ha leído bien.
-      await fs.mkdir(path.join(root, 'tmp')).catch(() => {});
-      const stage = await fs.mkdtemp(path.join(await inside('tmp'), '.dp-extract-'));
+      // cuando todo el archivo se ha leído bien. En la misma carpeta: mismo disco y mismo permiso.
+      const stage = await fs.mkdtemp(path.join(dir, '.dp-extract-'));
       try {
         let links = 0;
         if (zip) {
@@ -336,10 +402,8 @@ export async function siteFsOp(root: string, q: SiteFsOp): Promise<unknown> {
             throw e;
           }
         } else {
-          const listing = await run('tar', ['--numeric-owner', '-tvf', abs]);
-          if (listing.split('\n').length > MAX_EXTRACT_ENTRIES) throw new SiteFsError('TOO_MANY', `El archivo tiene más de ${MAX_EXTRACT_ENTRIES} elementos`);
-          const total = listing.split('\n').reduce((n, l) => n + Number(/^-\S+\s+\S+\s+(\d+)\s/.exec(l)?.[1] ?? 0), 0);
-          if (total > maxBytes) throw new SiteFsError('TOO_LARGE', `El contenido descomprimido (${Math.ceil(total / 1048576)} MB) supera el espacio disponible`);
+          const total = await archiveSize(abs);
+          if (total > maxBytes) throw tooBig(total, maxBytes);
           await ensureRoom(stage, total);
           await run('tar', ['--no-same-owner', '--no-same-permissions', '-xf', abs, '-C', stage]);
           links = await dropLinks(stage);

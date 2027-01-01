@@ -136,7 +136,7 @@ describe('sitios, dominios y módulos', () => {
     const content = Buffer.from([0x00, 0x01, 0xff, 0x10, 0x41]);
     const field = (n: string, v: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${n}"\r\n\r\n${v}\r\n`;
     const body = Buffer.concat([
-      Buffer.from(field('siteId', siteId) + field('path', 'public') + field('overwrite', 'false')),
+      Buffer.from(field('siteId', siteId) + field('path', 'public_html') + field('overwrite', 'false')),
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="logo.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
       content,
       Buffer.from(`\r\n--${boundary}--\r\n`),
@@ -148,15 +148,15 @@ describe('sitios, dominios y módulos', () => {
       payload: body,
     });
     expect(up.statusCode).toBe(201);
-    const dl = await inject('GET', `/api/files/download?siteId=${siteId}&path=public/logo.bin`, admin);
+    const dl = await inject('GET', `/api/files/download?siteId=${siteId}&path=public_html/logo.bin`, admin);
     expect(dl.statusCode).toBe(200);
     expect(dl.headers['content-disposition']).toContain('logo.bin');
     expect(Buffer.compare(dl.rawPayload, content)).toBe(0);
     // Un archivo binario no se abre en el editor de texto.
-    expect((await inject('GET', `/api/files/read?siteId=${siteId}&path=public/logo.bin`, admin)).statusCode).toBe(415);
+    expect((await inject('GET', `/api/files/read?siteId=${siteId}&path=public_html/logo.bin`, admin)).statusCode).toBe(415);
     // Nombre de archivo con intento de path traversal.
     const evil = Buffer.concat([
-      Buffer.from(field('siteId', siteId) + field('path', 'public')),
+      Buffer.from(field('siteId', siteId) + field('path', 'public_html')),
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="../../x.sh"\r\n\r\nx\r\n--${boundary}--\r\n`),
     ]);
     const bad = await ctx.app.inject({
@@ -165,9 +165,9 @@ describe('sitios, dominios y módulos', () => {
       headers: { ...authed(admin), 'content-type': `multipart/form-data; boundary=${boundary}` },
       payload: evil,
     });
-    // El parser multipart reduce el nombre a su base: el archivo queda dentro de public/.
+    // El parser multipart reduce el nombre a su base: el archivo queda dentro de public_html/.
     expect(bad.statusCode).toBe(201);
-    const list = (await inject('GET', `/api/files/list?siteId=${siteId}&path=public`, admin)).json();
+    const list = (await inject('GET', `/api/files/list?siteId=${siteId}&path=public_html`, admin)).json();
     expect(list.entries.map((e: { name: string }) => e.name)).toContain('x.sh');
     const root = (await inject('GET', `/api/files/list?siteId=${siteId}&path=`, admin)).json();
     expect(root.entries.map((e: { name: string }) => e.name)).not.toContain('x.sh');

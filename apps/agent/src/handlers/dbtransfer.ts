@@ -1,3 +1,4 @@
+import { ensureSiteFolder } from '../site-folders.js';
 import { randomBytes } from 'node:crypto';
 import { createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -105,7 +106,8 @@ export async function importFile(ctx: Ctx, p: { engine: Engine; name: string; sl
 export async function exportFile(ctx: Ctx, p: { engine: Engine; name: string; slug: string }) {
   const site = ctx.siteDir(p.slug);
   const backups = path.join(site, 'backups'); // carpeta de root: el cliente no puede sustituir entradas
-  if (!(await exists(backups))) throw new AgentError('SITE_NOT_FOUND', 'El sitio no existe');
+  if (!(await exists(site))) throw new AgentError('SITE_NOT_FOUND', 'El sitio no existe');
+  await ensureSiteFolder(ctx, p.slug, 'backups', 0o2750);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const file = path.join(backups, `${p.name}-${stamp}.sql`);
   const cmd = dumpCommand(p.engine, p.name);

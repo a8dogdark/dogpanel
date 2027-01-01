@@ -20,7 +20,7 @@ export const BINARY_ALLOWLIST = [
   'ufw', 'firewall-cmd', 'nft', 'iptables', 'fail2ban-client',
   'mariadb', 'mysql', 'mysqldump', 'mariadb-dump', 'psql', 'pg_dump', 'runuser',
   'php', 'php-fpm', 'node', 'dotnet', 'python3', 'sshd', 'apt-get', 'dpkg-query', 'dnf', 'rpm',
-  'curl', 'postgresql-setup', 'named-checkconf', 'postfix', 'postconf', 'doveconf', 'apache2ctl', 'httpd', 'apache2', 'named', 'restorecon', 'systemd-run', 'setquota', 'add-apt-repository', 'named-checkzone',
+  'curl', 'postgresql-setup', 'named-checkconf', 'postfix', 'postconf', 'doveconf', 'apache2ctl', 'httpd', 'apache2', 'named', 'restorecon', 'systemd-run', 'setquota', 'prlimit', 'add-apt-repository', 'named-checkzone',
 ] as const;
 export type Binary = (typeof BINARY_ALLOWLIST)[number];
 

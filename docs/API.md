@@ -62,6 +62,10 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `GET` | `/api/files/download` | files:read |
 | `PUT` | `/api/files/write` | files:write |
 | `POST` | `/api/files/upload` | files:write |
+| `POST` | `/api/files/uploads` | files:write |
+| `GET` | `/api/files/uploads/:id` | files:write |
+| `PUT` | `/api/files/uploads/:id` | files:write |
+| `DELETE` | `/api/files/uploads/:id` | files:write |
 | `POST` | `/api/files/mkdir` | files:write |
 | `POST` | `/api/files/rename` | files:write |
 | `POST` | `/api/files/delete` | files:write |
@@ -150,7 +154,10 @@ Las operaciones largas (backups, SSL, instalación de software, WordPress) devue
 | `POST /databases/:id/grants` | `{userId, privileges: all\|readonly}` |
 | `GET /files/list?siteId&path` | `path` relativo a la carpeta del sitio |
 | `PUT /files/write` | `{siteId, path, content}` (texto, ≤ 2 MB) |
-| `POST /files/upload` | multipart: `siteId`, `path`, `overwrite`, `file` |
+| `POST /files/upload` | multipart: `siteId`, `path`, `overwrite`, `file` (una sola petición; máximo `DOGPANEL_MAX_UPLOAD_MB`) |
+| `POST /files/uploads` | `{siteId, path, name, size, overwrite?, fingerprint?}` → `{id, received, chunkSize}` (aparta el espacio) |
+| `PUT /files/uploads/:id?offset=` | cuerpo `application/octet-stream`, cabecera opcional `x-chunk-sha256` → `{received, done}` |
+| `GET`, `DELETE /files/uploads/:id` | posición para reanudar · cancelar |
 | `POST /files/{mkdir,delete}` | `{siteId, path}` · `rename`: `+newName` · `chmod`: `+mode` (`644`…) |
 | `POST /ssl/:id/issue` | `{email?}` → `{taskId}` |
 | `POST /sftp` | `{username, siteId, password? \| generate: true}` |

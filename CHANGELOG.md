@@ -3,6 +3,19 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.4 - 2027-01-01
+
+Subidas limitadas por la cuota del plan y no por un tope fijo, carpetas mínimas por sitio y confirmación al actualizar.
+
+- Subida de archivos por fragmentos, sin tope fijo: el límite es el espacio libre de la cuota del plan y del disco. Se reanuda y muestra el progreso de cada archivo.
+- Las subidas, extracciones y copias simultáneas apartan su espacio y no pueden superar la cuota.
+- Durante las sesiones SFTP se aplica la cuota del plan.
+- Los ZIP se miden antes de extraerlos (admite ZIP64); descargar archivos grandes ya no tiene tope.
+- El administrador de archivos se abre en la raíz del sitio y recuerda la carpeta al recargar.
+- Cada sitio nuevo crea solo las carpetas que usa; no se borra ninguna existente.
+- Al actualizar desde el panel se confirma que la versión nueva quedó instalada.
+- Los límites de PHP de los planes no cambian.
+
 ## 1.0.3 - 2027-01-01
 
 Al crear un sitio solo se ofrece lo que permite el plan y está instalado en el servidor.

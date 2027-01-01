@@ -25,7 +25,7 @@ beforeEach(async () => {
 });
 afterEach(() => fs.rm(site, { recursive: true, force: true }));
 
-const stagesLeft = async () => (await fs.readdir(at('tmp'))).filter((n) => n.startsWith('.dp-'));
+const stagesLeft = async () => (await fs.readdir(site, { recursive: true })).filter((n) => path.basename(n).startsWith('.dp-'));
 
 describe('descomprimir ZIP', () => {
   it('extrae en la carpeta del propio archivo, con carpetas y contenido íntegro', async () => {
@@ -174,5 +174,45 @@ describe('subida por tramos', () => {
     const part = await siteFsOp(root, { op: 'read', path: 'a.txt', maxBytes: 100, offset: 2, length: 2 });
     expect(part).toMatchObject({ size: 5, contentBase64: b64('na') });
     await fs.rm(root, { recursive: true, force: true });
+  });
+});
+
+describe('archivos grandes y cuota', () => {
+  const write = (p: string, data: string, part: object) =>
+    siteFsOp(site, { op: 'write', path: p, contentBase64: Buffer.from(data).toString('base64'), overwrite: false, part: { id: 'a'.repeat(32), done: false, ...part } });
+
+  it('reconstruye por tramos, admite repetir un tramo y no deja restos', async () => {
+    await write('public_html/v.bin', 'hola ', { offset: 0, total: 10 });
+    await write('public_html/v.bin', 'mundo', { offset: 5, total: 10 });
+    await write('public_html/v.bin', 'mundo', { offset: 5, total: 10, done: true });
+    expect(await text('public_html/v.bin')).toBe('hola mundo');
+    expect(await stagesLeft()).toEqual([]);
+  });
+
+  it('no acepta huecos ni un tamaño distinto del declarado', async () => {
+    await expect(write('public_html/h.bin', 'x', { offset: 5, total: 6 })).rejects.toMatchObject({ code: 'OFFSET' });
+    await expect(write('public_html/h2.bin', 'abc', { offset: 0, total: 9, done: true })).rejects.toMatchObject({ code: 'INCOMPLETE' });
+    await expect(fs.stat(at('public_html/h2.bin'))).rejects.toThrow();
+  });
+
+  it('lee ZIP64 y mide lo que ocupará antes de extraer', async () => {
+    // force_zip64 escribe los tamaños en el campo extra, como en un ZIP de más de 4 GB.
+    zip(at('public_html/g.zip'), "with z.open('grande.bin','w',force_zip64=True) as f:\n  f.write(b'x'*200000)\nfor i in range(3):\n  z.writestr('n%d.txt'%i,'y')");
+    expect(await siteFsOp(site, { op: 'measure', path: 'public_html/g.zip', archive: true })).toEqual({ bytes: 200003 });
+    await extract('public_html/g.zip');
+    expect((await text('public_html/grande.bin')).length).toBe(200000);
+  });
+
+  it('lee el directorio ZIP64 cuando hay más de 65535 elementos', async () => {
+    zip(at('public_html/m.zip'), "for i in range(66000):\n  z.writestr('d/%d'%i,'')");
+    expect(await siteFsOp(site, { op: 'measure', path: 'public_html/m.zip', archive: true })).toEqual({ bytes: 0 });
+  }, 30_000);
+
+  it('no extrae nada si el contenido no cabe, aunque el ZIP sea pequeño', async () => {
+    zip(at('public_html/bomba.zip'), "z.writestr('a.bin','0'*5_000_000)");
+    expect((await fs.stat(at('public_html/bomba.zip'))).size).toBeLessThan(100_000);
+    await expect(extract('public_html/bomba.zip', { maxBytes: 1_000_000 })).rejects.toMatchObject({ code: 'TOO_LARGE' });
+    expect(await fs.readdir(at('public_html'))).toEqual(['bomba.zip']);
+    expect(await stagesLeft()).toEqual([]);
   });
 });

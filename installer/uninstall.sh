@@ -147,6 +147,8 @@ if [[ -n "$FW_APPLIED" ]]; then
 fi
 
 rm -f /etc/fail2ban/jail.d/dogpanel.conf /etc/fail2ban/filter.d/dogpanel-auth.conf
+# Sin el agente, el tope de tamaño de las cuentas SFTP quedaría fijo para siempre.
+rm -f /etc/security/limits.d/90-dogpanel-sftp.conf
 command -v fail2ban-client >/dev/null && run_quiet fail2ban-client reload
 rm -f "$DP_CLI" /etc/logrotate.d/dogpanel
 # Enlace creado solo en AlmaLinux.

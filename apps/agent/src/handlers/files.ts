@@ -3,7 +3,8 @@ import type { FileEntry } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
 import { exists } from '../fsutil.js';
 import { asSite } from '../sitefs-run.js';
-import type { RawEntry, SiteFsOp } from '../sitefs.js';
+import type { RawEntry, SiteFsOp, UploadPart } from '../sitefs.js';
+import { createTopFolder, removeTopFolder } from '../site-folders.js';
 
 /**
  * Administrador de archivos confinado a la carpeta de cada sitio.
@@ -42,14 +43,26 @@ export async function read(ctx: Ctx, p: { slug: string; path: string; maxBytes: 
   return op<{ name: string; size: number; contentBase64: string }>(ctx, p.slug, { op: 'read', path: p.path, maxBytes: p.maxBytes, offset: p.offset, length: p.length });
 }
 
-export async function write(ctx: Ctx, p: { slug: string; path: string; contentBase64: string; overwrite: boolean; part?: { id: string; done: boolean; abort?: boolean } }) {
+export async function write(ctx: Ctx, p: { slug: string; path: string; contentBase64: string; overwrite: boolean; part?: UploadPart }) {
   if (Buffer.byteLength(p.contentBase64, 'base64') > ctx.config.maxUploadBytes) {
     throw new AgentError('TOO_LARGE', 'El archivo supera el tamaño máximo permitido');
   }
-  return op<{ written: number }>(ctx, p.slug, { op: 'write', path: p.path, contentBase64: p.contentBase64, overwrite: p.overwrite, part: p.part, maxBytes: ctx.config.maxUploadBytes });
+  return op<{ written: number }>(ctx, p.slug, { op: 'write', path: p.path, contentBase64: p.contentBase64, overwrite: p.overwrite, part: p.part,
+    // Por tramos no hay tope fijo: lo decide la cuota, que la API comprueba al reservar el tamaño.
+    maxBytes: p.part?.offset !== undefined ? p.part.total : ctx.config.maxUploadBytes });
+}
+
+export async function probe(ctx: Ctx, p: { slug: string; path: string }) {
+  return op<{ size: number; exists: boolean; free: number }>(ctx, p.slug, { op: 'probe', path: p.path });
+}
+
+export async function measure(ctx: Ctx, p: { slug: string; path: string; archive: boolean }) {
+  return op<{ bytes: number }>(ctx, p.slug, { op: 'measure', path: p.path, archive: p.archive });
 }
 
 export async function mkdir(ctx: Ctx, p: { slug: string; path: string }) {
+  // La raíz del sitio es de root (requisito de SFTP): sus carpetas las crea el agente.
+  if (p.path && !p.path.includes('/')) return createTopFolder(ctx, p.slug, p.path);
   return op(ctx, p.slug, { op: 'mkdir', path: p.path });
 }
 
@@ -70,6 +83,7 @@ export async function extract(ctx: Ctx, p: { slug: string; path: string; overwri
 }
 
 export async function remove(ctx: Ctx, p: { slug: string; path: string }) {
+  if (p.path && !p.path.includes('/')) return removeTopFolder(ctx, p.slug, p.path);
   return op(ctx, p.slug, { op: 'remove', path: p.path });
 }
 

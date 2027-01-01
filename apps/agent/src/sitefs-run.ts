@@ -64,7 +64,7 @@ export async function asSite<T>(ctx: Ctx, slug: string, q: SiteFsOp): Promise<T>
         cwd: root,
         env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
         stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 620_000,
+        timeout: 6 * 3600_000,
       });
       const out: Buffer[] = [];
       let err = '';

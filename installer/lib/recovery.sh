@@ -110,6 +110,8 @@ restore_database() {
 
 # Vuelve al estado del respaldo. Intenta todos los pasos aunque alguno falle; 0 = recuperado.
 restore_panel() {
+  # Lo escribe el agente de la versión que se retira; la recuperada no lo actualizaría.
+  rm -f /etc/security/limits.d/90-dogpanel-sftp.conf
   local bk="$1" release staging failed=0
   set +e
   progress rollback

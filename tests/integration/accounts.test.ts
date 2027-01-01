@@ -278,12 +278,15 @@ describe('cuota de disco', () => {
     const siteId = ((await ok(carol, 'GET', '/sites')) as Array<{ id: string }>)[0]!.id;
     const chunk = 'x'.repeat(700 * 1024);
     await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/a.bin', content: chunk });
-    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: chunk });
-    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/c.bin', content: 'más' });
+    // La segunda ya no cabe: no se permite pasar la cuota ni una vez.
+    expect((await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: chunk })).statusCode).toBe(403);
+    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: 'x'.repeat(320 * 1024) });
+    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/c.bin', content: 'x'.repeat(10 * 1024) });
     expect(r.statusCode).toBe(403);
     expect(r.json().error.code).toBe('QUOTA_EXCEEDED');
     const o = (await ok(carol, 'GET', '/my/overview')) as { usage: { diskBytes: number } };
-    expect(o.usage.diskBytes).toBeGreaterThan(1024 * 1024);
+    expect(o.usage.diskBytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(o.usage.diskBytes).toBeGreaterThan(1000 * 1024);
   });
 });
 

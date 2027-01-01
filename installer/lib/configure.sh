@@ -579,12 +579,6 @@ repair_sites() {
     [[ -d "${dir}/logs" && ! -L "${dir}/logs" ]] || continue
     getent passwd "$user" >/dev/null || continue
     repair_site_ownership "$dir" "$user"
-    # Sitios anteriores: carpetas privadas nuevas (no se toca lo que ya exista).
-    local sub
-    for sub in deploy process; do
-      [[ -e "${dir}/${sub}" || -L "${dir}/${sub}" ]] || install -d -m 2700 -o "$user" -g "$user" "${dir}/${sub}" ||
-        warn "No se pudo crear ${dir}/${sub}"
-    done
     chown "root:${user}" "${dir}/logs"
     chmod 2750 "${dir}/logs"
     find "${dir}/logs" -mindepth 1 -maxdepth 1 -type l -delete

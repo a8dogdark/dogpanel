@@ -2,7 +2,7 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.3**. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); la actualización a la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
+> Estado: **1.0.4**. La actualización desde la 1.0.3 se probó en AlmaLinux 9.9 (SELinux *enforcing*) y Debian 13, y la instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04, todo en x86_64. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); y la de la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
@@ -14,7 +14,7 @@ Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Ng
 | Dominios y DNS | Cada usuario registra sus dominios, subdominios y alias (`/home/<usuario>/dominios/<dominio>/`); zonas DNS por cliente, publicadas con BIND si se instala |
 | Correo (opcional) | Buzones por dominio con cuota, IMAP/SMTP, antispam y DKIM (Postfix, Dovecot, Rspamd) |
 | SSL | Let's Encrypt (certbot, HTTP-01), renovación, certificados propios, estado y expiración |
-| Archivos | Explorador confinado a cada dominio: subir, descargar, editar, copiar, mover, renombrar, eliminar, permisos y descompresión de ZIP |
+| Archivos | Explorador confinado a cada dominio, desde su raíz: subida por fragmentos limitada solo por la cuota del plan y el disco, descargar, editar, copiar, mover, renombrar, eliminar, permisos y descompresión de ZIP |
 | Bases de datos | PostgreSQL y MariaDB/MySQL: bases, usuarios, permisos, importar y exportar; phpMyAdmin y Adminer opcionales |
 | SFTP | Cuentas enjauladas (chroot) por sitio, sin shell |
 | Backups | Archivos + BD, SHA-256, verificación, restauración, programación cron y retención |

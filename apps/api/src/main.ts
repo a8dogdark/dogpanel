@@ -5,6 +5,7 @@ import { buildApp } from './app.js';
 import { enforceUsage, upgradeSites } from './lib/hosting.js';
 import { reconcileTasks } from './lib/task-log.js';
 import { startScheduler } from './scheduler.js';
+import { resetReservations, storageTick, syncSftpGuard } from './lib/storage.js';
 
 async function main() {
   const config = loadConfig();
@@ -26,6 +27,7 @@ async function main() {
     ? startScheduler(db, agent, (m) => app.log.info(m), () => enforceUsage(app, (m) => app.log.info(m)), {
         paused: () => app.maintenance.isActive(),
         releaseFetch: config.releaseFetch,
+        everyMinute: () => storageTick(app),
       })
     : () => {};
   await app.listen({ host: config.host, port: config.port });
@@ -36,6 +38,8 @@ async function main() {
     for (let i = 0; i < 30; i++) {
       try {
         await agent.call('agent.ping', {});
+        await resetReservations(app);
+        await syncSftpGuard(app);
         await reconcileTasks(app, (m) => app.log.info(m));
         await upgradeSites(app, (m) => app.log.info(m));
         return;

@@ -36,12 +36,11 @@ describe('dominios registrados por cada usuario', () => {
     expect(await fs.readdir(ctx.agent.config.sitesRoot)).toEqual([]);
   });
 
-  it('el usuario registra su dominio y se crean public_html, deploy y process', async () => {
+  it('el usuario registra su dominio y un sitio estático solo crea public_html y logs', async () => {
     const r = await call(ana, 'POST', '/domains', { siteId: null, name: 'ejemplo.cl', kind: 'domain', type: 'static' });
     expect(r.statusCode, r.body).toBe(201);
     expect(r.json()).toMatchObject({ status: 'active', docRoot: 'public_html' });
-    for (const d of ['public_html', 'deploy', 'process']) expect((await fs.stat(path.join(sitesDir('ejemplo-cl'), d))).isDirectory()).toBe(true);
-    expect((await fs.stat(path.join(sitesDir('ejemplo-cl'), 'deploy'))).mode & 0o077).toBe(0);
+    expect((await fs.readdir(sitesDir('ejemplo-cl'))).sort()).toEqual(['logs', 'public_html']);
   });
 
   it('otra cuenta no puede registrar ese dominio ni ver sus archivos', async () => {
@@ -104,7 +103,7 @@ describe('dominios registrados por cada usuario', () => {
 
   it('los archivos quedan en la carpeta personal de la cuenta', async () => {
     expect(await fs.readlink(sitesDir('ejemplo-cl'))).toBe(home('ana', 'ejemplo.cl'));
-    expect((await fs.readdir(home('ana', 'ejemplo.cl'))).sort()).toEqual(expect.arrayContaining(['deploy', 'process', 'public_html']));
+    expect((await fs.readdir(home('ana', 'ejemplo.cl'))).sort()).toEqual(expect.arrayContaining(['logs', 'public_html']));
   });
 
   it('el administrador crea dos dominios independientes eligiendo el propietario', async () => {
