@@ -20,7 +20,10 @@ cp -a apps/web/dist "$STAGE/dist/web"
 rm -f "$STAGE"/dist/*/*.map
 cp -a database/migrations "$STAGE/database/"
 cp -a installer "$STAGE/installer"
-rm -rf "$STAGE/installer/scripts/package-release.sh" "$STAGE/installer/scripts/publish-metadata.sh" "$STAGE/installer/scripts/release-metadata.mjs"
+rm -rf "$STAGE/installer/scripts/package-release.sh" "$STAGE/installer/scripts/publish-metadata.sh" "$STAGE/installer/scripts/release-metadata.mjs" \
+  "$STAGE/installer/scripts/release-notes.mjs"
+# Copias sueltas del explorador de archivos («install copy.sh»): no son parte del programa.
+find "$STAGE/installer" -type f -name '* copy*' -delete
 cp -a docs "$STAGE/docs"
 cp README.md LICENSE .env.example "$STAGE/"
 printf '%s\n' "$VERSION" >"$STAGE/VERSION"

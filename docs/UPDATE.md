@@ -69,15 +69,27 @@ sudo systemctl start dogpanel-agent dogpanel-api
 <a id="publicar"></a>
 ## Publicar una versión nueva
 
-1. Haga los cambios de código y las migraciones (`database/migrations/NNN_nombre.sql`; no modifique las ya publicadas).
-2. Suba la versión en `package.json` y en `DOGPANEL_VERSION` (`packages/shared/src/index.ts`). Si no se puede saltar desde versiones muy antiguas, ajuste `dogpanel.minimumVersion` en `package.json`.
-3. Añada la entrada arriba en `CHANGELOG.md`.
-4. `pnpm test && pnpm release` genera `release/dogpanel-X.Y.Z.tar.gz`, su `.sha256` y `release/release.json`.
-5. Haga commit y push del código. En GitHub cree la release `vX.Y.Z` y adjunte **ese mismo** `.tar.gz`.
-6. `pnpm release:publish` descarga el paquete publicado, compara su SHA-256 y solo entonces escribe `release.json` en la raíz.
-7. Commit y push de `release.json` a `main`. A partir de ahí los servidores la detectan (hasta 6 horas, o con «Comprobar ahora»).
+GitHub genera el paquete, su SHA-256, la Release y `release.json` (`.github/workflows/release.yml`). No hace falta compilar ni adjuntar nada desde su equipo.
 
-No vuelva a generar el paquete entre los pasos 5 y 6: cambiaría su SHA-256. Las instalaciones **nuevas** compilan lo que haya en `main`, así que no suba a `main` trabajo a medias.
+1. Suba la versión en `package.json` y en `DOGPANEL_VERSION` (`packages/shared/src/index.ts`), y añada la entrada arriba en `CHANGELOG.md`. Si no se puede saltar desde versiones muy antiguas, ajuste `dogpanel.minimumVersion`. Las migraciones publicadas no se modifican.
+2. Commit y push a `main`. Esto ejecuta el CI, **no** publica nada.
+3. Con el CI en verde, cree el tag sobre ese commit y súbalo:
+
+```bash
+git tag v1.2.3 && git push origin v1.2.3
+```
+
+No cree la Release desde la web: el flujo la crea y se niega a sobrescribir una existente.
+
+El flujo comprueba que el tag coincide con la versión, está en `main` y es posterior a la anunciada; ejecuta tipos, lint, pruebas, navegador e instalador; prueba el paquete en x86_64 y ARM64; publica la Release solo con los archivos ya subidos y comprobados, y por último escribe `release.json` en `main`. A partir de ahí los paneles la detectan (hasta 6 horas, o con «Comprobar ahora»).
+
+**Si falla** antes de publicar, no queda ninguna Release. Corrija, y mueva el tag al commit nuevo:
+
+```bash
+git push origin :refs/tags/v1.2.3 && git tag -f v1.2.3 && git push origin v1.2.3
+```
+
+Si solo falla el último paso (`release.json`), use «Re-run failed jobs»: la Release ya publicada no se toca. Con la rama `main` protegida, permita que GitHub Actions haga push.
 
 La integridad se apoya en HTTPS y en el SHA-256 de `release.json`. Un SHA-256 **no es una firma digital**: los paquetes no van firmados, por lo que quien controle el repositorio controla las actualizaciones. Proteja la cuenta de GitHub con doble factor.
 

@@ -1,0 +1,205 @@
+name: Release
+
+# Solo los tags vX.Y.Z publican. Un push a main o un pull request no ejecutan este flujo.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+# Una publicación cada vez: dos tags seguidos no compiten por release.json.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Comprobar y empaquetar
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Comprobar el tag
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          die() { echo "::error::$*"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "El tag ${TAG} no tiene el formato vX.Y.Z"
+          version="${TAG#v}"
+          declared="$(node -p 'require("./package.json").version')"
+          [[ "$declared" == "$version" ]] || die "El tag ${TAG} no coincide con la versión de package.json (${declared})"
+          git fetch --quiet origin main
+          git merge-base --is-ancestor HEAD origin/main || die "El commit del tag no está en main"
+          if git cat-file -e origin/main:release.json 2>/dev/null; then
+            published="$(git show origin/main:release.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+            [[ "$published" != "$version" && "$(printf '%s\n%s\n' "$published" "$version" | sort -V | tail -n1)" == "$version" ]] ||
+              die "La versión ${version} no es posterior a la ya anunciada (${published})"
+          fi
+          existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name')"
+          ! grep -qxF "$TAG" <<<"$existing" || die "Ya existe una Release para ${TAG}; no se sobrescribe"
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm shellcheck
+      - run: bash tests/installer/lib.test.sh
+      - run: bash tests/installer/update.test.sh
+      - run: pnpm audit --prod --audit-level high
+      - name: E2E (Playwright)
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/ms-playwright"
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
+      - name: Generar el paquete y las notas
+        run: |
+          pnpm release
+          node installer/scripts/release-notes.mjs release/release.json >release/notas.md
+      - name: Validar el paquete como lo hará un servidor
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          package="$PWD/release/dogpanel-${version}.tar.gz"
+          (cd release && sha256sum -c "dogpanel-${version}.tar.gz.sha256")
+          DP_LOG_FILE=/dev/null bash -c '. installer/self-update.sh; validate_package "$1" "$2"' _ "$package" "$version"
+          mkdir "$RUNNER_TEMP/pkg"
+          tar -xzf "$package" -C "$RUNNER_TEMP/pkg"
+          [[ "$(cat "$RUNNER_TEMP/pkg/dogpanel-${version}/VERSION")" == "$version" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dogpanel-release
+          path: |
+            release/dogpanel-*.tar.gz
+            release/dogpanel-*.tar.gz.sha256
+            release/release.json
+            release/notas.md
+          if-no-files-found: error
+
+  arm64:
+    name: Comprobar en ARM64
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - uses: actions/download-artifact@v4
+        with:
+          name: dogpanel-release
+          path: release
+      - name: Ejecutar el paquete publicado en ARM64
+        run: |
+          [[ "$(uname -m)" == "aarch64" ]]
+          version="${GITHUB_REF_NAME#v}"
+          (cd release && sha256sum -c "dogpanel-${version}.tar.gz.sha256")
+          mkdir "$RUNNER_TEMP/pkg"
+          tar -xzf "release/dogpanel-${version}.tar.gz" -C "$RUNNER_TEMP/pkg"
+          minimum="$(node -p 'require("./release/release.json").minimumVersion')"
+          # Fuera del repositorio y sin node_modules: lo mismo que hace self-update.sh antes de actualizar.
+          cd "$RUNNER_TEMP/pkg/dogpanel-${version}"
+          node dist/api/cli.mjs release-verify "$GITHUB_WORKSPACE/release/release.json" "$minimum" "$version"
+
+  publish:
+    name: Publicar la Release
+    needs: [build, arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dogpanel-release
+          path: release
+      - name: Crear la Release con sus archivos
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          package="dogpanel-${version}.tar.gz"
+          (cd release && sha256sum -c "${package}.sha256")
+          existing="$(gh api "repos/${GH_REPO}/releases" --paginate --jq '.[].tag_name')"
+          if grep -qxF "$TAG" <<<"$existing"; then
+            echo "::error::Ya existe una Release (o un borrador) para ${TAG}; no se sobrescribe"
+            exit 1
+          fi
+          # Se crea como borrador y solo se hace pública con los archivos ya subidos y comprobados.
+          # Si algo falla antes, se borra el borrador de esta ejecución; nunca una Release publicada.
+          discard() {
+            [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" != "true" ]] || gh release delete "$TAG" --yes
+          }
+          trap discard EXIT
+          gh release create "$TAG" "release/${package}" "release/${package}.sha256" \
+            --verify-tag --draft --title "DOGPANEL ${version}" --notes-file release/notas.md
+          gh release download "$TAG" --dir uploaded
+          cmp "release/${package}" "uploaded/${package}"
+          cmp "release/${package}.sha256" "uploaded/${package}.sha256"
+          gh release edit "$TAG" --draft=false --latest
+          trap - EXIT
+
+  announce:
+    name: Anunciar a los paneles (release.json)
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: dogpanel-release
+          path: release
+      - name: Actualizar release.json en main
+        run: |
+          git fetch --quiet origin main
+          rm -f release.json
+          if git cat-file -e origin/main:release.json 2>/dev/null; then
+            git show origin/main:release.json >release.json
+            if cmp -s release.json release/release.json; then
+              echo "Esta versión ya está anunciada."
+              exit 0
+            fi
+          fi
+          # publish-metadata.sh descarga el paquete publicado y compara su SHA-256 antes de escribir.
+          for attempt in 1 2 3 4 5; do
+            bash installer/scripts/publish-metadata.sh && break
+            [[ "$attempt" != 5 ]] || exit 1
+            sleep 15
+          done
+          cp release.json "$RUNNER_TEMP/release.json"
+          git checkout --quiet --force -B announce origin/main
+          cp "$RUNNER_TEMP/release.json" release.json
+          git add release.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet -m "Metadatos de DOGPANEL ${GITHUB_REF_NAME#v}"
+          for attempt in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --quiet --rebase origin main
+          done
+          echo "::error::No se pudo subir release.json a main (¿rama protegida?)"
+          exit 1
