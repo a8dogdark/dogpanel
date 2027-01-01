@@ -2,11 +2,25 @@
   "schema": 1,
   "name": "DOGPANEL",
   "id": "dogpanel",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minimumVersion": "1.0.0",
-  "publishedAt": "2027-01-01T03:57:13.785Z",
-  "description": "Al crear un sitio solo se ofrece lo que permite el plan y está instalado en el servidor.",
+  "publishedAt": "2027-01-01T16:41:55.040Z",
+  "description": "Subidas limitadas por la cuota del plan y no por un tope fijo, carpetas mínimas por sitio y confirmación al actualizar.",
   "changelog": [
+    {
+      "version": "1.0.4",
+      "date": "2027-01-01",
+      "changes": [
+        "Subida de archivos por fragmentos, sin tope fijo: el límite es el espacio libre de la cuota del plan y del disco. Se reanuda y muestra el progreso de cada archivo.",
+        "Las subidas, extracciones y copias simultáneas apartan su espacio y no pueden superar la cuota.",
+        "Durante las sesiones SFTP se aplica la cuota del plan.",
+        "Los ZIP se miden antes de extraerlos (admite ZIP64); descargar archivos grandes ya no tiene tope.",
+        "El administrador de archivos se abre en la raíz del sitio y recuerda la carpeta al recargar.",
+        "Cada sitio nuevo crea solo las carpetas que usa; no se borra ninguna existente.",
+        "Al actualizar desde el panel se confirma que la versión nueva quedó instalada.",
+        "Los límites de PHP de los planes no cambian."
+      ]
+    },
     {
       "version": "1.0.3",
       "date": "2027-01-01",
@@ -51,9 +65,9 @@
     }
   ],
   "package": {
-    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.3/dogpanel-1.0.3.tar.gz",
-    "sha256": "b5c3cf3122a95eb943cdfc34732065c28f28742de2ddd2fcf84b8a77b6eab66e",
-    "size": 1374191
+    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.4/dogpanel-1.0.4.tar.gz",
+    "sha256": "b48bca52905c83eb3150338a1a7831a182c81e0ea139cae3bf992d6005b82de8",
+    "size": 1383489
   },
   "requirements": {
     "node": "20.11.0",
