@@ -2,11 +2,22 @@
   "schema": 1,
   "name": "DOGPANEL",
   "id": "dogpanel",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minimumVersion": "1.0.0",
-  "publishedAt": "2027-01-01T02:58:53.902Z",
-  "description": "Cada usuario administra sus propios dominios, con sus archivos en su carpeta personal.",
+  "publishedAt": "2027-01-01T03:57:13.785Z",
+  "description": "Al crear un sitio solo se ofrece lo que permite el plan y está instalado en el servidor.",
   "changelog": [
+    {
+      "version": "1.0.3",
+      "date": "2027-01-01",
+      "changes": [
+        "El cliente elige tecnología, versión y servidor web (Nginx o Apache) desde «Sitios web» y «Dominios».",
+        "«Dominios» permite también Node.js, Python y ASP.NET.",
+        "Al crear un sitio se puede pedir una base de datos y un certificado SSL.",
+        "La API rechaza tecnologías y versiones que no estén en el plan o no estén instaladas.",
+        "Sin usuarios no se puede crear un sitio, y el panel lo explica."
+      ]
+    },
     {
       "version": "1.0.2",
       "date": "2026-12-31",
@@ -40,9 +51,9 @@
     }
   ],
   "package": {
-    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.2/dogpanel-1.0.2.tar.gz",
-    "sha256": "ec01c5ad6c5be8b8902786937eeecb295a68091831d56af32e521d0d5e88b0fd",
-    "size": 1371633
+    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.3/dogpanel-1.0.3.tar.gz",
+    "sha256": "b5c3cf3122a95eb943cdfc34732065c28f28742de2ddd2fcf84b8a77b6eab66e",
+    "size": 1374191
   },
   "requirements": {
     "node": "20.11.0",
