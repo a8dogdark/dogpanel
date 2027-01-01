@@ -96,11 +96,7 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
   const runtime = SITE_TYPE_INFO[spec.type].runtime;
   // tmp/: sesiones y temporales de PHP, HOME de las aplicaciones y del Apache propio.
   if (runtime === 'php' || runtime === 'process' || spec.webServer === 'apache') await ensureSiteFolder(ctx, spec.slug, 'tmp', 0o2770);
-  // app/ o deploy/<proyecto>: desde donde se ejecuta la aplicación. deploy/ es privada.
-  const fromDeploy = runtime === 'process' && (spec.appDir ?? 'app').startsWith('deploy/');
-  if (runtime === 'process' && !fromDeploy) await ensureSiteFolder(ctx, spec.slug, 'app', 0o2750);
-  // Un sitio React se compila desde deploy/<proyecto> y se publica en public_html.
-  if (fromDeploy || spec.type === 'react') await ensureSiteFolder(ctx, spec.slug, 'deploy', 0o2700);
+  // La carpeta de la aplicación o del proyecto la crea el usuario, con el nombre que quiera.
   if (spec.ssl) await ensureDir(path.join(dir, 'acme/.well-known/acme-challenge'), 0o755);
   await secureSiteLogs(ctx, spec.slug, [
     ...(runtime === 'process' ? ['app.log'] : runtime === 'php' ? ['php-error.log'] : []),
@@ -231,6 +227,8 @@ async function applyAppUnit(ctx: Ctx, spec: SiteSpec, user: string, dir: string)
   await syncNetguard(ctx);
   if (spec.enabled) {
     await ctx.exec.run('systemctl', ['enable', appUnitName(spec.slug)], { mutating: true, allowFailure: true });
+    // Sin la carpeta todavía no hay nada que arrancar: se inicia desde el panel cuando exista.
+    if (!(await exists(path.join(dir, spec.appDir ?? 'app')))) return { started: false };
     // Puede fallar si aún no se subió el código: no es un error fatal.
     const r = await ctx.exec.run('systemctl', ['restart', appUnitName(spec.slug)], { mutating: true, allowFailure: true });
     return { started: r.code === 0, dryRun: r.dryRun };
@@ -524,8 +522,13 @@ export async function appControl(ctx: Ctx, p: { slug: string; action: 'start' | 
   if (!(await exists(unitFile))) throw new AgentError('APP_NOT_FOUND', 'El sitio no tiene una aplicación de proceso configurada');
   let dotnet = false;
   if (p.action === 'start' || p.action === 'restart') {
-    const m = /^# dp-dotnet: (\d+) (\S+)$/m.exec((await readIfExists(unitFile)) ?? '');
-    if (m) await checkDotnetTarget(ctx, p.slug, m[1]!, m[2]!, /^# dp-appdir: (\S+)$/m.exec((await readIfExists(unitFile)) ?? '')?.[1]);
+    const text = (await readIfExists(unitFile)) ?? '';
+    const appDir = /^# dp-appdir: (\S+)$/m.exec(text)?.[1];
+    if (appDir && !(await exists(path.join(ctx.siteDir(p.slug), appDir)))) {
+      throw new AgentError('APP_DIR', `La carpeta ${appDir}/ no existe: créela en «Archivos» y suba la aplicación`);
+    }
+    const m = /^# dp-dotnet: (\d+) (\S+)$/m.exec(text);
+    if (m) await checkDotnetTarget(ctx, p.slug, m[1]!, m[2]!, appDir);
     dotnet = Boolean(m);
   }
   if (p.action !== 'status') {
@@ -602,9 +605,9 @@ export async function appInstall(ctx: Ctx, p: { slug: string; runtime: 'node' | 
   return { installed: true, dryRun: r.dryRun, output: r.output };
 }
 
-/** Compila un proyecto de deploy/ (React, Vite…) y publica los archivos estáticos generados. */
-export async function appBuild(ctx: Ctx, p: { slug: string; project: string; docRoot: string } & BuildLimits) {
-  const from = `deploy/${p.project}`;
+/** Compila un proyecto (React, Vite…) y publica los archivos estáticos generados. */
+export async function appBuild(ctx: Ctx, p: { slug: string; dir: string; docRoot: string } & BuildLimits) {
+  const from = p.dir;
   let build: unknown;
   try {
     // Se lee con el usuario del sitio: un enlace no permite leer archivos ajenos.

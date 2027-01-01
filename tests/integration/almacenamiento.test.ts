@@ -190,17 +190,42 @@ describe('carpetas según el tipo de sitio', () => {
   it.each([
     ['static', {}, ['logs', 'public_html']],
     ['php', {}, ['logs', 'public_html', 'tmp']],
-    ['react', {}, ['deploy', 'logs', 'public_html']],
-    ['node', { appCommand: 'node server.js' }, ['app', 'logs', 'public_html', 'tmp']],
-    ['python', { appCommand: 'venv/bin/gunicorn app:app' }, ['app', 'logs', 'public_html', 'tmp']],
-    ['aspnet', { appCommand: 'dotnet Web.dll', dotnetVersion: '8' }, ['app', 'logs', 'public_html', 'tmp']],
-    ['node', { appCommand: 'node server.js', appDir: 'deploy/api' }, ['deploy', 'logs', 'public_html', 'tmp']],
+    ['react', {}, ['logs', 'public_html']],
+    ['laravel', {}, ['logs', 'public_html', 'tmp']],
+    ['node', { appCommand: 'node server.js', appDir: 'mi-tienda' }, ['logs', 'public_html', 'tmp']],
+    ['node', { appCommand: 'node server.js' }, ['logs', 'public_html', 'tmp']],
+    ['python', { appCommand: 'venv/bin/gunicorn app:app' }, ['logs', 'public_html', 'tmp']],
+    ['aspnet', { appCommand: 'dotnet Web.dll', dotnetVersion: '8' }, ['logs', 'public_html', 'tmp']],
+    ['node', { appCommand: 'node server.js', appDir: 'deploy/api' }, ['logs', 'public_html', 'tmp']],
   ])('%s %o', async (type, extra, expected) => {
-    const domain = `${type}${Object.keys(extra).length}.carpetas.test`;
+    const domain = `${type}${'appDir' in extra ? extra.appDir.replace(/\W/g, '') : ''}.carpetas.test`;
     const owner = (await ctx.db.query<{ id: string }>("SELECT a.id FROM accounts a JOIN users u ON u.id = a.user_id WHERE u.username = 'ilimitado'")).rows[0]!.id;
-    const r = await call(admin, 'POST', '/sites', { domain, type, accountId: owner, ...(type === 'php' ? { phpVersion: '8.3' } : {}), ...(['node', 'python', 'aspnet'].includes(type) ? { appPort: 13000 + Math.floor(Math.random() * 1000) } : {}), ...extra });
+    const r = await call(admin, 'POST', '/sites', { domain, type, accountId: owner, ...(['php', 'laravel'].includes(type) ? { phpVersion: '8.3' } : {}), ...(['node', 'python', 'aspnet'].includes(type) ? { appPort: 13000 + Math.floor(Math.random() * 1000) } : {}), ...extra });
     expect(r.statusCode, r.body).toBe(201);
     const slug = (await ctx.db.query<{ slug: string }>('SELECT slug FROM sites WHERE domain = $1', [domain])).rows[0]!.slug;
     expect((await fs.readdir(path.join(ctx.agent.config.sitesRoot, slug))).sort()).toEqual(expected);
+  });
+});
+
+describe('carpetas propias del usuario', () => {
+  it('crea la que quiera, la aplicación usa esa ruta y avisa si todavía no existe', async () => {
+    const owner = (await ctx.db.query<{ id: string }>("SELECT a.id FROM accounts a JOIN users u ON u.id = a.user_id WHERE u.username = 'ilimitado'")).rows[0]!.id;
+    const r = await call(admin, 'POST', '/sites', { domain: 'propia.carpetas.test', type: 'node', appCommand: 'node server.js', appDir: 'Mi_Servidor.v2', appPort: 14999, accountId: owner });
+    expect(r.statusCode, r.body).toBe(201);
+    const { id, slug } = r.json() as { id: string; slug: string };
+    const unit = () => fs.readFile(path.join(ctx.agent.config.sandboxDir, 'etc/systemd/system', `dogpanel-app-${slug}.service`), 'utf8');
+    expect(await unit()).toMatch(/WorkingDirectory=.*\/Mi_Servidor\.v2\n/);
+
+    const early = await call(admin, 'POST', `/sites/${id}/app/start`);
+    expect(early.statusCode).toBeGreaterThanOrEqual(400);
+    expect(early.json().error.message).toContain('Mi_Servidor.v2/ no existe');
+
+    for (const name of ['Mi_Servidor.v2', 'app', 'deploy', 'cualquier-nombre']) {
+      expect((await call(full.s, 'POST', '/files/mkdir', { siteId: id, path: name })).statusCode, name).toBe(200);
+    }
+    expect((await call(admin, 'POST', `/sites/${id}/app/start`)).statusCode).toBe(200);
+    for (const appDir of ['public_html', 'public', 'logs', 'tmp/x', '../x', 'con espacio']) {
+      expect((await call(admin, 'PATCH', `/sites/${id}`, { appDir })).statusCode, appDir).toBe(422);
+    }
   });
 });

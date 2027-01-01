@@ -59,7 +59,7 @@ export interface SiteDTO {
   phpVersion: string | null;
   appPort: number | null;
   appCommand: string | null;
-  /** app o deploy/<proyecto>. */
+  /** Carpeta de la aplicación, relativa a la raíz del sitio. */
   appDir: string;
   proxyTarget: string | null;
   enabled: boolean;

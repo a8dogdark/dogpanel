@@ -14,10 +14,10 @@
 | HTML estático | `public_html` | Suba los archivos a `public_html/` |
 | React / SPA | `public_html` | `npm run build` local y suba `dist/` a `public_html/` (las rutas caen en `index.html`) |
 | PHP | `public_html` | Suba a `public_html/`; pool PHP-FPM propio |
-| Laravel | `app/public` | Suba el proyecto a `app/`, configure `.env`; tarea cron `php artisan schedule:run` cada minuto |
+| Laravel | `public_html/public` | Suba el proyecto a `public_html/`, configure `.env`; tarea cron `php artisan schedule:run` cada minuto |
 | WordPress | `public` | "Instalar WordPress" en Aplicaciones + BD MariaDB + usuario con permisos "todos" |
-| Node.js | `public` (estáticos opcionales) | Código en `app/`, escuchar en `127.0.0.1:$PORT`; Aplicaciones → Reiniciar |
-| Python | `public` | Entorno virtual en `app/venv`; comando ej. `venv/bin/gunicorn -b 127.0.0.1:8001 app:app` (use el puerto configurado) |
+| Node.js | `public_html` | Código en su carpeta de aplicación, escuchar en `127.0.0.1:$PORT`; Aplicaciones → Reiniciar |
+| Python | `public_html` | Entorno virtual en `venv/` dentro de la carpeta de la aplicación; comando ej. `venv/bin/gunicorn -b 127.0.0.1:8001 app:app` (use el puerto configurado) |
 | Proxy inverso | — | Destino `http://127.0.0.1:PUERTO` de un servicio existente |
 
 Cada dominio vive en `/home/<usuario>/dominios/<dominio>/` (`/var/www/dogpanel/<slug>` es un enlace). Solo se crean las carpetas que el sitio usa; `public_html/` es la única pública:
@@ -25,9 +25,11 @@ Cada dominio vive en `/home/<usuario>/dominios/<dominio>/` (`/var/www/dogpanel/<
 | Tipo | Carpetas al crear |
 |---|---|
 | HTML estático, proxy | `public_html`, `logs` |
-| React / SPA | `public_html`, `logs`, `deploy` |
+| React / SPA | `public_html`, `logs` |
 | PHP, Laravel, WordPress | `public_html`, `logs`, `tmp` |
-| Node.js, Python, ASP.NET | `public_html`, `logs`, `tmp`, `app` (o `deploy` si la aplicación se ejecuta desde ahí) |
+| Node.js, Python, ASP.NET | `public_html`, `logs`, `tmp` |
+
+No se crean `app` ni `deploy`: cada usuario crea en «Archivos» las carpetas de sus proyectos, con el nombre que quiera, y las indica en «Carpeta de la aplicación» o en «Compilar y publicar».
 
 `acme` aparece al pedir un certificado, `backups` al exportar una base de datos y `tmp` al compilar o programar una tarea. Las carpetas de dominios anteriores no se borran. Con Apache se crea además `tmp`.
 
@@ -55,11 +57,11 @@ Cree la base, cree un usuario (contraseña generada que se muestra **una vez**) 
 
 ## SFTP
 
-Cree una cuenta por persona. El usuario ve la carpeta de su sitio y puede escribir en `public_html/` y `app/`. Conexión: `sftp usuario@servidor` (puerto 22). Para bloquear temporalmente: "Bloquear".
+Cree una cuenta por persona. El usuario ve la carpeta de su sitio y puede escribir en `public_html/` y en las carpetas que usted cree. Conexión: `sftp usuario@servidor` (puerto 22). Para bloquear temporalmente: "Bloquear".
 
 ## Cron
 
-Expresión de 5 campos (o `@daily`, `@hourly`…). El comando se ejecuta en `app/` (o la carpeta del sitio) como el usuario del sitio. "Historial" muestra cada ejecución con su código de salida y salida.
+Expresión de 5 campos (o `@daily`, `@hourly`…). El comando se ejecuta en la carpeta de la aplicación (en su defecto, `app/` si existe o la carpeta del sitio) como el usuario del sitio. "Historial" muestra cada ejecución con su código de salida y salida.
 
 ## Monitorización
 

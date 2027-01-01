@@ -50,7 +50,7 @@ export const emptyForm = (): SiteForm => ({
   phpVersion: '',
   appPort: '3000',
   appCommand: 'node server.js',
-  appDir: 'app',
+  appDir: '',
   proxyTarget: 'http://127.0.0.1:8080',
   forceHttps: true,
   webServer: 'nginx',
@@ -70,7 +70,7 @@ export function toPayload(f: SiteForm, includeDomain: boolean) {
     phpVersion: rt === 'php' ? f.phpVersion || null : undefined,
     appPort: rt === 'process' ? Number(f.appPort) : undefined,
     appCommand: rt === 'process' ? f.appCommand.trim() : undefined,
-    appDir: rt === 'process' ? f.appDir.trim() || 'app' : undefined,
+    appDir: rt === 'process' ? f.appDir.trim() || undefined : undefined,
     proxyTarget: rt === 'proxy' ? f.proxyTarget.trim() : undefined,
     forceHttps: f.forceHttps,
     webServer: usesWebServer(f.type) ? f.webServer : undefined,
@@ -219,10 +219,10 @@ export function SiteFields({ f, set, creating, options, withDomain = true }: { f
               {(id) => <Input id={id} type="number" min={1024} max={65535} value={f.appPort} onChange={(e) => set({ appPort: e.target.value })} />}
             </Field>
           )}
-          <Field label="Carpeta de la aplicación" hint="Privada: app o deploy/mi-proyecto.">
-            {(id) => <Input id={id} value={f.appDir} onChange={(e) => set({ appDir: e.target.value })} className="mono" />}
+          <Field label="Carpeta de la aplicación" hint="El nombre que quiera (sin espacios). Créela en «Archivos» y suba ahí el código.">
+            {(id) => <Input id={id} value={f.appDir} onChange={(e) => set({ appDir: e.target.value })} className="mono" placeholder="mi-proyecto" required />}
           </Field>
-          <Field label="Comando de inicio" hint={f.type === 'aspnet' ? 'DLL publicada, subida a app/. Ej.: dotnet MiApp.dll' : 'Se ejecuta en la carpeta de la aplicación como usuario del sitio. Ej.: npm start, gunicorn app:app'}>
+          <Field label="Comando de inicio" hint={f.type === 'aspnet' ? 'DLL publicada, subida a la carpeta de la aplicación. Ej.: dotnet MiApp.dll' : 'Se ejecuta en la carpeta de la aplicación como usuario del sitio. Ej.: npm start, gunicorn app:app'}>
             {(id) => <Input id={id} value={f.appCommand} onChange={(e) => set({ appCommand: e.target.value })} className="mono" />}
           </Field>
         </div>
@@ -641,16 +641,16 @@ export function SitesPage() {
 // ───────────── Aplicaciones ─────────────
 
 const GUIDES: Record<string, string> = {
-  node: 'Suba el código a app/ o a deploy/proyecto (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
-  python: 'Cree un entorno virtual en app/venv e indique el comando (ej.: venv/bin/gunicorn -b 127.0.0.1:$PORT app:app → use el puerto configurado).',
-  aspnet: 'Publique con «dotnet publish -c Release», suba el resultado a app/ (SFTP o Archivos) y use «Reiniciar».',
-  react: 'Suba el proyecto a deploy/nombre y use «Compilar y publicar»: el resultado (dist/ o build/) se copia a public_html/.',
+  node: 'Cree la carpeta de la aplicación y suba ahí el código (SFTP o Archivos), instale dependencias y use «Reiniciar». La app debe escuchar en 127.0.0.1:$PORT.',
+  python: 'Cree un entorno virtual en la carpeta venv de su aplicación («Instalar dependencias» lo hace) e indique el comando (ej.: venv/bin/gunicorn -b 127.0.0.1:$PORT app:app → use el puerto configurado).',
+  aspnet: 'Publique con «dotnet publish -c Release», suba el resultado a la carpeta de la aplicación (SFTP o Archivos) y use «Reiniciar».',
+  react: 'Suba el proyecto a una carpeta propia y use «Compilar y publicar»: el resultado (dist/ o build/) se copia a public_html/.',
   php: 'Suba los archivos a la carpeta pública del dominio. Cada sitio tiene su propio pool PHP-FPM con open_basedir.',
-  laravel: 'Suba el proyecto a app/. El document root es app/public. Configure .env y ejecute las migraciones con una tarea cron puntual o por SSH.',
+  laravel: 'Suba el proyecto a public_html/. El document root es public_html/public (app/public en los sitios anteriores). Configure .env y ejecute las migraciones con una tarea cron puntual o por SSH.',
   wordpress: 'Instale WordPress desde el Instalador de aplicaciones: crea la base de datos y el usuario administrador.',
 };
 
-/** Compila un proyecto de deploy/ y copia el resultado a la carpeta pública. */
+/** Compila un proyecto de la carpeta indicada y copia el resultado a la carpeta pública. */
 function PublishProject({ s }: { s: SiteDTO }) {
   const [project, setProject] = useState('');
   const { run, busy } = useAction();
@@ -663,7 +663,7 @@ function PublishProject({ s }: { s: SiteDTO }) {
         void run(
           'publish',
           async () => {
-            const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/publish`, { project: project.trim() });
+            const { taskId } = await api.post<{ taskId: string }>(`/sites/${s.id}/publish`, { dir: project.trim().replace(/^\/+|\/+$/g, '') });
             openConsole(taskId);
             const t = await waitForTask(taskId);
             if (t.status === 'failed') throw new Error(t.error ?? 'Falló la compilación');
@@ -672,8 +672,8 @@ function PublishProject({ s }: { s: SiteDTO }) {
         );
       }}
     >
-      <span className="mono small">deploy/</span>
-      <Input aria-label="Proyecto en deploy" value={project} onChange={(e) => setProject(e.target.value)} placeholder="mi-proyecto" required className="input--sm" style={{ width: 200 }} />
+      <span className="mono small">/</span>
+      <Input aria-label="Carpeta del proyecto" value={project} onChange={(e) => setProject(e.target.value)} placeholder="mi-proyecto" required className="input--sm" style={{ width: 200 }} />
       <Button size="sm" type="submit" icon="upload" loading={busy === 'publish'}>
         Compilar y publicar
       </Button>
@@ -751,7 +751,7 @@ function AppRow({ s }: { s: SiteDTO }) {
               </>
             )}
             <Link className="btn btn--sm" to={can('logs:read') ? `/logs?source=site:${s.slug}:app` : `/files?site=${s.id}`}>
-              {can('logs:read') ? 'Log de la app' : 'Archivos (app/ y logs/app.log)'}
+              {can('logs:read') ? 'Log de la app' : `Archivos (${s.appDir}/ y logs/app.log)`}
             </Link>
           </div>
         </div>
@@ -768,7 +768,7 @@ function AppRow({ s }: { s: SiteDTO }) {
 
 export function AppsPage() {
   const q = useQuery<SiteDTO[]>('/sites');
-  // Los dominios estáticos también salen: desde aquí se publica un proyecto de deploy/.
+  // Los dominios estáticos también salen: desde aquí se compila y publica un proyecto.
   const apps = (q.data ?? []).filter((s) => s.type !== 'proxy');
   return (
     <div className="stack">

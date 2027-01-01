@@ -11,6 +11,6 @@ export * from './agent-protocol.js';
 export * from './format.js';
 export * from './api-types.js';
 
-export const DOGPANEL_VERSION = '1.0.4';
+export const DOGPANEL_VERSION = '1.0.5';
 export * from './updates.js';
 export * from './release.js';

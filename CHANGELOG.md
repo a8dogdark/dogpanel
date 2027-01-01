@@ -3,6 +3,15 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.5 - 2027-01-01
+
+Los sitios nuevos ya no crean las carpetas app ni deploy: el usuario elige los nombres de sus proyectos.
+
+- Al crear un dominio no se crean automáticamente `app/` ni `deploy/`. Las carpetas de sitios existentes no cambian.
+- Node.js, Python y ASP.NET se ejecutan desde la carpeta que indique el usuario, con el nombre que quiera.
+- «Compilar y publicar» admite cualquier carpeta del sitio.
+- Los sitios Laravel nuevos usan `public_html/public` como carpeta pública.
+
 ## 1.0.4 - 2027-01-01
 
 Subidas limitadas por la cuota del plan y no por un tope fijo, carpetas mínimas por sitio y confirmación al actualizar.

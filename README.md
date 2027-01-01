@@ -2,7 +2,7 @@
 
 Panel de administración para servidores VPS Linux: sitios web, aplicaciones, Nginx, bases de datos, archivos, SSL, SFTP, backups, cron, logs, seguridad, servicios y software, desde una interfaz web propia, accesible por **HTTPS directamente con la IP del servidor**.
 
-> Estado: **1.0.4**. La actualización desde la 1.0.3 se probó en AlmaLinux 9.9 (SELinux *enforcing*) y Debian 13, y la instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04, todo en x86_64. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); y la de la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
+> Estado: **1.0.5**. La actualización desde la 1.0.3 se probó en AlmaLinux 9.9 (SELinux *enforcing*) y Debian 13, y la instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04, todo en x86_64. La instalación completa de la 1.0.2 se probó en AlmaLinux 9 y 10 **aarch64 emulado** (procesador Cortex-A72, el de la Raspberry Pi 4); y la de la 1.0.3, en AlmaLinux 9 x86_64. Las versiones anteriores se probaron en x86_64 con Debian 13, Ubuntu 24.04 y AlmaLinux 8, 9 y 10. **No** probado en hardware Raspberry Pi, ni en un servidor público (Let's Encrypt y la entrega de correo en internet). Cubre las funciones habituales de un hosting, pero **no es equivalente a cPanel**. Uso y límites: [docs/HOSTING.md](docs/HOSTING.md).
 
 ## Características
 
@@ -120,7 +120,7 @@ Con `firewalld` activo, el instalador abre el puerto del panel y, si publica la 
 
 1. Instale «.NET 8» o «.NET 10» en **Software**.
 2. Publique su aplicación en su equipo: `dotnet publish -c Release`. **DOGPANEL no compila aplicaciones: ejecuta el resultado publicado.**
-3. Cree un sitio «ASP.NET (.NET)», suba el contenido publicado a `app/` y use el comando `dotnet MiApp.dll`.
+3. Cree un sitio «ASP.NET (.NET)», suba el contenido publicado a la carpeta de la aplicación (la que usted elija) y use el comando `dotnet MiApp.dll`.
 
 Los planes de clientes **no incluyen ASP.NET** hasta que el administrador lo marca en **Planes**.
 

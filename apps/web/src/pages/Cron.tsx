@@ -51,7 +51,7 @@ function JobForm({ job, sites, onClose, onDone }: { job: CronJobDTO | null; site
     <Modal title={job ? 'Editar tarea' : 'Nueva tarea cron'} onClose={onClose}>
       <form onSubmit={submit}>
         {!job && (
-          <Field label="Sitio" hint={site ? `Se ejecuta como ${site.systemUser} en ${site.rootPath}/app` : undefined}>
+          <Field label="Sitio" hint={site ? `Se ejecuta como ${site.systemUser} en ${site.rootPath}${['node', 'python', 'aspnet'].includes(site.type) ? `/${site.appDir}` : ''}` : undefined}>
             {(id) => (
               <Select id={id} value={siteId} onChange={(e) => setSiteId(e.target.value)}>
                 {sites.map((s) => (

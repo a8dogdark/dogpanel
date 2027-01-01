@@ -39,7 +39,7 @@ import { actor, buildSpec, getSite, router, scopeOf, siteFor, SITE_COLS, siteDTO
 
 const publicDocRoot = docRootSchema.refine((p) => !isPrivateDocRoot(p), 'deploy/ y process/ son privadas: no pueden publicarse');
 
-/** Un cliente solo publica public_html (Laravel, además, app/public por su propia estructura). */
+/** Un cliente solo publica public_html (y app/public en los Laravel creados antes de la 1.0.5). */
 function ensureClientDocRoot(type: SiteType, docRoot: string): void {
   const top = docRoot.split('/').filter((s) => s && s !== '.').join('/');
   if (top === 'public_html' || top.startsWith('public_html/') || (type === 'laravel' && top === 'app/public')) return;
@@ -297,8 +297,8 @@ export async function siteRoutes(app: FastifyInstance) {
       if (rt === 'process') await enforceLimit(db, scope, 'apps');
       await ensureDiskAvailable(app, scope);
       // El puerto lo asigna el servidor: un cliente no puede elegir el de otro servicio.
-      // La carpeta pública de un dominio propio es public_html (Laravel: app/public).
-      const input = { ...b, docRoot: b.docRoot ?? (b.type === 'laravel' ? 'app/public' : 'public_html') };
+      // La carpeta pública de un dominio propio es public_html (Laravel: public_html/public).
+      const input = { ...b, docRoot: b.docRoot ?? (b.type === 'laravel' ? 'public_html/public' : 'public_html') };
       return createSite(req, rt === 'process' ? { ...input, appPort: await freeAppPort() } : input, scope, parent, true);
     });
   }
@@ -526,21 +526,24 @@ export async function siteRoutes(app: FastifyInstance) {
     return { taskId };
   });
 
-  /** Compila deploy/<proyecto> (React, Vite…) y publica el resultado en la carpeta pública. */
+  /** Compila un proyecto (React, Vite…) de la carpeta que indique el usuario y publica el resultado. */
   r.post('/sites/:id/publish', 'apps:control', async (req) => {
     const s = await siteFor(db, req, uuidParam(req));
     const rt = SITE_TYPE_INFO[s.type].runtime;
     if (rt !== 'nginx' && rt !== 'php') throw badRequest('La publicación de archivos estáticos no aplica a este tipo de sitio');
-    const { project } = parse(z.object({ project: projectNameSchema }), req.body);
+    // `project` es la forma anterior: un proyecto dentro de deploy/.
+    const body = parse(z.object({ dir: appDirSchema.optional(), project: projectNameSchema.optional() }), req.body);
+    const dir = body.dir ?? (body.project ? `deploy/${body.project}` : null);
+    if (!dir) throw badRequest('Indique la carpeta del proyecto');
     const scope = scopeOf(req);
     if (scope) {
       if (s.suspended) throw new HttpError(403, 'SUSPENDED', 'El sitio fue suspendido por el administrador');
       await ensureDiskAvailable(app, scope);
     }
-    await audit(db, req, 'apps.publish', s.domain, true, { project });
+    await audit(db, req, 'apps.publish', s.domain, true, { dir });
     const spec = buildSpec(s);
-    const taskId = await runTask(db, { type: 'apps.build', title: `Publicar ${project} en ${s.domain}`, createdBy: actor(req) }, (operationId) =>
-      app.agent.call('apps.build', { operationId, slug: s.slug, project, docRoot: s.doc_root, memoryMb: s.app_memory_mb, nodeVersion: (spec.nodeVersion ?? null) as never, account: spec.account ?? null }, { timeoutMs: 1_000_000, actor: actor(req) }),
+    const taskId = await runTask(db, { type: 'apps.build', title: `Publicar ${dir} en ${s.domain}`, createdBy: actor(req) }, (operationId) =>
+      app.agent.call('apps.build', { operationId, slug: s.slug, dir, docRoot: s.doc_root, memoryMb: s.app_memory_mb, nodeVersion: (spec.nodeVersion ?? null) as never, account: spec.account ?? null }, { timeoutMs: 1_000_000, actor: actor(req) }),
     );
     return { taskId };
   });

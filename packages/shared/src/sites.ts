@@ -12,7 +12,7 @@ export const SITE_TYPE_INFO: Record<SiteType, { label: string; runtime: 'nginx' 
   static: { label: 'HTML estático', runtime: 'nginx', defaultDocRoot: 'public_html' },
   react: { label: 'React / SPA', runtime: 'nginx', defaultDocRoot: 'public_html' },
   php: { label: 'PHP', runtime: 'php', defaultDocRoot: 'public_html' },
-  laravel: { label: 'Laravel', runtime: 'php', defaultDocRoot: 'app/public' },
+  laravel: { label: 'Laravel', runtime: 'php', defaultDocRoot: 'public_html/public' },
   wordpress: { label: 'WordPress', runtime: 'php', defaultDocRoot: 'public_html' },
   node: { label: 'Node.js', runtime: 'process', defaultDocRoot: 'public_html' },
   python: { label: 'Python (WSGI/ASGI)', runtime: 'process', defaultDocRoot: 'public_html' },
@@ -68,11 +68,18 @@ export const docRootSchema = z
   .regex(/^[A-Za-z0-9._/-]+$/, 'Ruta inválida')
   .refine((p) => isSafeRelativePath(p) && !p.startsWith('.'), 'Ruta inválida');
 
-/** Carpeta privada desde la que se ejecuta una aplicación: app/ o un proyecto dentro de deploy/. */
+/** Carpetas de cada sitio que no sirven como carpeta de un proyecto: las del sistema y las públicas. */
+const NOT_PROJECT_DIRS = ['logs', 'tmp', 'acme', 'backups', 'process', 'public', 'public_html'];
+
+/**
+ * Carpeta privada de un proyecto (desde donde se ejecuta o se compila), relativa a la raíz del
+ * sitio. El nombre lo elige el usuario; sin espacios porque va en la unidad de systemd.
+ */
 export const appDirSchema = z
   .string()
   .trim()
-  .regex(/^(app|deploy\/[A-Za-z0-9_][A-Za-z0-9._-]{0,63})$/, 'Use app o deploy/nombre-del-proyecto');
+  .regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,3}$/, 'Nombre de carpeta no válido (sin espacios; p. ej. mi-proyecto)')
+  .refine((p) => !NOT_PROJECT_DIRS.includes(p.split('/')[0]!), 'Use una carpeta propia, fuera de las públicas y de las del sistema');
 
 /** Nombre de un proyecto dentro de deploy/. */
 export const projectNameSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/, 'Nombre de proyecto no válido (sin espacios ni barras)');

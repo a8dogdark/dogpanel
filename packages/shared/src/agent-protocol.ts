@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
 import { extensionNameSchema } from './php.js';
-import { docRootSchema, siteSpecSchema, appDirSchema, projectNameSchema } from './sites.js';
+import { docRootSchema, siteSpecSchema, appDirSchema } from './sites.js';
 import { dnsZoneSchema, mailboxSpecSchema } from './dnsmail.js';
 import {
   cronCommandSchema,
@@ -134,7 +134,7 @@ export const AGENT_ACTIONS = {
     .object({
       operationId,
       slug: slugSchema,
-      project: projectNameSchema,
+      dir: appDirSchema,
       docRoot: docRootSchema,
       memoryMb: z.number().int().min(64).max(65536).nullable().default(null),
       nodeVersion: z.enum(NODE_VERSIONS).nullable().default(null),

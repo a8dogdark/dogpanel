@@ -64,6 +64,7 @@ describe('aplicaciones de cliente', () => {
   });
 
   it('controla la propia y no la ajena', async () => {
+    await ok(ana, 'POST', '/files/mkdir', { siteId: anaApp.id, path: 'app' });
     expect((await call(ana, 'POST', `/sites/${anaApp.id}/app/restart`)).statusCode).toBe(200);
     for (const action of ['restart', 'stop', 'status']) {
       expect((await call(ana, 'POST', `/sites/${betoApp.id}/app/${action}`)).statusCode).toBe(404);

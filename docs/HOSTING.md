@@ -49,7 +49,7 @@ Toda instalación (componentes, versiones de PHP y Node.js, dependencias de apli
 | Crear sitios (estático, PHP, WordPress, Laravel, React, Node.js, Python) | Sitios web |
 | Elegir versión de PHP y ajustar `memory_limit`, subida, tiempo, zona horaria | Sitios web → sitio → PHP |
 | Elegir Nginx o Apache (con `.htaccess`) por sitio | Sitios web → Configuración |
-| Elegir versión de Node.js, instalar dependencias, variables en `app/.env`, iniciar y detener | Sitios web / Aplicaciones |
+| Elegir versión de Node.js, instalar dependencias, variables en el `.env` de la carpeta de la aplicación, iniciar y detener | Sitios web / Aplicaciones |
 | Ver accesos y errores (Nginx, PHP, Apache, aplicación) | Sitios web → Registros |
 | Certificado Let's Encrypt o propio, forzar HTTPS | SSL / TLS |
 | Bases de datos, usuarios, importar y exportar `.sql` / `.sql.gz`, phpMyAdmin y Adminer | Bases de datos |

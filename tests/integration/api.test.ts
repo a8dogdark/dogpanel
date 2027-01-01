@@ -125,6 +125,7 @@ describe('sitios, dominios y módulos', () => {
     expect(z.body).toContain('@\t3600\tIN\tA\t203.0.113.10');
   });
   it('archivos a través de la API', async () => {
+    expect((await inject('POST', '/api/files/mkdir', admin, { siteId, path: 'app' })).statusCode).toBe(200);
     const w = await inject('PUT', '/api/files/write', admin, { siteId, path: 'app/server.js', content: 'console.log(1)' });
     expect(w.statusCode).toBe(200);
     const r = await inject('GET', `/api/files/read?siteId=${siteId}&path=app/server.js`, admin);

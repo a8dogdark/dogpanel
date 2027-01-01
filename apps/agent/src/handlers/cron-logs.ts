@@ -1,7 +1,7 @@
 import { ensureSiteFolder } from '../site-folders.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { cronUnitName, renderCronUnit, type AccountLimits, type LogSource } from '@dogpanel/shared';
+import { cronUnitName, renderCronUnit, type AccountLimits, type LogSource, appUnitName } from '@dogpanel/shared';
 import { applySlice } from './runtime.js';
 import { SLUG_RE } from '@dogpanel/shared';
 import { AgentError, chown, ensureDir, PATHS, type Ctx, RUNTIME_PATH } from '../context.js';
@@ -43,7 +43,9 @@ export async function cronSync(ctx: Ctx, p: { jobs: CronJob[] }) {
     const user = ctx.siteUser(j.slug);
     // La unidad de la tarea monta tmp/: los sitios estáticos no la tienen hasta que hace falta.
     if (await exists(siteDir)) await ensureSiteFolder(ctx, j.slug, 'tmp', 0o2770);
-    const script = `#!/bin/sh\n# DOGPANEL cron ${j.id} (${j.slug})\numask 007\nPATH='${RUNTIME_PATH}'; export PATH\ncd '${siteDir}/app' 2>/dev/null || cd '${siteDir}' || exit 1\n${j.command}\n`;
+    // La carpeta de la aplicación se lee de su unidad al ejecutar: el usuario puede cambiarla.
+    const appUnit = path.join(unitDir, appUnitName(j.slug));
+    const script = `#!/bin/sh\n# DOGPANEL cron ${j.id} (${j.slug})\numask 007\nPATH='${RUNTIME_PATH}'; export PATH\nd=$(sed -n 's/^# dp-appdir: //p' '${appUnit}' 2>/dev/null)\ncd '${siteDir}'/"\${d:-app}" 2>/dev/null || { [ -f '${siteDir}/public_html/artisan' ] && cd '${siteDir}/public_html'; } || cd '${siteDir}' || exit 1\n${j.command}\n`;
     // Legible solo por el propio sitio: los comandos pueden llevar contraseñas.
     const scriptFile = path.join(scriptsDir, `${j.id}.sh`);
     await atomicWrite(scriptFile, script, 0o750);
