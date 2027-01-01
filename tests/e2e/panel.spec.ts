@@ -376,7 +376,15 @@ test('varios administradores: cada uno ve y puede solo lo suyo', async ({ page, 
     const other = await context.newPage();
     const refused: string[] = [];
     other.on('response', (r) => {
-      if (r.status() === 403 && !r.url().endsWith('/api/auth/me')) refused.push(`${other.url()} → ${r.url()}`);
+      if (r.status() !== 403) return;
+      const from = other.url();
+      // Solo los rechazos por permisos: «su plan no incluye…» es otra cosa y la ve cualquiera.
+      void r
+        .json()
+        .then((body: { error?: { code?: string } }) => {
+          if (body.error?.code === 'FORBIDDEN') refused.push(`${from} → ${r.url()}`);
+        })
+        .catch(() => {});
     });
     await other.goto('/login');
     await other.getByLabel('Usuario').fill(username);
