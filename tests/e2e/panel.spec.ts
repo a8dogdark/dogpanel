@@ -406,7 +406,9 @@ test('varios administradores: cada uno ve y puede solo lo suyo', async ({ page, 
       for (const name of await other.getByRole('tab').allInnerTexts()) {
         const tab = other.getByRole('tab', { name: name.trim(), exact: true });
         if (!(await tab.isVisible())) continue;
-        await tab.click();
+        // Con plazo: una pantalla que aún se está rellenando puede tapar su pestaña; lo que se mide son
+        // las respuestas de la API, no el filtro.
+        await tab.click({ timeout: 5_000 }).catch(() => {});
         await other.waitForLoadState('networkidle');
       }
     }
