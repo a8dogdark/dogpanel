@@ -2,11 +2,22 @@
   "schema": 1,
   "name": "DOGPANEL",
   "id": "dogpanel",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minimumVersion": "1.0.0",
-  "publishedAt": "2027-01-01T21:13:47.284Z",
-  "description": "Editor de archivos, creación de archivos nuevos y avance visible al descomprimir.",
+  "publishedAt": "2027-01-02T00:29:13.658Z",
+  "description": "Varios administradores, cada uno con sus credenciales y sus permisos.",
   "changelog": [
+    {
+      "version": "1.0.7",
+      "date": "2027-01-01",
+      "changes": [
+        "Nueva sección «Administradores» (sustituye a «Usuarios»): crear, editar, activar, desactivar, restablecer contraseñas y eliminar.",
+        "La cuenta de administración que ya existía pasa a ser la cuenta principal, sin cambiar su usuario, contraseña ni doble factor. Está protegida y es la única que gestiona administradores.",
+        "Permisos individuales por módulos y perfiles de partida (completo, soporte, técnico, solo lectura), comprobados por la API en cada operación.",
+        "Los usuarios con los antiguos roles del personal pasan a ser administradores con los permisos equivalentes.",
+        "Registro de actividad por administrador, incluidas las operaciones rechazadas y las que fallan."
+      ]
+    },
     {
       "version": "1.0.6",
       "date": "2027-01-01",
@@ -85,9 +96,9 @@
     }
   ],
   "package": {
-    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.6/dogpanel-1.0.6.tar.gz",
-    "sha256": "37fb491453840fb3803769b52f525817a09fb1a3fcdd64840500d6cb38bf80f6",
-    "size": 1666375
+    "url": "https://github.com/a8dogdark/dogpanel/releases/download/v1.0.7/dogpanel-1.0.7.tar.gz",
+    "sha256": "e9899e4afeacef3958b3acd068a0105fb415367436fc3db6e769269f949d84a8",
+    "size": 1680604
   },
   "requirements": {
     "node": "20.11.0",
