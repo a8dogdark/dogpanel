@@ -1,11 +1,63 @@
+INFORME - DOGPANEL 1.0.8 PUBLICADA
+Fecha: 2027-01-02
+
+PUBLICACIÓN
+  Versión:   1.0.8
+  Etiqueta:  v1.0.8 (commit 55abcad13fa14f9268b1f44f620357baf9b020e5)
+  Release:   https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.8  (marcada como «Latest»)
+  Commit final del código y metadatos: 544d089 (release.json, escrito por el flujo Release).
+             Después solo va el commit de este informe y del README.
+  Archivos:
+    https://github.com/a8dogdark/dogpanel/releases/download/v1.0.8/dogpanel-1.0.8.tar.gz
+    https://github.com/a8dogdark/dogpanel/releases/download/v1.0.8/dogpanel-1.0.8.tar.gz.sha256
+    https://raw.githubusercontent.com/a8dogdark/dogpanel/main/release.json  (lo consulta el panel)
+  Paquete:   1702792 bytes
+  SHA256:    401380457761876af602037b4b8cd529f1a1559b21fba53949714df9ba3f7d07
+  El paquete sirve para instalar y para actualizar.
+
+CAMBIOS INCLUIDOS
+  Los de CHANGELOG.md, entrada 1.0.8 (detalle en la sección siguiente de este informe).
+  Para la publicación solo se cambió el número de versión y la documentación.
+
+VERIFICACIONES
+  Antes de etiquetar: 428 de 428 pruebas, 12 de 12 de navegador, instalador 141, actualizador 25,
+  ShellCheck, lint, tipos y paquete validado como lo hace un servidor.
+  CI de 55abcad: correcta (ejecución n.º 43). Flujo Release: correcto (ejecución n.º 9), que además
+  ejecuta las pruebas en x86_64 y ARM64 y el paquete en ARM64.
+  Publicado, descargado y comprobado: ambos archivos responden 200, el SHA256 y el tamaño coinciden
+  con release.json, el paquete declara 1.0.8 y pasa la validación del actualizador.
+  Actualización real (máquina virtual AlmaLinux 9.9 con la 1.0.7 publicada y un sitio de cliente):
+  el panel detectó la 1.0.8 en GitHub, avisó, se actualizó solo en 28 segundos, quedó «al día», el
+  aviso desapareció, el sitio quedó intacto y las jails y la redirección de ataques funcionan.
+  Instalación limpia del paquete publicado (AlmaLinux 9.9): servicios activos, panel y API
+  responden, tres jails, sin errores en el journal.
+
+PROBLEMAS Y SOLUCIÓN
+  - La primera CI de las mejoras falló porque el CHANGELOG anunciaba una versión distinta de la de
+    package.json; se corrigió antes de publicar.
+  - Tras actualizar desde el panel, el journal anota «dogpanel-recover.service not found». Es
+    inofensivo y ya ocurría en la 1.0.7: el actualizador pide la recuperación al terminar y, si todo
+    fue bien, esa unidad ya se ha retirado.
+
+LIMITACIONES
+  - Los paneles detectan la versión en menos de 1 hora (1.0.8) o de 6 horas (1.0.7 y anteriores), o
+    al pulsar «Comprobar ahora».
+  - Sin instalación completa en ARM64 ni prueba en Raspberry Pi física.
+  - La máquina de actualización era AlmaLinux 9.9; en otras distros no se repitió desde el paquete
+    publicado.
+  - Las limitaciones funcionales de la sección siguiente siguen vigentes.
+  - En la copia local faltan release.json e «installer/install copy.sh» (ya faltaban antes de este
+    trabajo). En GitHub están; los commits local y remoto coinciden.
+
+================================================================
+
 INFORME - DOGPANEL: PRIMERA RONDA DE MEJORAS (seguridad, administración y actualizaciones)
 Fecha: 2027-01-02
 No se accedió a la Raspberry Pi ni a ningún servidor real. Las pruebas de sistema se hicieron en
 máquinas virtuales locales, desechables y sin privilegios (2 GB de RAM cada una).
 
 ESTADO DE PUBLICACIÓN
-  El código está en main. NO se publicó una versión nueva (sin etiqueta ni Release): los paneles
-  instalados siguen en la 1.0.7 y no verán estos cambios hasta que se publique la 1.0.8.
+  Publicado después como 1.0.8 (ver arriba).
 
 1. RESUMEN DE LO IMPLEMENTADO
 - Dominios nuevos: public_html/index.html con el HTML DOGDARK exacto. No se repone si se borra y no
@@ -94,7 +146,6 @@ TAREAS DUPLICADAS
   habría perdido su registro de accesos. Ambos corregidos y cubiertos por las pruebas o las MV.
 
 13. LIMITACIONES
-- Versión no publicada (ver arriba).
 - Un plan existente conserva su tope de subida: para que use 1 GB, cámbielo en «Planes».
 - La detección web cubre patrones inequívocos en la dirección pedida y el agente de usuario. No
   detecta ataques dentro del cuerpo de un POST; no es un cortafuegos de aplicaciones (WAF).
