@@ -416,7 +416,7 @@ export async function systemRoutes(app: FastifyInstance) {
   // ───────────── Ajustes / información de acceso ─────────────
 
   r.get('/settings', 'dashboard:read', async () => ({
-    version: process.env.DOGPANEL_VERSION ?? '1.0.7',
+    version: process.env.DOGPANEL_VERSION ?? '1.0.8',
     publicUrl: app.cfg.publicUrl,
     sessionTtlHours: app.cfg.sessionTtlHours,
     sessionIdleMinutes: app.cfg.sessionIdleMinutes,

@@ -1,6 +1,6 @@
 {
   "name": "dogpanel",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "private": true,
   "description": "DOGPANEL — panel de administración para servidores VPS",
   "license": "MIT",

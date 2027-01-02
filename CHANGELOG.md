@@ -3,7 +3,7 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
-## Próxima versión (sin publicar)
+## 1.0.8 - 2027-01-02
 
 Seguridad con bloqueos administrables, selección múltiple en archivos, limpieza de historiales y reinicio desde el panel.
 
@@ -17,6 +17,7 @@ Seguridad con bloqueos administrables, selección múltiple en archivos, limpiez
 - Limpieza de auditoría, tareas y logs; rotación de logs también para sitios en /home.
 - Botón «Reiniciar servidor» con seguimiento hasta que vuelve.
 - Versiones del panel cada hora y actualizaciones del sistema cada día, con aviso naranja en el menú.
+- Compatibilidad comprobada en x86_64 con instalación real en AlmaLinux 8, 9 y 10, Debian 13 y Ubuntu 24.04, y actualización desde la 1.0.7 en AlmaLinux 10. En ARM64 se ejecutan las pruebas automáticas y el paquete, no una instalación completa.
 
 ## 1.0.7 - 2027-01-01
 

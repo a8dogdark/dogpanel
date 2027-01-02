@@ -2,7 +2,7 @@
 
 ## Desde el panel (recomendado)
 
-En **Actualizar DOGPANEL** (solo administradores) se ve la versión instalada, la publicada, sus cambios y el historial. El panel comprueba cada 6 horas y avisa; **nunca instala sin que un administrador lo autorice**.
+En **Actualizar DOGPANEL** (solo administradores) se ve la versión instalada, la publicada, sus cambios y el historial. El panel comprueba cada hora y avisa; **nunca instala sin que un administrador lo autorice**.
 
 Al autorizar:
 
@@ -83,7 +83,7 @@ git tag v1.2.3 && git push origin v1.2.3
 
 No cree la Release desde la web: el flujo la crea y se niega a sobrescribir una existente.
 
-El flujo comprueba que el tag coincide con la versión, está en `main` y es posterior a la anunciada; ejecuta tipos, lint, pruebas, navegador e instalador; prueba el paquete en x86_64 y ARM64; publica la Release solo con los archivos ya subidos y comprobados, y por último escribe `release.json` en `main`. A partir de ahí los paneles la detectan (hasta 6 horas, o con «Comprobar ahora»).
+El flujo comprueba que el tag coincide con la versión, está en `main` y es posterior a la anunciada; ejecuta tipos, lint, pruebas, navegador e instalador; prueba el paquete en x86_64 y ARM64; publica la Release solo con los archivos ya subidos y comprobados, y por último escribe `release.json` en `main`. A partir de ahí los paneles la detectan (hasta 1 hora, o con «Comprobar ahora»).
 
 **Si falla** antes de publicar, no queda ninguna Release. Corrija, y mueva el tag al commit nuevo:
 
