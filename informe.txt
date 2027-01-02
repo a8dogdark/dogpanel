@@ -108,7 +108,15 @@ TAREAS DUPLICADAS
   faltaban al empezar. No se restauraron ni se incluyeron como borrado: en GitHub siguen igual.
 
 10 a 12. GITHUB
-  (se completa tras el push)
+  Repositorio: a8dogdark/dogpanel, rama main.
+  Commits:
+    44b0b108  Bloqueos administrables, selección múltiple, limpieza de historiales y reinicio
+    a56c6988  CHANGELOG: las notas pendientes no son aún una versión publicada
+    (y el commit que añade estos datos al informe)
+  Push: correcto; git ls-remote mostró en main el mismo commit que el local.
+  CI: la del primer commit FALLÓ en «Paquete de versión» (la entrada 1.0.8 del CHANGELOG no
+  coincidía con package.json). Corregido en a56c6988, cuya CI terminó correctamente (ejecución
+  53324128965).
 
 
 ================================================================
