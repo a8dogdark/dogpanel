@@ -3,7 +3,7 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
-## 1.0.8 - 2027-01-02
+## Próxima versión (sin publicar)
 
 Seguridad con bloqueos administrables, selección múltiple en archivos, limpieza de historiales y reinicio desde el panel.
 
