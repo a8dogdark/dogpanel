@@ -324,7 +324,9 @@ describe('registro de actividad', () => {
     expect((await call(s, 'GET', '/audit')).statusCode).toBe(403);
     const full = await login(ctx.app, 'completo', PW);
     expect((await call(full, 'GET', '/audit')).statusCode).toBe(200);
-    for (const method of ['DELETE', 'PATCH', 'PUT', 'POST']) expect((await call(full, method, '/audit', {})).statusCode).toBe(404);
+    for (const method of ['PATCH', 'PUT', 'POST']) expect((await call(full, method, '/audit', {})).statusCode).toBe(404);
+    // Borrar el historial no es delegable: ni un administrador con todos los permisos.
+    expect((await call(full, 'DELETE', '/audit', { all: true })).statusCode).toBe(403);
   });
 });
 
@@ -343,7 +345,7 @@ describe('migración desde una instalación existente', () => {
       await add('visor', 'viewer', 30);
       await add('unCliente', 'client', 200);
       await db.query("INSERT INTO audit_log (user_id, username, action) SELECT id, username, 'x' FROM users");
-      expect(await migrate(db, MIGRATIONS)).toEqual(['016_admins.sql']);
+      expect(await migrate(db, MIGRATIONS)).toEqual(['016_admins.sql', '017_admin_tools.sql']);
       const users = (await db.query<{ username: string; role: string; password_hash: string; perms: string[] }>(
         "SELECT username, role, password_hash, COALESCE((SELECT array_agg(permission ORDER BY permission) FROM admin_permissions p WHERE p.user_id = u.id), '{}') AS perms FROM users u",
       )).rows;

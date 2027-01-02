@@ -297,6 +297,7 @@ nginx_allow_rules() {
 _nginx_revert() {
   [[ -n "${NGINX_PANEL_BAK:-}" && -f "$NGINX_PANEL_BAK" ]] && cp -a "$NGINX_PANEL_BAK" "$DP_NGINX_PANEL" || rm -f "$DP_NGINX_PANEL"
   [[ -n "${NGINX_SITES_BAK:-}" && -f "$NGINX_SITES_BAK" ]] && cp -a "$NGINX_SITES_BAK" "$DP_NGINX_SITES" || rm -f "$DP_NGINX_SITES"
+  [[ -n "${NGINX_GUARD_BAK:-}" && -f "$NGINX_GUARD_BAK" ]] && cp -a "$NGINX_GUARD_BAK" "$DP_NGINX_GUARD" || rm -f "$DP_NGINX_GUARD"
 }
 
 # Nginx ≥ 1.25.1 marca como obsoleto "listen ... http2" y pide la directiva "http2 on".
@@ -339,6 +340,8 @@ configure_nginx() {
   NGINX_SITES_BAK="$( [[ -f "$DP_NGINX_SITES" ]] && backup_file "$DP_NGINX_SITES" || true)"
   install -m 0644 "$t1" "$DP_NGINX_PANEL"
   install -m 0644 "$t2" "$DP_NGINX_SITES"
+  NGINX_GUARD_BAK="$( [[ -f "$DP_NGINX_GUARD" ]] && backup_file "$DP_NGINX_GUARD" || true)"
+  install -m 0644 "${TPL_DIR}/nginx-guard.conf" "$DP_NGINX_GUARD"
   rm -f "$t1" "$t2"
   if [[ -f /etc/nginx/conf.d/dogpanel-dbadmin.conf ]]; then render_dbadmin_nginx; fi
   nginx_test_or _nginx_revert
@@ -777,38 +780,69 @@ install_support_files() {
   ok "Utilidades: ${DP_CLI}, wrapper de cron, logrotate, hook de certbot"
 }
 
+# Rangos publicados por Cloudflare: delante de un sitio, son las direcciones que ve el servidor.
+# Bloquearlas cortaría a todos sus visitantes (la redirección 302 se les sigue enviando).
+DP_CLOUDFLARE_RANGES="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
+
+# configure_fail2ban [keep] — con «keep» (actualización) no activa un servicio que el administrador detuvo.
 configure_fail2ban() {
   have fail2ban-client || return 0
-  install -d -m 0755 /etc/fail2ban/filter.d /etc/fail2ban/jail.d
+  install -d -m 0755 /etc/fail2ban/filter.d /etc/fail2ban/jail.d /var/log/nginx
   cat >/etc/fail2ban/filter.d/dogpanel-auth.conf <<'EOF'
 # DOGPANEL — intentos fallidos de inicio de sesión en el panel (log de Nginx).
 [Definition]
-failregex = ^<HOST> - \S+ \[[^\]]+\] "POST /api/auth/login HTTP/[0-9.]+" (401|429)
+# Fail2ban retira la fecha antes de comparar: los corchetes llegan vacíos.
+failregex = ^<HOST> - \S+ \[[^\]]*\] "POST /api/auth/login HTTP/[0-9.]+" (401|429)
 ignoreregex =
 EOF
-  local extra=""
-  if is_alma; then extra="$(alma_fail2ban_jail_options file)"; fi
+  cat >/etc/fail2ban/filter.d/dogpanel-web.conf <<'EOF'
+# DOGPANEL — solicitudes que Nginx reconoció como ataque (dogpanel-guard.conf).
+[Definition]
+failregex = ^<HOST> .*\bdp-attack [a-z-]+ \d{3}
+ignoreregex =
+EOF
+  local file_opts="" journal_opts=""
+  if is_alma; then file_opts="$(alma_fail2ban_jail_options)"; journal_opts="$file_opts"; fi
   cat >/etc/fail2ban/jail.d/dogpanel.conf <<EOF
-# DOGPANEL — generado por el instalador.
+# DOGPANEL — generado por el instalador. Direcciones de confianza: zz-dogpanel-trusted.conf.
+[DEFAULT]
+dp_trusted =
+
 [dogpanel-auth]
 enabled  = true
 port     = ${PANEL_PORT}
 filter   = dogpanel-auth
+# Lee un archivo: Debian y Ubuntu fijan «backend = systemd» para todas las jails.
+backend  = auto
 logpath  = /var/log/nginx/dogpanel-access.log
 maxretry = 10
 findtime = 10m
 bantime  = 1h
+${file_opts}
+
+# Una solicitud inequívocamente maliciosa bloquea desde la primera.
+[dogpanel-web]
+enabled  = true
+port     = http,https,${PANEL_PORT}
+filter   = dogpanel-web
+backend  = auto
+logpath  = /var/log/nginx/dogpanel-attacks.log
+maxretry = 1
+findtime = 1m
+bantime  = 24h
+ignoreip = 127.0.0.1/8 ::1 ${DP_CLOUDFLARE_RANGES} %(dp_trusted)s
+${file_opts}
 EOF
-  if [[ -n "$extra" ]]; then printf '%s\n' "$extra" >>/etc/fail2ban/jail.d/dogpanel.conf; fi
   # En Fedora la jail de SSH no está activa por defecto: solo se crea si no existe configuración propia.
   if [[ "$OS_FAMILY" == "rhel" ]] && ! grep -Rqs '^\[sshd\]' /etc/fail2ban/jail.local /etc/fail2ban/jail.d/; then
     printf '[sshd]\nenabled = true\n' >/etc/fail2ban/jail.d/dogpanel-sshd.conf
-    if is_alma; then alma_fail2ban_jail_options journal >>/etc/fail2ban/jail.d/dogpanel-sshd.conf; fi
+    [[ -z "$journal_opts" ]] || printf '%s\n' "$journal_opts" >>/etc/fail2ban/jail.d/dogpanel-sshd.conf
   fi
-  touch /var/log/nginx/dogpanel-access.log
-  run systemctl enable --now fail2ban.service || warn "fail2ban no pudo iniciarse"
+  touch /var/log/nginx/dogpanel-access.log /var/log/nginx/dogpanel-attacks.log
+  chmod 0640 /var/log/nginx/dogpanel-attacks.log
+  if [[ "${1:-}" != keep ]]; then run systemctl enable --now fail2ban.service || warn "fail2ban no pudo iniciarse"; fi
   run_quiet fail2ban-client reload
-  ok "Fail2ban: jail 'dogpanel-auth' para el login del panel"
+  ok "Fail2ban: jails del panel (inicio de sesión y solicitudes web maliciosas)"
 }
 
 # ---------- CLI de la API ----------

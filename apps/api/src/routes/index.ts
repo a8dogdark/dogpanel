@@ -14,6 +14,7 @@ import { phpRoutes } from './php.js';
 import { appRoutes } from './apps.js';
 import { updateRoutes } from './updates.js';
 import { panelUpdateRoutes } from './panel-update.js';
+import { securityRoutes } from './security.js';
 import { cloudflareRoutes } from './cloudflare.js';
 
 /** Registra todos los módulos en el mismo contexto (comparten decoradores). */
@@ -33,5 +34,6 @@ export async function registerRoutes(app: FastifyInstance) {
   await appRoutes(app);
   await updateRoutes(app);
   await panelUpdateRoutes(app);
+  await securityRoutes(app);
   await cloudflareRoutes(app);
 }

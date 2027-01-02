@@ -1,5 +1,5 @@
 import type { FastifyRequest } from 'fastify';
-import { readTaskEvents, streamTask } from '../lib/task-log.js';
+import { LOGGED_TASKS, readTaskEvents, streamTask } from '../lib/task-log.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -19,10 +19,11 @@ import {
 } from '@dogpanel/shared';
 import { NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS, type VersionsDTO } from '@dogpanel/shared';
 import { applySiteById, planFeatures } from '../lib/hosting.js';
-import { notFound, parse } from '../lib/errors.js';
+import { conflict, notFound, parse } from '../lib/errors.js';
 import { audit, iso, runTask, taskRow } from '../lib/services.js';
 import { getSystemInfo } from '../lib/sysinfo.js';
 import { actor, router, uuidParam, scopeOf } from './helpers.js';
+import { autoCheckRunning } from '../lib/system-updates.js';
 
 const auditDTO = (a: Record<string, unknown>): AuditEntryDTO => ({
   id: String(a.id),
@@ -196,7 +197,6 @@ export async function systemRoutes(app: FastifyInstance) {
 
   r.get('/security/firewall', 'security:read', async () => app.agent.call('security.firewall', {}));
   r.get('/security/ports', 'security:read', async () => app.agent.call('security.ports', {}));
-  r.get('/security/fail2ban', 'security:read', async () => app.agent.call('security.fail2ban', {}));
 
   const fwRule = z.object({ port: portSchema, protocol: z.enum(['tcp', 'udp']), source: ipOrCidrSchema.nullable().default(null) });
 
@@ -233,6 +233,53 @@ export async function systemRoutes(app: FastifyInstance) {
       [q.limit, q.offset, q.q || null, q.admins === '1'],
     );
     return res.rows.map(auditDTO);
+  });
+
+  /** Borrar el historial es solo de la cuenta principal, y el propio borrado queda anotado. */
+  r.del('/audit', 'audit:write', async (req) => {
+    const b = parse(
+      z.union([z.object({ ids: z.array(z.coerce.number().int().positive()).min(1).max(500) }).strict(), z.object({ all: z.literal(true) }).strict()]),
+      req.body,
+    );
+    const res = 'all' in b ? await db.query('DELETE FROM audit_log') : await db.query('DELETE FROM audit_log WHERE id = ANY($1::bigint[])', [b.ids]);
+    // Una anotación por limpieza (no una por registro): no se realimenta.
+    await audit(db, req, 'audit.purge', 'all' in b ? 'todo el historial' : 'registros seleccionados', true, { deleted: res.rowCount });
+    return { deleted: res.rowCount };
+  });
+
+  // ───────────── Logs: limpieza ─────────────
+
+  const logSource = z.string().regex(/^[a-z0-9:._-]{1,80}$/);
+
+  r.post('/logs/truncate', 'logs:delete', async (req) => {
+    const b = parse(z.object({ source: logSource, rotated: z.boolean().default(false) }).strict(), req.body);
+    const out = await app.agent.call<{ freedBytes: number; rotatedRemoved: number }>('logs.clear', b, { timeoutMs: 60_000, actor: actor(req) });
+    await audit(db, req, 'logs.clear', b.source, true, out);
+    return out;
+  });
+
+  r.post('/logs/delete-lines', 'logs:delete', async (req) => {
+    const b = parse(z.object({ source: logSource, lines: z.array(z.string().max(20_000)).min(1).max(2000) }).strict(), req.body);
+    const out = await app.agent.call<{ deleted: number; notFound: number }>('logs.deleteLines', b, { timeoutMs: 60_000, actor: actor(req) });
+    await audit(db, req, 'logs.delete_lines', b.source, true, out);
+    return out;
+  });
+
+  // ───────────── Reinicio del servidor ─────────────
+
+  /** El identificador de arranque cambia con cada reinicio: así se sabe que de verdad ha vuelto. */
+  r.get('/system/boot', 'dashboard:read', async () => app.agent.call('system.boot', {}, { timeoutMs: 10_000 }));
+
+  r.post('/system/reboot', 'server:reboot', async (req, reply) => {
+    parse(z.object({ confirm: z.literal('REINICIAR') }).strict(), req.body);
+    const busy = await db.query<{ title: string }>("SELECT title FROM tasks WHERE status = 'running' LIMIT 1");
+    if (busy.rows[0]) throw conflict(`Espere a que termine la tarea en curso: ${busy.rows[0].title}`);
+    if (await app.maintenance.isActive()) throw conflict('DOGPANEL se está actualizando');
+    if (autoCheckRunning(app)) throw conflict('Se están consultando los repositorios: inténtelo en un minuto');
+    // Anotado antes: después de programar el reinicio la base de datos puede cerrarse.
+    await audit(db, req, 'system.reboot', 'servidor');
+    const out = await app.agent.call<{ scheduled: true; bootId: string }>('system.reboot', {}, { timeoutMs: 180_000, actor: actor(req) });
+    return reply.status(202).send(out);
   });
 
   // ───────────── Software ─────────────
@@ -306,6 +353,34 @@ export async function systemRoutes(app: FastifyInstance) {
     const own = ownTasksOnly(req);
     const res = await db.query('SELECT * FROM tasks WHERE ($1::text IS NULL OR created_by = $1) ORDER BY created_at DESC LIMIT 100', [own]);
     return res.rows.map(taskRow);
+  });
+
+  /** Solo historial: una tarea en cola o en curso no se puede borrar. */
+  r.del('/tasks', 'tasks:delete', async (req) => {
+    const b = parse(
+      z.union([z.object({ ids: z.array(z.uuid()).min(1).max(500) }).strict(), z.object({ all: z.literal(true), installsOnly: z.boolean().default(false) }).strict()]),
+      req.body,
+    );
+    const own = ownTasksOnly(req);
+    const res = await db.query<{ id: string }>(
+      `SELECT id FROM tasks WHERE status IN ('succeeded','failed') AND ($1::text IS NULL OR created_by = $1)
+        AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) AND ($3::text[] IS NULL OR type = ANY($3::text[]))`,
+      [own, 'ids' in b ? b.ids : null, 'all' in b && b.installsOnly ? LOGGED_TASKS : null],
+    );
+    const ids = res.rows.map((x) => x.id);
+    if (ids.length) {
+      // El historial de actualizaciones conserva su resultado aunque se borre la tarea.
+      await db.query(
+        `UPDATE system_updates u SET status = t.status, error = COALESCE(u.error, t.error), finished_at = COALESCE(u.finished_at, t.finished_at), task_id = NULL
+           FROM tasks t WHERE t.id = u.task_id AND t.id = ANY($1::uuid[])`,
+        [ids],
+      );
+      await db.query('DELETE FROM tasks WHERE id = ANY($1::uuid[])', [ids]);
+      for (let i = 0; i < ids.length; i += 1000) await app.agent.call('ops.delete', { operationIds: ids.slice(i, i + 1000) }).catch(() => {});
+    }
+    await audit(db, req, 'tasks.delete', `${ids.length} tarea(s)`, true, { deleted: ids.length });
+    // Las pedidas que siguen ahí estaban en curso o no son visibles para quien pregunta.
+    return { deleted: ids.length, skipped: 'ids' in b ? b.ids.length - ids.length : 0 };
   });
 
   r.get('/tasks/:id', 'tasks:read', async (req) => {

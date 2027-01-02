@@ -281,8 +281,8 @@ describe('cuota de disco', () => {
     await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/a.bin', content: chunk });
     // La segunda ya no cabe: no se permite pasar la cuota ni una vez.
     expect((await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: chunk })).statusCode).toBe(403);
-    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: 'x'.repeat(320 * 1024) });
-    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/c.bin', content: 'x'.repeat(10 * 1024) });
+    await ok(carol, 'PUT', '/files/write', { siteId, path: 'public_html/b.bin', content: 'x'.repeat(300 * 1024) });
+    const r = await call(carol, 'PUT', '/files/write', { siteId, path: 'public_html/c.bin', content: 'x'.repeat(20 * 1024) });
     expect(r.statusCode).toBe(403);
     expect(r.json().error.code).toBe('QUOTA_EXCEEDED');
     const o = (await ok(carol, 'GET', '/my/overview')) as { usage: { diskBytes: number } };

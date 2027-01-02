@@ -877,17 +877,109 @@ pre,
 .breadcrumb button:hover {
   background: var(--surface-hover);
 }
-.dropzone {
-  border: 2px dashed var(--border-strong);
-  border-radius: var(--radius);
-  padding: 18px;
+.tip {
+  display: inline-flex;
+}
+.tip > :disabled {
+  pointer-events: none;
+}
+.tip__bubble {
+  position: fixed;
+  z-index: 300;
+  transform: translate(-50%, -100%);
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tip__bubble--below {
+  transform: translate(-50%, 0);
+}
+.select-box {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--brand);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.table th.select-col,
+.table td.select-col {
+  width: 1%;
+  padding-right: 0;
+}
+.log-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  cursor: pointer;
+}
+.log-line input {
+  flex: none;
+  accent-color: var(--brand);
+}
+.log-line span {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.bulkbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  min-height: 46px;
+  border-bottom: 1px solid var(--border);
+}
+.nav__link--pending,
+.nav__link--pending:hover,
+.nav__link--pending.active {
+  background: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+.nav__link--pending svg,
+.nav__link--pending.active svg {
+  color: #fff;
+}
+.nav__link--pending:hover {
+  filter: brightness(1.08);
+}
+.reboot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--bg);
   text-align: center;
-  color: var(--text-muted);
 }
-.dropzone.over {
-  border-color: var(--brand);
-  background: var(--brand-soft);
+.reboot-overlay > div {
+  max-width: 440px;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
 }
+.online-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.18);
+}
+
 .activity {
   list-style: none;
   margin: 0;

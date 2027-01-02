@@ -1,3 +1,579 @@
+INFORME - DOGPANEL: PRIMERA RONDA DE MEJORAS (seguridad, administración y actualizaciones)
+Fecha: 2027-01-02
+No se accedió a la Raspberry Pi ni a ningún servidor real. Las pruebas de sistema se hicieron en
+máquinas virtuales locales, desechables y sin privilegios (2 GB de RAM cada una).
+
+ESTADO DE PUBLICACIÓN
+  El código está en main. NO se publicó una versión nueva (sin etiqueta ni Release): los paneles
+  instalados siguen en la 1.0.7 y no verán estos cambios hasta que se publique la 1.0.8.
+
+1. RESUMEN DE LO IMPLEMENTADO
+- Dominios nuevos: public_html/index.html con el HTML DOGDARK exacto. No se repone si se borra y no
+  se tocan sitios existentes. No se crean deploy, app ni process.
+- Archivos: barra y filas solo con iconos y descripción (cursor, teclado y pulsación larga), botón de
+  subida naranja; casillas, «seleccionar todos», contador y copiar/mover/descargar/eliminar varios,
+  con informe de los fallos uno por uno. Sin arrastrar y soltar ni accesos deploy.
+- PHP: 1 GB de subida y POST por defecto (post_max_size 1032 MB), memory_limit 256 MB, 300 s de
+  ejecución y entrada, en el PHP-FPM de cada sitio. Los planes nuevos admiten 1 GB.
+- Seguridad: lista de IP bloqueadas (servicio, motivo, fechas, duración, eventos, origen),
+  historial, detalle, desbloqueo, bloqueo manual, direcciones de confianza y cuentas bloqueadas.
+- Ataques web: Nginx reconoce inyección SQL, recorrido de directorios, XSS ejecutable, ejecución de
+  órdenes, sondeos y agentes con carga; responde 302 a https://www.google.com/, lo registra y
+  Fail2ban bloquea la IP desde la primera. No mira el contenido de formularios.
+- Login: la cuenta se bloquea al cuarto fallo seguido; un acceso completo reinicia la cuenta.
+- Auditoría, tareas y logs: borrado individual, múltiple y total, con confirmación.
+- «Reiniciar servidor» con confirmación escrita, estado «Servidor reiniciando» y «Servidor online»
+  solo cuando responde con un arranque distinto.
+- Versiones del panel cada hora; paquetes del sistema cada día (solo detección); menú naranja.
+
+2. ARCHIVOS
+Nuevos:
+  apps/agent/src/welcome.ts, apps/agent/src/handlers/security-bans.ts
+  apps/api/src/lib/bans.ts, apps/api/src/lib/system-updates.ts, apps/api/src/routes/security.ts
+  apps/web/src/pages/Bans.tsx, packages/shared/src/security.ts
+  installer/templates/nginx-guard.conf, database/migrations/017_admin_tools.sql
+  tests/integration/herramientas.test.ts
+Modificados (detalle en el commit):
+  agente (sitios, logs, sistema, registro de acciones), API (rutas, programador, permisos), web
+  (Archivos, Seguridad, Logs, Tareas, Actualizaciones, menú, componentes), packages/shared,
+  instalador (configure, update, component, uninstall, recovery, almalinux, plantillas de Nginx y
+  logrotate), pruebas y documentación (CHANGELOG, SECURITY, UPDATE, HOSTING).
+
+3. FUNCIONALIDADES NUEVAS
+  Las de la sección 1. Permisos nuevos, solo de la cuenta principal: borrar auditoría, tareas y
+  logs, y reiniciar el servidor. Ver y desbloquear IP o cuentas requiere permiso de seguridad.
+
+4. CORRECCIONES DE FALLOS QUE YA EXISTÍAN
+- La jail de Fail2ban del inicio de sesión del panel NUNCA bloqueaba: el filtro exigía una fecha
+  entre corchetes que Fail2ban retira antes de comparar.
+- En Ubuntu además las jails del panel leían el journal («backend = systemd» por defecto) en lugar
+  del log de Nginx. Ahora usan «backend = auto».
+- El actualizador no volvía a generar las jails; ahora sí. Instalar Fail2ban desde «Software» también
+  las crea.
+- La rotación de logs no cubría los sitios alojados en /home/<usuario>/dominios.
+- En modo de pruebas, las fuentes de log del sistema apuntaban a rutas reales del equipo.
+
+5. BASE DE DATOS (017_admin_tools.sql)
+  sites.welcome_pending, tablas system_update_state e ip_bans, y plans.max_upload_mb pasa a 1024 por
+  defecto para planes nuevos. No borra datos. Al arrancar se vuelven a aplicar los sitios para que
+  reciban las reglas y los valores de PHP.
+
+TAREAS DUPLICADAS
+  No hay copias en la base: «Todas» e «Historial de instalaciones» son la misma tabla tasks, la
+  segunda filtrada por tipo. Borrar en una quita el registro de las dos; es lo correcto. El
+  historial de actualizaciones (system_updates) es otro registro y conserva su resultado.
+
+6 y 7. PRUEBAS Y RESULTADOS REALES
+  pnpm test: 428 de 428.   pnpm test:e2e (Chromium): 12 de 12.
+  Instalador: 141 de 141.  Actualizador: 25 de 25.  ShellCheck, lint, typecheck y build: correctos.
+  pnpm audit --prod: sin vulnerabilidades conocidas.
+  Nginx real con las reglas: 26 ataques (24 con 302 y 2 rechazados antes por el propio Nginx con
+  400) y 24 peticiones legítimas con caracteres especiales (24 con 200).
+  Máquinas virtuales, instalación real y batería completa (sitio, bienvenida, PHP efectivo, subida de
+  300 MB, ataque desde una IP ajena, 302, bloqueo en red, SSH accesible, lista, persistencia,
+  desbloqueo, confianza, bloqueo de cuenta, logs, consulta de paquetes, historiales, logrotate,
+  reinicio desde el panel y recuperación):
+    Debian 13        31 de 31
+    AlmaLinux 9.9    31 de 31
+    Ubuntu 24.04     31 de 31 (tras corregir el backend de las jails)
+    AlmaLinux 8.10   todo correcto; la prueba de fuerza bruta contra el panel se repitió aislada
+    AlmaLinux 10.3   actualizado desde la 1.0.7 publicada; todo correcto
+  En AlmaLinux 8 y 10 la batería tuvo una incidencia cada una debida al guion de pruebas (la IP ya
+  estaba bloqueada por la prueba anterior; quedaba en disco el sitio previo, que correctamente no se
+  sobrescribió).
+  Actualización desde la 1.0.7 (AlmaLinux 10): el index.html del cliente quedó intacto, se aplicó la
+  migración, entraron las reglas y las jails, y el plan existente conservó sus 128 MB.
+
+8. COMPATIBILIDAD COMPROBADA
+  x86_64: AlmaLinux 8, 9 y 10, Debian 13 y Ubuntu 24.04.
+  ARM64 / Raspberry Pi: no comprobado en esta ronda.
+
+9. PROBLEMAS ENCONTRADOS Y SOLUCIÓN
+  Los de la sección 4, y dos propios detectados antes de subir: la comprobación de «gestor de
+  paquetes ocupado» confundía falta de permisos con un bloqueo, y el bloque de redirección a HTTPS
+  habría perdido su registro de accesos. Ambos corregidos y cubiertos por las pruebas o las MV.
+
+13. LIMITACIONES
+- Versión no publicada (ver arriba).
+- Un plan existente conserva su tope de subida: para que use 1 GB, cámbielo en «Planes».
+- La detección web cubre patrones inequívocos en la dirección pedida y el agente de usuario. No
+  detecta ataques dentro del cuerpo de un POST; no es un cortafuegos de aplicaciones (WAF).
+- Tras Cloudflare la IP del atacante se redirige pero no se bloquea en red: Nginx ve la del proxy.
+- Borrar líneas sueltas de un log puede hacer que Fail2ban vuelva a bloquear una IP con un evento
+  muy reciente (1 min en web, 10 min en el panel).
+- El journal de systemd no se borra desde el panel (lo rota el propio sistema).
+- Descargar varios archivos lanza una descarga por archivo (el navegador puede pedir permiso); las
+  carpetas no se descargan.
+- En el equipo local faltan dos archivos versionados (release.json e installer/install copy.sh); ya
+  faltaban al empezar. No se restauraron ni se incluyeron como borrado: en GitHub siguen igual.
+
+10 a 12. GITHUB
+  (se completa tras el push)
+
+
+================================================================
+
+INFORME - DOGPANEL 1.0.7: VARIOS ADMINISTRADORES
+Fecha: 2027-01-01
+No se accedió a la Raspberry Pi ni a ningún servidor real; las pruebas fueron en máquinas
+virtuales locales y desechables.
+
+PUBLICACIÓN
+  Versión:  1.0.7 (etiqueta v1.0.7, commit 8165fcd; release.json en main: commit f2d8098)
+  Enlace:   https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.7
+  CI:       correcto (ejecución 53222120963)
+  Release:  correcto (ejecución 53222681369)
+  Paquete:  dogpanel-1.0.7.tar.gz, 1680604 bytes
+  SHA256:   e9899e4afeacef3958b3acd068a0105fb415367436fc3db6e769269f949d84a8
+  Verificado: coincide con el SHA256 publicado y con release.json; contenido idéntico al
+  compilado y probado (0 diferencias).
+  Actualizador: una 1.0.6 recién instalada detectó la 1.0.7 en el GitHub real y se actualizó.
+
+  Incidencia al publicar: los primeros CI/Release fallaron en la prueba de navegador nueva (en
+  GitHub, no en local). Era un defecto de la prueba, no del panel: contaba como rechazo un 403 de
+  «su plan no incluye Cloudflare» y se quedaba esperando al pulsar una pestaña. No llegó a
+  publicarse nada; se corrigió la prueba y se movió la etiqueta v1.0.7 al commit corregido.
+
+ARQUITECTURA
+- Roles: admin (cuenta principal, única), staff (administradores), client.
+- Los permisos de cada administrador se guardan en la tabla admin_permissions y se leen en cada
+  petición: un cambio se aplica al momento.
+- Catálogo y perfiles: packages/shared/src/admins.ts. Regla de cada ruta:
+  apps/api/src/lib/admin-access.ts. Una ruta sin regla queda reservada a la cuenta principal y una
+  prueba comprueba que no se olvide ninguna.
+- La sección «Administradores» sustituye a «Usuarios» (la API /api/users se ha eliminado, para que
+  no quede una vía sin permisos).
+
+MIGRACIÓN (database/migrations/016_admins.sql)
+- La cuenta 'admin' activa más antigua (la del instalador) queda como principal: mismo usuario,
+  contraseña y doble factor.
+- El resto del personal pasa a 'staff' conservando lo que podía hacer: otros admin reciben todos
+  los permisos (pero ya no gestionan administradores); operator y viewer, los equivalentes.
+- No se borran datos ni se tocan clientes. La base de datos impide una segunda cuenta principal y
+  desactivar la que hay.
+
+GESTIÓN
+- Listado (nombre, usuario, correo, perfil/permisos, estado, creación, último acceso), alta,
+  edición, activar, desactivar, restablecer contraseña, cerrar sesiones y eliminar.
+- Crear un administrador no crea cliente ni servicio.
+
+PERMISOS (53)
+  Clientes: ver, crear, editar, activar/suspender, eliminar, contraseñas y 2FA.
+  Dominios y sitios: ver, crear, editar (con DNS y SSL), suspender/activar, eliminar, configurar.
+  Datos de los sitios: archivos (ver, modificar), SFTP, correo, copias (ver, gestionar,
+  restaurar), cron.
+  Planes: ver, crear, editar, eliminar, límites, asignar.
+  Software: consultar, instalar, actualizar, desinstalar aplicaciones, PHP, Apache/Nginx, Node.js,
+  Python, .NET, bases de datos (ver, gestionar).
+  Servidor: estado, registros, servicios, firewall (ver, modificar).
+  Finanzas: estadísticas, solicitudes (ver, resolver).
+  Configuración: ver, modificar, integraciones, actualizar DOGPANEL.
+  Administradores: ver la lista, consultar la actividad.
+  Perfiles (solo rellenan casillas): completo, soporte, técnico, solo lectura.
+  Crear/editar/eliminar administradores y asignar permisos NO son permisos: son solo de la
+  cuenta principal.
+  Notas:
+  - Un permiso de gestión no incluye el de ver.
+  - Algunas lecturas sirven a varias secciones (la lista de sitios o de planes, para rellenar
+    formularios).
+  - «Desinstalar software» se limita a las aplicaciones web instaladas en sitios: DOGPANEL no
+    desinstala paquetes del servidor. No hay módulo de facturación ni de informes, solo solicitudes.
+
+SEGURIDAD
+- Comprobación en la API de sesión, cuenta activa, CSRF y permiso concreto.
+- Reautenticación con la contraseña de la cuenta principal para crear, eliminar, cambiar permisos
+  o estado y restablecer contraseñas.
+- Desactivar, eliminar o restablecer la contraseña cierra las sesiones (también las consolas de
+  tareas abiertas). Bloqueo por intentos y doble factor como hasta ahora.
+- Solo la cuenta principal restablece el doble factor de otro administrador.
+- Si pierde la cuenta principal: en el servidor, «dogpanel-cli reset-password» / «mfa-reset».
+
+REGISTRO DE ACTIVIDAD
+- Quién, acción, fecha, elemento, IP y resultado; incluye accesos, salidas, cambios, operaciones
+  que fallan e intentos denegados. Sin contraseñas ni secretos.
+- Visible con el permiso «Consultar el registro de actividad». No hay forma de editarlo ni
+  borrarlo desde el panel. Se conserva un año, como antes.
+
+PRUEBAS EJECUTADAS
+- Automáticas: 416 correctas (26 nuevas de administradores, incluida la migración).
+- Instalador 141 y actualizador 25 correctas. Tipos, lint, ShellCheck y auditoría de dependencias
+  sin errores.
+- Navegador: 11 correctas; la nueva crea los cuatro perfiles, recorre cada sección visible sin
+  ningún rechazo de permisos y desactiva una cuenta.
+- AlmaLinux 9 (SELinux Enforcing) y Debian 13: instalada la 1.0.6 publicada con cliente, sitio,
+  segundo admin, operator y viewer; actualizada a 1.0.7 desde el panel. Contraseñas y doble factor
+  intactos, clientes y sitio funcionando, permisos correctos, sin unidades fallidas ni AVC.
+- Repetido en AlmaLinux 9 contra el GitHub real.
+
+SIN PROBAR
+- Raspberry Pi o un panel en ARM64 (solo el trabajo ARM64 de GitHub), AlmaLinux 10 y Ubuntu.
+- La sección en un móvil.
+- Que cada permiso permita su operación de principio a fin: se probó a fondo que se deniega lo no
+  marcado y una muestra amplia de lo permitido.
+
+ARCHIVOS MODIFICADOS
+  Nuevos: database/migrations/016_admins.sql, packages/shared/src/admins.ts,
+  apps/api/src/lib/admin-access.ts, apps/api/src/routes/admins.ts, apps/web/src/pages/Admins.tsx,
+  tests/integration/administradores.test.ts
+  Eliminado: apps/web/src/pages/Users.tsx
+  Modificados: apps/api/src/{app,cli}.ts, lib/{mfa,services,task-log}.ts,
+  routes/{auth-users,index,mfa,ops,system}.ts; apps/web (App, Layout, auth, Clients, Dashboard,
+  Domains, Plans, Settings, Sites, styles.css); packages/shared (rbac, api-types, index);
+  pruebas existentes, playwright.config.ts, versión, CHANGELOG, README y docs.
+
+
+----------------------------------------------------------------------------------------------
+
+INFORME - DOGPANEL 1.0.6: BARRAS DE SUBIDA, DESCOMPRESIÓN VISIBLE, EDITOR Y ARCHIVOS NUEVOS
+Fecha: 2027-01-01
+No se accedió a la Raspberry Pi ni a ningún servidor real; las pruebas fueron en máquinas
+virtuales locales y desechables.
+
+PUBLICACIÓN
+  Versión:  1.0.6 (commit 63c6438, etiqueta v1.0.6)
+  Enlace:   https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.6
+  CI:       correcto (ejecución 53200233511)
+  Release:  correcto (ejecución 53200239351)
+  Paquete:  dogpanel-1.0.6.tar.gz, 1666375 bytes
+  SHA256:   37fb491453840fb3803769b52f525817a09fb1a3fcdd64840500d6cb38bf80f6
+  Verificado: el paquete descargado coincide con el SHA256 publicado y con release.json, y su
+  contenido es idéntico al compilado y probado (0 diferencias).
+  Actualizador: una 1.0.5 recién instalada detectó la 1.0.6 en el GitHub real y se actualizó.
+
+1. BARRAS DE SUBIDA
+- Cuando el servidor confirma un archivo, su barra se quita y sale el aviso «archivo subido».
+- Solo quedan las transferencias en curso, cada una con su progreso, y las que fallaron con su
+  motivo. Los errores se quitan con la X o al empezar otra tanda. Las canceladas desaparecen.
+- El mecanismo de subida no cambió.
+
+2. DESCOMPRESIÓN
+- Se ejecuta en segundo plano. Aparece enseguida con el nombre del archivo, una animación y el
+  estado (comprobando, descomprimiendo, colocando los archivos).
+- ZIP: porcentaje real, calculado sobre los bytes descomprimidos. tar: solo actividad.
+- Al terminar muestra el resultado y actualiza la lista; si falla muestra el motivo.
+- No se puede lanzar dos veces el mismo archivo. Sigue visible al recargar la página.
+- Si el agente o el panel se reinician a medias, se informa del error y hay que repetirla. Los
+  restos temporales se borran en la siguiente extracción de esa carpeta.
+- Se mantienen cuota, protección contra rutas maliciosas y aislamiento. Sin límite fijo nuevo.
+
+3. EDITOR
+- Se abre al pulsar el nombre o el botón «Editar». Nombre, ruta, numeración de líneas,
+  resaltado de sintaxis, buscar, Guardar (o Ctrl+S), Volver/Cancelar e indicador de cambios
+  sin guardar, con confirmación al salir (también con el botón «atrás»).
+- Archivos de texto UTF-8 de hasta 2 MB (el límite que ya tenía el editor anterior). Los
+  binarios y otras codificaciones se rechazan.
+- Conserva los finales de línea (Windows o Unix) y la marca BOM.
+- Guardado: temporal en la misma carpeta y reemplazo atómico, con el usuario del sitio.
+  Conserva permisos y grupo. No guarda (y no cambia nada) si el archivo es de solo lectura o
+  si no se puede conservar su propietario o sus enlaces.
+- Conflictos: si el archivo cambió en el servidor, no se sobrescribe; se ofrece cargar la
+  versión del servidor o sobrescribir, ambas con confirmación.
+- No escribe en acme, backups ni process, ni fuera del sitio.
+
+4. ARCHIVOS NUEVOS
+- Botón «Nuevo archivo»: nombre (con extensión, o eligiéndola en la lista). Crea el archivo
+  vacío con permisos 640, no sobrescribe y lo abre en el editor.
+- No disponible en la raíz «/» del dominio (es de root, como exige SFTP).
+
+ARCHIVOS MODIFICADOS
+  apps/agent/src/{sitefs,sitefs-run,unzip,registry}.ts, handlers/files.ts
+  apps/api/src/routes/{data,system}.ts; nuevo apps/api/src/lib/extract-jobs.ts
+  apps/web/src/pages/Files.tsx, nuevo pages/FileEditor.tsx; components/Icon.tsx; styles.css
+  packages/shared/src/{agent-protocol,api-types,index}.ts
+  apps/web/package.json y pnpm-lock.yaml (se añade CodeMirror, que solo se descarga al abrir
+  el editor: unos 285 KB comprimidos)
+  tests/integration/archivos-editor.test.ts (nuevo), panel-update.test.ts, e2e/panel.spec.ts
+  Versión y documentación: package.json, install.sh, CHANGELOG, README, docs/{ADMIN-GUIDE,API}
+
+PRUEBAS
+  Tipos, lint, compilación y ShellCheck: correctos.
+  Unitarias e integración: 391 de 391. Instalador: 141/141. Actualizador: 25/25.
+  Navegador: 10 de 10. pnpm audit (producción): sin vulnerabilidades.
+  AlmaLinux 9 (SELinux enforcing) y Debian 13, x86_64:
+  - 1.0.5 instalada y actualizada a 1.0.6 desde el panel (GitHub simulado); en AlmaLinux 9
+    además contra el GitHub real. Datos anteriores intactos, sin servicios fallidos.
+  - Crear y guardar archivos con el usuario del sitio: propietario, permisos y contexto
+    SELinux conservados; nginx sirve lo editado; sin denegaciones SELinux.
+  - Solo lectura, conflicto, archivo de root, enlace externo y rutas fuera del sitio.
+  - ZIP pequeño, ZIP de 400 MB con porcentaje, inválido, malicioso, sin cuota, tar.gz,
+    agente detenido a mitad y repetición.
+  - Subida y descarga de 20 MB idénticas.
+  - Navegador real contra nginx: subida, editor y guardado, sin errores (CSP incluida).
+  Dos comprobaciones marcadas como fallidas en el primer pase eran errores del script de
+  prueba (pedir PHP a un sitio estático y contar mal las denegaciones SELinux); repetidas
+  correctamente, pasaron.
+
+SIN PROBAR
+  Raspberry Pi o un panel en ARM64 (solo el trabajo arm64 de GitHub), AlmaLinux 10, Ubuntu,
+  ejecución de un PHP editado en esta versión y el editor en móvil.
+
+PARA TENER EN CUENTA
+- El editor no pasa de 2 MB ni abre archivos que no sean UTF-8: hay que descargarlos.
+- Entre la comprobación de conflicto y el reemplazo queda una ventana de milisegundos frente
+  a una escritura simultánea por SFTP.
+
+------------------------------------------------------------------------------------------
+
+INFORME - DOGPANEL 1.0.5: LOS DOMINIOS NUEVOS NO CREAN app NI deploy
+Fecha: 2027-01-01
+No se accedió a la Raspberry Pi ni a ningún servidor real; las pruebas fueron en máquinas
+virtuales locales.
+
+DÓNDE SE CREABAN
+apps/agent/src/handlers/sites.ts, función ensureSiteDirs:
+- app/     al crear un sitio Node.js, Python o ASP.NET.
+- deploy/  al crear un sitio React, o si la aplicación se ejecutaba desde deploy/.
+- Además, Laravel creaba app/ porque su carpeta pública era app/public (y no creaba
+  public_html).
+El instalador ya no las creaba desde la 1.0.4.
+
+CÓMO QUEDÓ
+- Ya no se crea ninguna de las dos.
+- La carpeta de la aplicación la elige el usuario («Carpeta de la aplicación», cualquier nombre
+  sin espacios, hasta 4 niveles, fuera de las carpetas públicas y del sistema). La crea en
+  «Archivos». Si falta, el sitio se registra sin arrancar y «Iniciar» avisa qué carpeta crear.
+- «Compilar y publicar» admite cualquier carpeta (la forma anterior, deploy/<proyecto>, sigue
+  aceptándose en la API).
+- Cron usa la carpeta configurada de la aplicación.
+- Laravel nuevo: carpeta pública public_html/public (el proyecto va en public_html/).
+  Los Laravel anteriores siguen en app/public.
+- Detalle: el campo de carpeta ya no viene relleno con «app»; hay que escribir el nombre. Por
+  la API, si se omite, se sigue usando la ruta «app» (sin crearla), por compatibilidad.
+
+CARPETAS AL CREAR UN DOMINIO (comprobadas en servidor)
+  HTML estático, React        logs, public_html
+  PHP, Laravel, WordPress     logs, public_html, tmp
+  Node.js, Python, ASP.NET    logs, public_html, tmp
+  public_html: sitio web. logs: registros. tmp: temporales, sesiones y HOME de las aplicaciones.
+  Bajo demanda, como antes: acme (certificado), backups (exportar base), tmp (cron).
+
+ARCHIVOS MODIFICADOS
+  apps/agent/src/handlers/{sites,cron-logs}.ts
+  apps/api/src/routes/{sites,system}.ts
+  apps/web/src/pages/{Sites,Cron}.tsx
+  packages/shared/src/{sites,agent-protocol,api-types,index}.ts
+  tests/integration/{almacenamiento,api,tenants,panel-update}.test.ts
+  Versión y documentación: package.json (6), installer/install.sh, CHANGELOG.md, README.md,
+  docs/{ADMIN-GUIDE,HOSTING}.md; informe.txt (no se publica).
+
+PRUEBAS
+  Tipos, lint y compilación: correctos.
+  Unitarias e integración: 379 de 379. Instalador: 141/141. Actualizador: 25/25.
+  Extremo a extremo: 9/9. pnpm audit (producción, alto): sin vulnerabilidades.
+  Dos pruebas antiguas fallaron primero porque escribían en app/ sin crearla; se adaptaron
+  para crear la carpeta antes, como hará el usuario.
+
+  En máquinas virtuales, partiendo de una 1.0.4 con dominios Node, React y Laravel:
+  - AlmaLinux 9 (SELinux enforcing, sin denegaciones) y Debian 13: actualización a 1.0.5 desde
+    el panel; carpetas antiguas intactas y sitios respondiendo.
+  - Dominios nuevos: estático, React, PHP, Laravel, Node, Python y uno creado por el cliente
+    (ASP.NET solo en AlmaLinux): ninguno crea app ni deploy.
+  - Node en «mi-servidor», Python en «proyectos/api», ASP.NET en «servicio-net», React compilado
+    desde «tienda-web», instalación de dependencias npm y cron en la carpeta propia: correctos.
+  - El usuario crea carpetas con nombres libres (incluidos «app», «deploy» y «mis fotos»).
+  - Reaplicar los sitios antiguos en AlmaLinux: sin cambios.
+
+FUNCIONES EXISTENTES
+Administrador de archivos, cuotas, subidas, SFTP, límites PHP y actualizador no se modificaron;
+los cubren las pruebas automáticas. La actualización desde el panel y la raíz del administrador
+se comprobaron además en las máquinas virtuales.
+
+PUBLICACIÓN
+  Versión 1.0.5, commit 126431b, etiqueta v1.0.5.
+  https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.5
+  Flujos «CI» (53171871224) y «Release» (53171876926): terminados correctamente.
+  dogpanel-1.0.5.tar.gz, 1384863 bytes, SHA-256
+  2a3a82d5ad879850999d6bd2e1b0b976a3c4976e1024a2ea81f54e7323e00153
+  Verificado: el archivo descargado coincide con release.json y su contenido es idéntico al
+  del paquete probado. Con la versión publicada, una 1.0.4 la detectó y se actualizó contra
+  GitHub real (Debian 13).
+  No se tocaron las publicaciones anteriores.
+
+NO PROBADO / LIMITACIONES
+- Raspberry Pi y panel en ARM64 (solo el trabajo arm64 del flujo de GitHub).
+- AlmaLinux 10 y Ubuntu: no se repitieron en esta versión.
+- WordPress: no se creó uno en las máquinas virtuales.
+- Como antes, las carpetas llamadas app o deploy no se pueden borrar ni renombrar desde el
+  panel (protección de los sitios anteriores); tampoco las que cree ahora el usuario con esos
+  nombres. Con cualquier otro nombre sí.
+- Como antes, en un sitio PHP o Laravel recién creado «/» muestra la página inicial del panel
+  (index.html) hasta que se borre o reemplace.
+
+===============================================================================
+
+INFORME - DOGPANEL 1.0.4: ARCHIVOS, CUOTAS, CARPETAS POR SITIO Y ACTUALIZADOR
+Fecha: 2027-01-01
+Alcance: solo el proyecto dogpanel. No se accedió a la Raspberry Pi ni a ningún servidor real.
+Todas las pruebas de instalación y actualización se hicieron en máquinas virtuales locales.
+
+1. CAMBIOS REALIZADOS
+- Subida de archivos por fragmentos de 4 MB, sin tope fijo; con progreso, cancelación,
+  reanudación y suma SHA-256 por fragmento. Un solo botón «Subir archivo» y arrastrar y soltar.
+- Cuota de almacenamiento aplicada a subidas, editor, copias, extracciones y sesiones SFTP,
+  apartando espacio para las operaciones en curso.
+- Extracción ZIP medida antes de empezar, con ZIP64 y sin dejar restos si falla.
+- El administrador de archivos se abre en la raíz del sitio.
+- Cada sitio nuevo crea solo las carpetas que usa.
+- Mensaje final al actualizar desde el panel.
+- Versión 1.0.4 (CHANGELOG, README y docs actualizados).
+
+2. ARCHIVOS
+Nuevos:
+  apps/agent/src/sftp-guard.ts          apps/agent/src/site-folders.ts
+  apps/api/src/lib/storage.ts           apps/api/src/routes/uploads.ts
+  apps/web/src/lib/upload.ts            database/migrations/015_disk_reservations.sql
+  tests/integration/almacenamiento.test.ts   tests/unit/sftp-guard.test.ts
+Modificados:
+  apps/agent/src: exec.ts, main.ts, registry.ts, sitefs.ts, sitefs-run.ts, unzip.ts,
+    handlers/{cron-logs,dbtransfer,files,sites,ssl-sftp}.ts
+  apps/api/src: main.ts, scheduler.ts, lib/{accounts,hosting}.ts, routes/{data,index,ops,system}.ts
+  apps/web/src: lib/api.ts, pages/{Files,PanelUpdate}.tsx, styles.css
+  packages/shared/src: agent-protocol.ts, format.ts, index.ts, sites.ts
+  installer: install.sh, uninstall.sh, lib/{configure,recovery}.sh, templates/nginx-{panel,portal}.conf
+  docs: ADMIN-GUIDE.md, API.md, CONFIGURATION.md; README.md; CHANGELOG.md; package.json (6)
+  tests: integración (api, accounts, dominios, hosting, tenants, panel-update), unit/archivos
+  informe.txt (no se publica en GitHub)
+
+3. LÍMITES DE PHP Y CUOTAS
+Son datos distintos del plan. El límite de PHP (max_upload_mb y demás) sigue yendo al pool
+PHP-FPM de cada sitio y no se tocó. La cuota (disk_mb) es la única que limita las transferencias
+de archivos. No se modificó ningún plan ni cuota. DOGPANEL_MAX_UPLOAD_MB queda solo como máximo
+de una petición suelta (importaciones y la subida antigua de una sola petición).
+
+4. CUOTAS EN FTP Y SFTP
+- FTP: DOGPANEL no incluye servidor FTP. No hay nada que limitar y no se ha añadido uno.
+- SFTP: el tamaño máximo de archivo de cada usuario SFTP es el espacio libre de su cuenta
+  (pam_limits al iniciar sesión, prlimit durante ella: lo impone el núcleo). Con sesiones
+  abiertas el agente mide unas cuatro veces por segundo; si varias escrituras juntas rebasan la
+  cuota, cierra las sesiones que escriben y borra lo nuevo subido desde la última medición
+  correcta. Con la cuenta llena se puede seguir listando y borrando.
+- Margen que queda (no es un bloqueo exacto como una cuota del sistema de archivos):
+  * con la cuota llena, un archivo nuevo puede ocupar hasta ~1 MB (sshd necesita ese mínimo);
+  * en subidas a la vez o escalonadas puede quedar un archivo cortado a medias justo al límite;
+    el cliente SFTP recibe el error;
+  * archivos que empiecen y terminen entre dos mediciones podrían rebasarla.
+- Lo que escriben las propias aplicaciones del sitio se contabiliza cada 5 minutos.
+
+5. TAMAÑO MÁXIMO DE UN ZIP (Y DE CUALQUIER ARCHIVO)
+Lo menor de: cuota - espacio usado - espacio apartado por otras operaciones, y el 95 % del
+espacio libre del disco. Sin espacio en el plan: error 403 con las cifras; sin disco: 507.
+El espacio se aparta al empezar (tabla disk_reservations) y se libera al terminar, cancelar,
+tras 24 h, o a los 15 minutos sin actividad si otra operación lo necesita.
+
+6. PLAN ILIMITADO
+disk_mb vacío (NULL) = ilimitado, como ya lo representaba el sistema. No se interpreta como 0.
+Solo limita el disco real.
+
+7. EXTRACCIÓN ZIP
+Antes de extraer se suman los tamaños descomprimidos y se aparta ese espacio. Se extrae en una
+carpeta temporal junto al ZIP, controlando lo escrito (un ZIP que mienta se corta), y solo al
+terminar se mueve a su sitio. Si falla, se borra la carpeta temporal. Se mantienen el bloqueo de
+rutas maliciosas y enlaces; máximo 100.000 elementos.
+
+8. DIRECTORIO INICIAL "/"
+El administrador abre la raíz de la carpeta del sitio; public_html es una carpeta más. La carpeta
+actual va en la dirección (?dir=), así que recargar no vuelve a ningún sitio. Igual para el
+administrador al gestionar la cuenta de un cliente.
+Interpretación adoptada: la "raíz del usuario" es la de cada dominio (con varios dominios se
+elige en el desplegable), porque así está aislado DOGPANEL (un usuario Linux por dominio).
+En la raíz se pueden crear y borrar carpetas propias, pero no subir archivos: la raíz es de root,
+requisito del chroot de SFTP.
+
+9. AISLAMIENTO
+No cambia el modelo: las rutas son relativas al sitio, las operaciones se ejecutan con la
+identidad del usuario del sitio, se comprueba a qué cuenta pertenece el sitio y cada subida solo
+la puede continuar quien la abrió. Comprobado: ../../../etc rechazado (422) y sitio de otra
+cuenta 404.
+
+10 a 13. CARPETAS AL CREAR UN SITIO (comprobado en los servidores de prueba)
+  Tipo                          Carpetas
+  HTML estático / proxy         logs, public_html
+  React / SPA                   deploy, logs, public_html
+  PHP, Laravel, WordPress       logs, public_html, tmp
+  Node.js, Python, ASP.NET      app, logs, public_html, tmp
+Para qué sirve cada una:
+  public_html  única carpeta pública (también en Node, Python y ASP.NET, que antes usaban public)
+  logs         registros de Nginx/Apache y de la aplicación
+  tmp          temporales y sesiones de PHP, aplicaciones, compilaciones y cron
+  app          código de la aplicación (no público)
+  deploy       código a compilar (React) o aplicaciones que se ejecutan desde ahí
+Solo cuando hacen falta: acme (al pedir un certificado), backups (al exportar una base de
+datos), tmp (al programar una tarea o compilar; con Apache también).
+Ya no se crean de antemano: process, backups, acme; app y deploy en sitios que no los usan.
+Las carpetas de sitios existentes no se borran ni se mueven, y su carpeta pública no cambia.
+
+14. PROCESOS INTERNOS
+Cada función crea su carpeta cuando la necesita. Comprobado en servidores de prueba: Nginx,
+Apache, PHP-FPM, Node.js, Python, ASP.NET (.NET 8), cron, registros, exportación de base de
+datos y sitios anteriores tras actualizar.
+
+15. ACTUALIZADOR
+No se rediseñó la pantalla ni cambió el mecanismo (comprobar, descargar, SHA-256, instalar,
+verificar, revertir si falla). Se añadió el mensaje final con la versión realmente instalada.
+
+16. CÓMO SE CONFIRMA EL FINAL
+Solo aparece si la operación terminó en «succeeded» (tras descarga, SHA-256, instalación,
+servicios activos y panel respondiendo) Y la versión instalada coincide con la pedida. Si no
+coincide se muestra un aviso; si falla, el error de siempre.
+
+17. PRUEBAS Y RESULTADOS (sobre el código final)
+  Tipos, lint y compilación: correctos.
+  Unitarias e integración: 376 de 376.
+  Instalador: 141 de 141. Actualizador: 25 de 25.
+  Extremo a extremo (Chromium): 9 de 9. pnpm audit (producción, alto): sin vulnerabilidades.
+  En máquinas virtuales:
+  - Actualización 1.0.3 -> 1.0.4 desde el panel en AlmaLinux 9.9 y Debian 13: correcta,
+    sitios, archivos y carpetas conservados. GitHub se simuló dentro de la máquina (mismo
+    paquete, mismo SHA-256 y mismas direcciones).
+  - Instalación limpia en AlmaLinux 10.3 y Ubuntu 24.04: correcta.
+  - En las cuatro: subida de 700 MB íntegra (plan ilimitado) y descarga íntegra; 1,1 GB
+    rechazado en plan de 1 GB; ZIP de 2 MB que ocupa 2 GB rechazado en plan de 1 GB y extraído
+    en el ilimitado; casos SFTP (900 MB sin hueco, dos subidas de 500 MB a la vez en 4 rondas,
+    escalonadas, borrar con la cuota llena, subida válida íntegra).
+  - Equipo simulado de 2 GB (Debian, memoria del agente limitada a 768 MB): 700 MB y
+    extracción de 2 GB sin errores de memoria ni reinicios.
+  - Navegador: raíz "/", subida en public_html que se mantiene al recargar, mensaje final.
+  - SELinux enforcing en AlmaLinux 9 y 10: sin denegaciones.
+  - Plan de 5 GB: comprobado en las pruebas de integración, no en las máquinas virtuales.
+  - Límite de PHP: comprobado en integración que no cambia; en las máquinas el sitio PHP
+    mostraba el mismo valor antes y después de actualizar.
+
+18. DISTRIBUCIONES Y ARQUITECTURAS
+x86_64: AlmaLinux 9.9 y 10.3, Debian 13, Ubuntu 24.04.
+ARM64: solo el trabajo «arm64» del flujo de publicación de GitHub, que terminó correctamente;
+no se probó un panel en ARM64 en este equipo.
+
+PUBLICACIÓN
+Commit fb239f4 en main y etiqueta v1.0.4 en github.com/a8dogdark/dogpanel. Los flujos «CI» y
+«Release» terminaron correctamente. Paquete dogpanel-1.0.4.tar.gz (1383489 bytes), SHA-256
+b48bca52905c83eb3150338a1a7831a182c81e0ea139cae3bf992d6005b82de8, descargado y comprobado
+contra release.json.
+Con la versión ya publicada se instaló una 1.0.3 limpia (Debian 13) y se actualizó desde el
+panel contra GitHub real, sin simulación: quedó en 1.0.4 con sus sitios respondiendo.
+
+19. ERRORES ENCONTRADOS AL PROBAR Y CORREGIDOS
+- SFTP descontaba dos veces el archivo en curso y cortaba subidas válidas.
+- Una sesión nueva no tenía límite hasta la siguiente revisión.
+- No se borraban los parciales (hora de inicio del proceso mal calculada).
+- La vigilancia se retrasaba segundos con el disco ocupado (fsync) y se le escapaban subidas
+  simultáneas.
+- Con la cuenta llena habría cortado también a quien solo quería borrar.
+- El límite de inicio de sesión quedaba desfasado tras borrar archivos.
+
+20. PENDIENTE / LIMITACIONES
+- Raspberry Pi 4 física: no probada (no se accede a ella).
+- Actualización desde la 1.0.3 en AlmaLinux 10 y Ubuntu: no probada (sí instalación limpia).
+- Emisión real de un certificado Let's Encrypt: no probada (requiere dominio público); la
+  creación de acme/ bajo demanda se cubre en el modo de pruebas.
+- Compilación de un sitio React en servidor real: no probada (se comprobaron sus carpetas).
+- FTP: no existe en DOGPANEL.
+- SFTP: margen descrito en el punto 4. Si se necesita un límite exacto haría falta activar
+  cuotas del sistema de archivos.
+- Observado, anterior a este cambio: el actualizador intenta lanzar dogpanel-recover al acabar
+  y el registro anota que la unidad no existe; es inofensivo.
+
+===============================================================================
+
 INFORME - EL PANEL (8443) NO MOSTRABA EL INICIO DE SESIÓN
 Fecha: 2026-12-27. Pruebas solo en Ubuntu 26.04.1.
 
@@ -1108,3 +1684,64 @@ Observaciones:
 No probado: Raspberry Pi real, Debian/Ubuntu/x86_64 con esta compilación final, Let's Encrypt, correo.
 Recomendado en la Pi: comprobar límites de memoria (cgroups), SELinux de la imagen, cortafuegos y rendimiento.
 Paquete: release/dogpanel-1.0.2.tar.gz. No se publicó nada.
+
+=== RELEASE AUTOMÁTICA EN GITHUB (31-12-2026) ===
+Creados: .github/workflows/release.yml, installer/scripts/release-notes.mjs
+Modificados: installer/scripts/package-release.sh (excluye notas y copias «* copy*»), docs/UPDATE.md
+Probado: actionlint; pasos del workflow ejecutados en local sobre una copia de main con GitHub simulado
+(tag, 336/336, instalador, navegador, paquete, release-verify, publicación, fallo de subida, release
+existente, release.json, tags inválidos).
+No probado: ejecución real en GitHub Actions, runner ARM64, permisos de push y gh reales.
+Nota: main tiene «installer/install copy.sh», copia suelta; no entra en el paquete.
+La versión sigue en 1.0.2. No se publicó, no se hizo push ni se crearon tags.
+
+=== PUBLICACIÓN DE 1.0.2 EN GITHUB (01-01-2027) ===
+main: eaff9e4 (automatización) y c68850c (release.json, escrito por GitHub Actions). Tag v1.0.2.
+Workflow Release correcto, incluido ARM64. Release: https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.2
+Comprobado: SHA-256 del paquete descargado, release.json público y release-verify (1.0.0 y 1.0.1 reciben 1.0.2).
+No probado: pulsar el botón en un servidor real.
+Nota: el paquete de la Release lo genera GitHub; el de release/ en este equipo no es el publicado.
+
+=== USUARIOS, SITIOS Y TECNOLOGÍAS POR PLAN (01-01-2027) ===
+Versión sin cambios (1.0.2). Nada subido a GitHub. Sin migraciones.
+
+PROBLEMAS ENCONTRADOS
+- «Nuevo cliente» ya no pedía dominio ni tipo de sitio en este código (sin cambios ahí).
+- «Nuevo sitio web» ya exigía propietario, pero sin usuarios no lo explicaba ni bloqueaba el botón.
+- «Sitios web» ofrecía tecnologías sin mirar el plan ni lo instalado.
+- «Dominios» no permitía Node.js, Python ni ASP.NET.
+- La API aceptaba PHP, Node o .NET no instalados.
+
+CAMBIOS
+- GET /sites/options: tecnologías, versiones, Apache, bases de datos y SSL según plan del propietario y servidor.
+- La API valida con eso al crear (y al cambiar de versión). Sitios existentes se siguen editando.
+- POST /domains admite la configuración completa del sitio.
+- Mismo formulario en «Sitios web» y «Dominios», con base de datos y certificado opcionales.
+- Aviso y botón desactivado cuando no hay usuarios.
+
+ARCHIVOS
+apps/api/src/routes/sites.ts, apps/web/src/pages/Sites.tsx, apps/web/src/pages/Domains.tsx,
+packages/shared/src/api-types.ts, tests/integration/helpers.ts,
+tests/integration/opciones-sitio.test.ts (nuevo), tests/e2e/panel.spec.ts
+
+PRUEBAS
+- Tipos y estilo: correctos.
+- Unitarias e integración: 343/343 (las de integración simulan el software instalado).
+- Navegador: 9/9 (incluye sin usuarios, alta de cliente y dominio desde el portal).
+- AlmaLinux 9.9 x86_64, SELinux activo, 1.0.2 publicada actualizada con estos cambios (numerada 1.0.3 solo en la
+  copia de pruebas): los dos sitios antiguos siguieron respondiendo; PHP 8.2 con Apache, Node 24, Python 3.9,
+  .NET 8, .NET 10 y estático respondieron; sin propietario y versión no instalada, rechazados; base de datos
+  creada desde el formulario.
+
+PENDIENTE / LÍMITES
+- Estos cambios NO llegan a ningún servidor hasta publicar una versión nueva (1.0.2 ya está publicada).
+- Python: DOGPANEL solo gestiona el python3 del sistema; el selector muestra esa única versión.
+- La emisión real del certificado no se probó (la máquina de prueba no tiene un dominio público); solo la solicitud.
+- No probado en ARM64/Raspberry Pi ni AlmaLinux 10.
+
+=== PUBLICACIÓN DE 1.0.3 EN GITHUB (01-01-2027) ===
+main: 488f051 (versión 1.0.3) y 9a42f9a (release.json, escrito por GitHub Actions). Tag v1.0.3.
+CI y workflow Release correctos (incluido ARM64). Release: https://github.com/a8dogdark/dogpanel/releases/tag/v1.0.3
+Antes de subir: tipos, estilo, 343/343, ShellCheck, instalador 141/141, actualizador 25/25, navegador 9/9.
+Comprobado: SHA-256, release.json, release-verify (1.0.0, 1.0.1 y 1.0.2 reciben 1.0.3); contenido del paquete
+publicado igual al compilado aquí. No probado: pulsar el botón en un servidor real.

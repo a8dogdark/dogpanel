@@ -156,3 +156,13 @@ export async function withPackageLock<T>(op: Operation | undefined, label: strin
     release();
   }
 }
+
+/** Borra el registro de operaciones cuya tarea se eliminó del historial. */
+export async function deleteEvents(stateDir: string, ids: string[]): Promise<{ deleted: number }> {
+  let deleted = 0;
+  for (const id of ids) {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) continue;
+    await fs.unlink(eventsFile(stateDir, id)).then(() => deleted++, () => {});
+  }
+  return { deleted };
+}

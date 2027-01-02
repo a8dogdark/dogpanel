@@ -21,6 +21,8 @@ DP_ENV="${DP_ETC}/dogpanel.env"
 DP_USER="dogpanel"
 DP_NGINX_PANEL="/etc/nginx/conf.d/dogpanel-panel.conf"
 DP_NGINX_SITES="/etc/nginx/conf.d/dogpanel-sites.conf"
+# Reconocimiento de solicitudes maliciosas: archivo aparte, que sobrevive a una reversión (los sitios lo usan).
+DP_NGINX_GUARD="/etc/nginx/conf.d/dogpanel-guard.conf"
 DP_NGINX_PUBLIC="/etc/nginx/conf.d/dogpanel-public.conf"
 DP_NGINX_SITES_DIR="/etc/nginx/dogpanel/sites"
 DP_UNIT_DIR="/etc/systemd/system"

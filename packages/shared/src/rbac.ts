@@ -34,6 +34,8 @@ export const PERMISSIONS = [
   'users:read', 'users:write',
   'audit:read',
   'tasks:read',
+  // Borrar historiales y reiniciar el servidor: no terminan en «:read» y solo los tiene el administrador.
+  'tasks:delete', 'audit:write', 'logs:delete', 'server:reboot',
   'settings:write',
   'accounts:read', 'accounts:write',
   'plans:read', 'plans:write',

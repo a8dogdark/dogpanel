@@ -3,7 +3,8 @@ import type { AuditEntryDTO, ListeningPort } from '@dogpanel/shared';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
-import { Alert, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, PageHead, Select, Tabs, useAction } from '../components/ui';
+import { Alert, Badge, Button, Card, ConfirmDialog, ErrorBox, Field, IconButton, Input, Loading, PageHead, Select, SelectBox, Tabs, useAction, useSelection } from '../components/ui';
+import { Fail2banTab, LockedUsersTab } from './Bans';
 
 interface Firewall {
   backend: string;
@@ -12,12 +13,6 @@ interface Firewall {
   raw: string;
   manageable: boolean;
 }
-interface Fail2ban {
-  installed: boolean;
-  running?: boolean;
-  jails: Array<{ name: string; currentlyBanned: number; totalBanned: number; bannedIps: string[] }>;
-}
-
 function FirewallTab() {
   const { can } = useAuth();
   const q = useQuery<Firewall>('/security/firewall');
@@ -139,66 +134,78 @@ function PortsTab() {
   );
 }
 
-function Fail2banTab() {
-  const q = useQuery<Fail2ban>('/security/fail2ban');
-  if (q.error) return <ErrorBox error={q.error} onRetry={q.reload} />;
-  if (!q.data) return <Loading />;
-  if (!q.data.installed)
-    return (
-      <Card>
-        <Empty icon="shield" title="Fail2ban no está instalado">
-          Se recomienda instalarlo desde Software para bloquear ataques de fuerza bruta a SSH.
-        </Empty>
-      </Card>
-    );
-  return (
-    <div className="grid grid--2">
-      {q.data.jails.length === 0 && <Empty title="Sin jails activas (o sin permisos)" />}
-      {q.data.jails.map((j) => (
-        <Card key={j.name} title={j.name} icon="shield">
-          <dl className="kv">
-            <dt>Bloqueadas ahora</dt>
-            <dd>{j.currentlyBanned}</dd>
-            <dt>Total bloqueadas</dt>
-            <dd>{j.totalBanned}</dd>
-          </dl>
-          {j.bannedIps.length > 0 && <pre className="code-block mt">{j.bannedIps.join('\n')}</pre>}
-        </Card>
-      ))}
-    </div>
-  );
-}
-
 function AuditTab() {
+  const { can } = useAuth();
+  const write = can('audit:write');
   const [search, setSearch] = useState('');
   const [offset, setOffset] = useState(0);
   const q = useQuery<AuditEntryDTO[]>(`/audit${qs({ limit: 100, offset, q: search || undefined })}`);
+  const selection = useSelection((q.data ?? []).map((a) => a.id));
+  const [purge, setPurge] = useState<{ ids: Array<AuditEntryDTO['id']> } | { all: true } | null>(null);
+  const remove = async (body: NonNullable<typeof purge>) => {
+    await api.del('/audit', body);
+    selection.clear();
+    setOffset(0);
+    await q.reload();
+  };
   return (
     <Card
       flush
       title="Registro de auditoría"
-      actions={<Input placeholder="Buscar acción, objetivo o usuario…" value={search} onChange={(e) => (setSearch(e.target.value), setOffset(0))} style={{ width: 280 }} className="input--sm" />}
+      actions={
+        <>
+          <Input
+            placeholder="Buscar acción, objetivo o usuario…"
+            value={search}
+            onChange={(e) => (setSearch(e.target.value), setOffset(0), selection.clear())}
+            style={{ width: 280 }}
+            className="input--sm"
+          />
+          {write && (
+            <Button size="sm" icon="trash" variant="danger" onClick={() => setPurge({ all: true })}>
+              Limpiar todo
+            </Button>
+          )}
+        </>
+      }
     >
       {q.error && <ErrorBox error={q.error} />}
       {!q.data ? (
         <Loading />
       ) : (
         <>
+          {write && (
+            <div className="bulkbar" aria-live="polite">
+              <span className="small muted">{selection.selected.length ? `${selection.selected.length} seleccionado(s)` : 'Nada seleccionado'}</span>
+              {selection.someChecked && <IconButton label="Eliminar seleccionados" icon="trash" variant="danger" onClick={() => setPurge({ ids: selection.selected })} />}
+            </div>
+          )}
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
+                  {write && (
+                    <th className="select-col">
+                      <SelectBox label="Seleccionar todos los registros visibles" checked={selection.allChecked} some={selection.someChecked} onChange={selection.all} />
+                    </th>
+                  )}
                   <th>Fecha</th>
                   <th>Usuario</th>
                   <th>Acción</th>
                   <th>Objetivo</th>
                   <th>IP</th>
                   <th>Resultado</th>
+                  {write && <th />}
                 </tr>
               </thead>
               <tbody>
                 {q.data.map((a) => (
                   <tr key={a.id}>
+                    {write && (
+                      <td className="select-col">
+                        <SelectBox label={`Seleccionar ${a.action}`} checked={selection.has(a.id)} onChange={(v) => selection.toggle(a.id, v)} />
+                      </td>
+                    )}
                     <td className="small nowrap">{fmtDate(a.createdAt)}</td>
                     <td>{a.username ?? <span className="faint">sistema</span>}</td>
                     <td className="mono small">{a.action}</td>
@@ -207,20 +214,39 @@ function AuditTab() {
                     </td>
                     <td className="mono small">{a.ip}</td>
                     <td>{a.success ? <Badge tone="ok">OK</Badge> : <Badge tone="danger">fallo</Badge>}</td>
+                    {write && (
+                      <td className="actions">
+                        <IconButton label="Eliminar registro" variant="ghost" icon="trash" onClick={() => setPurge({ ids: [a.id] })} />
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <div className="row" style={{ padding: 12, justifyContent: 'flex-end' }}>
-            <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>
+            <Button size="sm" disabled={offset === 0} onClick={() => (selection.clear(), setOffset(Math.max(0, offset - 100)))}>
               Anterior
             </Button>
-            <Button size="sm" disabled={q.data.length < 100} onClick={() => setOffset(offset + 100)}>
+            <Button size="sm" disabled={q.data.length < 100} onClick={() => (selection.clear(), setOffset(offset + 100))}>
               Siguiente
             </Button>
           </div>
         </>
+      )}
+      {purge && (
+        <ConfirmDialog
+          title="Limpiar auditoría"
+          danger
+          confirmLabel="Eliminar"
+          message={
+            'all' in purge
+              ? 'Se eliminará el historial de auditoría COMPLETO. Quedará anotado quién lo hizo. Esta acción no se puede deshacer.'
+              : `Se eliminarán ${purge.ids.length} registro(s) seleccionados. Esta acción no se puede deshacer.`
+          }
+          onClose={() => setPurge(null)}
+          onConfirm={() => remove(purge)}
+        />
       )}
     </Card>
   );
@@ -228,11 +254,12 @@ function AuditTab() {
 
 export function SecurityPage() {
   const { can } = useAuth();
-  const [tab, setTab] = useState<'firewall' | 'ports' | 'fail2ban' | 'audit'>('firewall');
+  const [tab, setTab] = useState<'firewall' | 'ports' | 'fail2ban' | 'locked' | 'audit'>('firewall');
   const tabs: Array<{ id: typeof tab; label: string }> = [
     { id: 'firewall', label: 'Firewall' },
     { id: 'ports', label: 'Puertos' },
     { id: 'fail2ban', label: 'Fail2ban' },
+    { id: 'locked', label: 'Cuentas bloqueadas' },
   ];
   if (can('audit:read')) tabs.push({ id: 'audit', label: 'Auditoría' });
   return (
@@ -242,6 +269,7 @@ export function SecurityPage() {
       {tab === 'firewall' && <FirewallTab />}
       {tab === 'ports' && <PortsTab />}
       {tab === 'fail2ban' && <Fail2banTab />}
+      {tab === 'locked' && <LockedUsersTab />}
       {tab === 'audit' && <AuditTab />}
     </div>
   );

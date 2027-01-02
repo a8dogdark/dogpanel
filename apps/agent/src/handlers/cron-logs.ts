@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { ensureSiteFolder } from '../site-folders.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -124,7 +125,7 @@ async function siteLogSources(ctx: Ctx): Promise<LogSource[]> {
       ['apache-error', 'Apache'],
     ] as const) {
       if (await exists(path.join(ctx.config.sitesRoot, slug, 'logs', `${kind}.log`))) {
-        out.push({ id: `site:${slug}:${kind}`, label: `${slug} — ${label}`, group: 'app' });
+        out.push({ id: `site:${slug}:${kind}`, label: `${slug} — ${label}`, group: 'app', file: true });
       }
     }
   }
@@ -139,6 +140,7 @@ function staticSources(ctx: Ctx): Array<LogSource & { resolve: Resolved }> {
     { id: 'fail2ban', label: 'Fail2ban', group: 'security', resolve: { kind: 'file', path: '/var/log/fail2ban.log' } },
     { id: 'nginx:access', label: 'Nginx — acceso', group: 'nginx', resolve: { kind: 'file', path: '/var/log/nginx/access.log' } },
     { id: 'nginx:error', label: 'Nginx — errores', group: 'nginx', resolve: { kind: 'file', path: '/var/log/nginx/error.log' } },
+    { id: 'nginx:attacks', label: 'Nginx — solicitudes maliciosas', group: 'security', resolve: { kind: 'file', path: '/var/log/nginx/dogpanel-attacks.log' } },
     { id: 'nginx:panel', label: 'Nginx — panel', group: 'nginx', resolve: { kind: 'file', path: '/var/log/nginx/dogpanel-access.log' } },
     { id: 'panel:api', label: 'DOGPANEL — API', group: 'panel', resolve: { kind: 'file', path: path.join(ctx.config.logDir, 'api.log') } },
     { id: 'panel:agent', label: 'DOGPANEL — auditoría del agente', group: 'panel', resolve: { kind: 'file', path: path.join(ctx.config.logDir, 'agent-audit.log') } },
@@ -151,14 +153,15 @@ export async function logSources(ctx: Ctx): Promise<LogSource[]> {
   const out: LogSource[] = [];
   for (const s of staticSources(ctx)) {
     if (s.resolve.kind === 'file' && !(await exists(s.resolve.path))) continue;
-    out.push({ id: s.id, label: s.label, group: s.group });
+    out.push({ id: s.id, label: s.label, group: s.group, file: s.resolve.kind === 'file' });
   }
   return [...out, ...(await siteLogSources(ctx))];
 }
 
 function resolveSource(ctx: Ctx, id: string): Resolved {
   const st = staticSources(ctx).find((s) => s.id === id);
-  if (st) return st.resolve;
+  // En sandbox los archivos del sistema se buscan bajo su carpeta: nunca se tocan los del equipo.
+  if (st) return st.resolve.kind === 'file' && st.resolve.path.startsWith('/var/log/') ? { ...st.resolve, path: ctx.sys(st.resolve.path) } : st.resolve;
   const m = /^site:([a-z][a-z0-9-]{0,39}):(access|error|app|php-error|apache-error)$/.exec(id);
   if (m?.[1] && m[2]) return { kind: 'file', path: path.join(ctx.siteDir(m[1]), 'logs', `${m[2]}.log`) };
   throw new AgentError('LOG_NOT_ALLOWED', 'Fuente de log no permitida');
@@ -174,4 +177,89 @@ export async function logRead(ctx: Ctx, p: { source: string; lines: number }) {
   }
   if (!(await exists(r.path))) return { source: p.source, lines: [], missing: true };
   return { source: p.source, lines: await tailFile(r.path, p.lines) };
+}
+
+// ───────────────────────────── Limpieza de logs ─────────────────────────────
+
+/** Borrar líneas sueltas reescribe el archivo entero: solo tiene sentido en registros pequeños. */
+const MAX_EDIT_BYTES = 20 * 1024 * 1024;
+
+/** Solo los archivos de la lista blanca. El journal lo administra journald y no se edita. */
+function logFile(ctx: Ctx, source: string): string {
+  const r = resolveSource(ctx, source);
+  if (r.kind !== 'file') throw new AgentError('LOG_NOT_ALLOWED', 'El journal lo administra el sistema (journald): no se puede vaciar ni editar desde el panel');
+  return r.path;
+}
+
+/**
+ * Se abre el propio archivo (nunca a través de un enlace) y se conserva su inodo: los servicios
+ * lo tienen abierto en modo «añadir» y siguen escribiendo en él sin reiniciarse.
+ */
+async function openLog(file: string) {
+  try {
+    const handle = await fs.open(file, constants.O_RDWR | constants.O_NOFOLLOW);
+    if (!(await handle.stat()).isFile()) {
+      await handle.close();
+      throw new AgentError('LOG_NOT_ALLOWED', 'No es un archivo de registro');
+    }
+    return handle;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') throw new AgentError('NOT_FOUND', 'El archivo de log no existe');
+    if (code === 'ELOOP') throw new AgentError('LOG_NOT_ALLOWED', 'El registro es un enlace: no se toca');
+    throw e;
+  }
+}
+
+export async function logTruncate(ctx: Ctx, p: { source: string; rotated: boolean }) {
+  const file = logFile(ctx, p.source);
+  const handle = await openLog(file);
+  let freed: number;
+  try {
+    freed = (await handle.stat()).size;
+    await handle.truncate(0);
+  } finally {
+    await handle.close();
+  }
+  let removed = 0;
+  if (p.rotated) {
+    const dir = path.dirname(file);
+    const base = path.basename(file).replace(/[.]/g, '\\.');
+    const old = new RegExp(`^${base}([.-]\\d+)(\\.gz)?$`);
+    for (const name of await fs.readdir(dir)) {
+      if (!old.test(name)) continue;
+      const st = await fs.lstat(path.join(dir, name));
+      if (!st.isFile()) continue;
+      freed += st.size;
+      await fs.unlink(path.join(dir, name));
+      removed++;
+    }
+  }
+  return { freedBytes: freed, rotatedRemoved: removed };
+}
+
+export async function logDeleteLines(ctx: Ctx, p: { source: string; lines: string[] }) {
+  const handle = await openLog(logFile(ctx, p.source));
+  try {
+    if ((await handle.stat()).size > MAX_EDIT_BYTES) throw new AgentError('TOO_LARGE', 'El registro es demasiado grande para borrar líneas sueltas: vacíelo entero');
+    const all = (await handle.readFile('utf8')).split('\n');
+    const wanted = new Map<string, number>();
+    for (const l of p.lines) wanted.set(l, (wanted.get(l) ?? 0) + 1);
+    let deleted = 0;
+    // De la más reciente a la más antigua: es lo que se estaba viendo.
+    const kept: string[] = [];
+    for (let i = all.length - 1; i >= 0; i--) {
+      const left = wanted.get(all[i]!) ?? 0;
+      if (left > 0 && (all[i] !== '' || i < all.length - 1)) {
+        wanted.set(all[i]!, left - 1);
+        deleted++;
+      } else kept.push(all[i]!);
+    }
+    const data = Buffer.from(kept.reverse().join('\n'));
+    await handle.truncate(0);
+    await handle.write(data, 0, data.length, 0);
+    return { deleted, notFound: p.lines.length - deleted };
+  } finally {
+    await handle.close();
+  }
 }

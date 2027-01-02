@@ -44,9 +44,10 @@ stop_api_for_backup() {
 # Archivos del panel fuera de /etc/dogpanel, /opt y /var/lib (rutas relativas a /).
 _system_files() {
   local f
-  for f in "$DP_UNIT_DIR"/dogpanel-* "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_PUBLIC" \
+  for f in "$DP_UNIT_DIR"/dogpanel-* "$DP_NGINX_PANEL" "$DP_NGINX_SITES" "$DP_NGINX_GUARD" "$DP_NGINX_PUBLIC" \
     /etc/nginx/conf.d/dogpanel-dbadmin.conf "$DP_NGINX_SITES_DIR" /etc/logrotate.d/dogpanel "$DP_CLI" "$DP_LIBEXEC" \
     /etc/ssh/sshd_config /etc/fstab /etc/fail2ban/jail.d/dogpanel*.conf /etc/fail2ban/filter.d/dogpanel-auth.conf \
+    /etc/fail2ban/filter.d/dogpanel-web.conf /etc/fail2ban/jail.d/zz-dogpanel-trusted.conf \
     /etc/letsencrypt/renewal-hooks/deploy/dogpanel-reload-nginx; do
     [[ ! -e "$f" ]] || printf '%s\n' "${f#/}"
   done

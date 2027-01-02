@@ -4,6 +4,7 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PathError, resolveInside } from './fsutil.js';
 import { extractZip, ZipError, zipSize } from './unzip.js';
+import { WELCOME_HTML } from './welcome.js';
 
 /**
  * Operaciones sobre los archivos de un sitio.
@@ -56,7 +57,7 @@ export class SiteFsError extends Error {
   }
 }
 
-const PROTECTED_TOP = new Set(['', 'public', 'public_html', 'app', 'deploy', 'process', 'logs', 'tmp', 'acme', 'backups']);
+const PROTECTED_TOP = new Set(['', 'public', 'public_html', 'process', 'logs', 'tmp', 'acme', 'backups']);
 
 /** Marca de la página inicial que crea el panel: se puede reemplazar sin avisar. */
 export const PLACEHOLDER_MARK = 'Sitio creado con DOGPANEL';
@@ -97,9 +98,12 @@ export interface MergeResult {
 }
 
 /** La página inicial que crea el panel no es contenido del usuario: se reemplaza sin preguntar. */
+/** Página puesta por DOGPANEL y sin tocar: la bienvenida actual o el aviso de versiones anteriores. */
+const isDefaultPage = (text: string) => text === WELCOME_HTML || (text.length < 4096 && text.includes(PLACEHOLDER_MARK));
+
 async function isPlaceholder(file: string): Promise<boolean> {
   const text = await fs.readFile(file, 'utf8').catch(() => '');
-  return text.length < 4096 && text.includes(PLACEHOLDER_MARK);
+  return isDefaultPage(text);
 }
 
 /** Mueve el contenido de `from` dentro de `to`, sin atravesar enlaces del destino. */
@@ -610,7 +614,7 @@ export async function siteFsOp(root: string, q: SiteFsOp, onProgress: (p: Extrac
       });
       let placeholder = false;
       if (names.length === 1 && names[0] === 'index.html') {
-        placeholder = (await fs.readFile(path.join(abs, 'index.html'), 'utf8').catch(() => '')).includes(PLACEHOLDER_MARK);
+        placeholder = await isPlaceholder(path.join(abs, 'index.html'));
       }
       return { empty: names.length === 0 || placeholder, placeholder, entries: names.slice(0, 10) };
     }

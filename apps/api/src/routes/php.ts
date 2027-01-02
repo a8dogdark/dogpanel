@@ -157,7 +157,8 @@ export async function phpRoutes(app: FastifyInstance) {
       version,
       running: probe.running,
       error: probe.error,
-      settings: s.php_settings ?? {},
+      // Lo que rige: los predeterminados más lo que haya cambiado, ya recortado por plan y servidor.
+      settings: appliedPhpSettings(s),
       limits: {
         planMaxUploadMb: s.max_upload_mb,
         serverMaxUploadMb: s.php_limits?.serverMaxUploadMb ?? MAX_UPLOAD_MB,

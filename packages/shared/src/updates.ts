@@ -78,6 +78,8 @@ export interface UpdateHistoryEntry {
 export interface UpdatesDTO {
   data: UpdateCheck | null;
   running: { taskId: string; type: string } | null;
+  /** Comprobación automática diaria en marcha. */
+  checking: boolean;
   lastError: string | null;
   history: UpdateHistoryEntry[];
   /** Sitios que usan cada versión de PHP ("default" = la del sistema). */

@@ -43,9 +43,10 @@ export async function applySiteById(app: FastifyInstance, id: string, actor: str
   const db = app.db;
   const site = await getSite(db, id);
   try {
-    const applied = await app.agent.call<{ inHome?: boolean }>('sites.apply', { spec: buildSpec(site) }, { timeoutMs: 120_000, actor });
+    const applied = await app.agent.call<{ inHome?: boolean }>('sites.apply', { spec: buildSpec(site), welcome: site.welcome_pending }, { timeoutMs: 120_000, actor });
     if (applied?.inHome !== undefined) await db.query('UPDATE sites SET in_home = $2 WHERE id = $1', [id, applied.inHome]);
     await db.query("UPDATE sites SET status = CASE WHEN enabled THEN 'active' ELSE 'disabled' END, last_error = NULL, updated_at = now() WHERE id = $1", [id]);
+    if (site.welcome_pending) await db.query('UPDATE sites SET welcome_pending = false WHERE id = $1', [id]);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     await db.query("UPDATE sites SET status = 'error', last_error = $2, updated_at = now() WHERE id = $1", [id, msg.slice(0, 2000)]);
@@ -170,7 +171,7 @@ export async function enforceUsage(app: FastifyInstance, log: (msg: string) => v
 }
 
 /** Cambia cuando la forma de ejecutar los sitios en el servidor cambia entre versiones. */
-const SPEC_VERSION = 4;
+const SPEC_VERSION = 5;
 
 /**
  * Tras una actualización, vuelve a aplicar todos los sitios para que pasen a la nueva forma de

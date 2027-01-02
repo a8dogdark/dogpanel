@@ -115,6 +115,7 @@ if [[ "$PUBLIC_SITE" == 1 ]]; then
   conf_set DP_PUBLIC_DEFAULT_DISABLED "${PUBLIC_DEFAULT_DISABLED:-0}"
 fi
 install_support_files
+configure_fail2ban keep
 progress migrating
 run_migrations
 progress restarting

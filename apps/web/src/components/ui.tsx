@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
@@ -37,6 +38,106 @@ export function Button({
       {children}
     </button>
   );
+}
+
+// ───────────── Botón de icono con descripción ─────────────
+
+/**
+ * Descripción emergente para botones que solo muestran un icono: al pasar el cursor, al recibir
+ * el foco del teclado y, en pantallas táctiles, manteniendo pulsado (sin ejecutar la acción).
+ * Se posiciona sobre la ventana para que las tablas con desplazamiento no la recorten.
+ */
+export function Tip({ text, children }: { text: string; children: ReactNode }) {
+  const [at, setAt] = useState<{ x: number; y: number; below: boolean } | null>(null);
+  const press = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const show = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    const below = r.top < 44;
+    setAt({ x: Math.min(Math.max(r.left + r.width / 2, 80), window.innerWidth - 80), y: below ? r.bottom + 8 : r.top - 8, below });
+  };
+  const hide = () => (window.clearTimeout(press.current), setAt(null));
+  useEffect(() => () => window.clearTimeout(press.current), []);
+  return (
+    <span
+      className="tip"
+      onPointerEnter={(e) => e.pointerType !== 'touch' && show(e.currentTarget)}
+      onPointerLeave={(e) => e.pointerType !== 'touch' && hide()}
+      onFocus={(e) => e.target.matches(':focus-visible') && show(e.currentTarget)}
+      onBlur={hide}
+      onTouchStart={(e) => {
+        const el = e.currentTarget;
+        held.current = false;
+        press.current = window.setTimeout(() => ((held.current = true), show(el)), 450);
+      }}
+      onTouchMove={hide}
+      onTouchEnd={() => {
+        window.clearTimeout(press.current);
+        if (held.current) window.setTimeout(() => setAt(null), 1500);
+      }}
+      onContextMenu={(e) => held.current && e.preventDefault()}
+      onClickCapture={(e) => {
+        if (held.current) {
+          held.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        } else setAt(null);
+      }}
+    >
+      {children}
+      {at && (
+        <span className={`tip__bubble ${at.below ? 'tip__bubble--below' : ''}`} role="tooltip" style={{ left: at.x, top: at.y }}>
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Botón que solo muestra su icono; el nombre de la acción queda en la descripción. */
+export function IconButton({ label, ...rest }: Omit<Parameters<typeof Button>[0], 'children' | 'aria-label' | 'title'> & { label: string }) {
+  return (
+    <Tip text={label}>
+      <Button size="sm" aria-label={label} {...rest} />
+    </Tip>
+  );
+}
+
+/** Casilla de selección de una fila (o de todas, con estado intermedio). */
+export function SelectBox({ checked, some, label, onChange }: { checked: boolean; some?: boolean; label: string; onChange: (v: boolean) => void }) {
+  return (
+    <input
+      type="checkbox"
+      className="select-box"
+      aria-label={label}
+      checked={checked}
+      ref={(el) => {
+        if (el) el.indeterminate = !checked && !!some;
+      }}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** Selección múltiple sobre los elementos visibles; lo que desaparece de la lista deja de contar. */
+export function useSelection<T>(visible: T[]) {
+  const [chosen, setChosen] = useState<ReadonlySet<T>>(new Set());
+  const selected = visible.filter((k) => chosen.has(k));
+  return {
+    selected,
+    has: (k: T) => chosen.has(k),
+    toggle: (k: T, on: boolean) =>
+      setChosen((s) => {
+        const next = new Set(s);
+        if (on) next.add(k);
+        else next.delete(k);
+        return next;
+      }),
+    all: (on: boolean) => setChosen(new Set(on ? visible : [])),
+    clear: () => setChosen(new Set()),
+    allChecked: visible.length > 0 && selected.length === visible.length,
+    someChecked: selected.length > 0,
+  };
 }
 
 // ───────────── Tarjeta ─────────────

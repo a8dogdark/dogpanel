@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { Permission } from '@dogpanel/shared';
 import { useAuth } from '../lib/auth';
@@ -94,8 +94,20 @@ export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const loc = useLocation();
-  // Aviso de versión nueva, solo para administradores.
-  const notice = useQuery<{ version: string | null }>(can('panel:update') ? '/panel-update/notice' : null, { interval: 600_000 });
+  // Avisos de pendientes, solo para administradores. Leen lo ya comprobado: no consultan GitHub ni los repositorios.
+  const notice = useQuery<{ version: string | null }>(can('panel:update') ? '/panel-update/notice' : null, { interval: 60_000 });
+  const updates = useQuery<{ pending: number }>(can('software:read') ? '/updates/notice' : null, { interval: 60_000 });
+  useEffect(() => {
+    const refresh = () => (void notice.reload(), void updates.reload());
+    window.addEventListener('dp:notices', refresh);
+    return () => window.removeEventListener('dp:notices', refresh);
+  }, [notice.reload, updates.reload]);
+  // Al cambiar de sección se vuelve a mirar: tras actualizar, el color desaparece enseguida.
+  useEffect(() => void (notice.reload(), updates.reload()), [loc.pathname]);
+  const pending: Record<string, string | null> = {
+    '/panel-update': notice.data?.version ? `Versión ${notice.data.version} disponible` : null,
+    '/updates': updates.data?.pending ? `${updates.data.pending} paquete(s) por actualizar` : null,
+  };
   const current = NAV.flatMap((g) => g.items).find((i) => (i.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(i.to)));
 
   return (
@@ -115,7 +127,7 @@ export function Layout({ children }: { children: ReactNode }) {
               <div key={g.group}>
                 <div className="nav__group">{g.group}</div>
                 {items.map((i) => (
-                  <NavLink key={i.to} to={i.to} end={i.to === '/'} className={({ isActive }) => `nav__link ${isActive ? 'active' : ''}`} onClick={() => setOpen(false)}>
+                  <NavLink key={i.to} to={i.to} end={i.to === '/'} className={({ isActive }) => `nav__link ${isActive ? 'active' : ''} ${pending[i.to] ? 'nav__link--pending' : ''}`} title={pending[i.to] ?? undefined} onClick={() => setOpen(false)}>
                     <Icon name={i.icon} />
                     {i.label}
                   </NavLink>

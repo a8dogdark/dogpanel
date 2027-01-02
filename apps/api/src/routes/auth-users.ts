@@ -7,7 +7,8 @@ import { audit, createSession, fromPortal, iso, cookieName, sessionCookie } from
 import { getSystemInfo } from '../lib/sysinfo.js';
 import { router } from './helpers.js';
 
-const MAX_FAILED = 8;
+/** Se admiten tres fallos seguidos; el cuarto bloquea la cuenta (no la IP: de eso se ocupa Fail2ban). */
+const MAX_FAILED = 4;
 const LOCK_MINUTES = 15;
 
 interface UserRow {
@@ -63,9 +64,10 @@ export async function authRoutes(app: FastifyInstance) {
       const ok = await verifyPassword(body.password, u.password_hash);
       if (!ok || !u.is_active) {
         if (!ok) {
-          const failed = u.failed_attempts + 1;
+          // Un bloqueo ya cumplido empieza la cuenta de nuevo.
+          const failed = (u.locked_until ? 0 : u.failed_attempts) + 1;
           await db.query(
-            `UPDATE users SET failed_attempts = $2::int, locked_until = CASE WHEN $2::int >= $3::int THEN now() + ($4::text || ' minutes')::interval ELSE locked_until END WHERE id = $1`,
+            `UPDATE users SET failed_attempts = $2::int, locked_until = CASE WHEN $2::int >= $3::int THEN now() + ($4::text || ' minutes')::interval END WHERE id = $1`,
             [u.id, failed, MAX_FAILED, String(LOCK_MINUTES)],
           );
         }

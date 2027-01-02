@@ -106,7 +106,14 @@ describe('descomprimir ZIP', () => {
 });
 
 describe('carpetas del dominio', () => {
-  it.each(['public_html', 'deploy', 'process'])('%s no se puede eliminar, renombrar ni mover', async (dir) => {
+  it('deploy y app, si el cliente las crea, son carpetas corrientes', async () => {
+    await fs.mkdir(at('app'));
+    await expect(siteFsOp(site, { op: 'remove', path: 'app' })).resolves.toMatchObject({ deleted: true });
+    await expect(siteFsOp(site, { op: 'rename', path: 'deploy', newName: 'otro' })).resolves.toBeTruthy();
+    await fs.rename(at('otro'), at('deploy'));
+  });
+
+  it.each(['public_html', 'process'])('%s no se puede eliminar, renombrar ni mover', async (dir) => {
     for (const q of [{ op: 'remove', path: dir }, { op: 'rename', path: dir, newName: 'x' }, { op: 'move', path: dir, dest: 'tmp/x' }] as const) {
       await expect(siteFsOp(site, q)).rejects.toMatchObject({ code: 'PROTECTED' });
     }

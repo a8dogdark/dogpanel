@@ -14,7 +14,7 @@ import { asSite } from './sitefs-run.js';
 /** Carpetas del sistema: el cliente no las crea ni las elimina a mano. */
 const RESERVED = new Set(['logs', 'tmp', 'acme', 'backups', 'process']);
 /** Carpetas publicadas o de trabajo que no se pueden eliminar. */
-const PERMANENT = new Set([...RESERVED, 'public', 'public_html', 'app', 'deploy']);
+const PERMANENT = new Set([...RESERVED, 'public', 'public_html']);
 
 async function relabel(ctx: Ctx, dir: string): Promise<void> {
   if (hasBinary('restorecon')) await ctx.exec.run('restorecon', ['-R', dir], { mutating: true, allowFailure: true });
@@ -38,7 +38,7 @@ export async function ensureSiteFolder(ctx: Ctx, slug: string, name: string, mod
 export async function createTopFolder(ctx: Ctx, slug: string, name: string): Promise<{ created: true }> {
   if (RESERVED.has(name) || name === '.' || name === '..') throw new AgentError('PROTECTED', `El nombre ${name} está reservado`);
   if (await exists(path.join(ctx.siteDir(slug), name))) throw new AgentError('EXISTS', 'Ya existe');
-  await ensureSiteFolder(ctx, slug, name, name === 'deploy' ? 0o2700 : 0o2750);
+  await ensureSiteFolder(ctx, slug, name, 0o2750);
   return { created: true };
 }
 
@@ -51,4 +51,17 @@ export async function removeTopFolder(ctx: Ctx, slug: string, name: string): Pro
   await asSite(ctx, slug, { op: 'purge', path: name, keep: [] });
   await fs.rmdir(dir);
   return { deleted: true };
+}
+
+/** Renombrar una carpeta de primer nivel: la raíz del sitio es de root, así que lo hace el agente. */
+export async function renameTopFolder(ctx: Ctx, slug: string, name: string, newName: string): Promise<{ renamed: true }> {
+  if (PERMANENT.has(name) || name === '.' || name === '..') throw new AgentError('PROTECTED', 'No se puede modificar una carpeta estructural del sitio');
+  if (RESERVED.has(newName) || newName === '.' || newName === '..' || newName.includes('/')) throw new AgentError('PROTECTED', `El nombre ${newName} está reservado`);
+  const root = ctx.siteDir(slug);
+  const st = await fs.lstat(path.join(root, name)).catch(() => null);
+  if (!st?.isDirectory()) throw new AgentError('NOT_FOUND', 'No encontrado');
+  if (await exists(path.join(root, newName))) throw new AgentError('EXISTS', 'Ya existe');
+  await fs.rename(path.join(root, name), path.join(root, newName));
+  await relabel(ctx, path.join(root, newName));
+  return { renamed: true };
 }

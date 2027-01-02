@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { UpdatePackage, UpdatePreview, UpdatesDTO } from '@dogpanel/shared';
+import type { BootDTO, UpdatePackage, UpdatePreview, UpdatesDTO } from '@dogpanel/shared';
 import { useInstallConsole } from '../components/InstallConsole';
-import { Alert, Badge, Button, Card, Checkbox, Empty, ErrorBox, Input, Loading, Modal, PageHead, useAction } from '../components/ui';
+import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Input, Loading, Modal, PageHead, Spinner, useAction } from '../components/ui';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
@@ -48,7 +48,7 @@ function ConfirmUpdate({ packages, onClose, onStarted }: { packages: string[]; o
             ))}
           </ul>
           {plan.services.length > 0 && <Alert level="warning">Pueden reiniciarse estos servicios, con una interrupción breve: {plan.services.join(', ')}.</Alert>}
-          {plan.reboot && <Alert level="warning">Para que surta efecto habrá que reiniciar el servidor. El panel no lo reinicia: hágalo cuando le convenga.</Alert>}
+          {plan.reboot && <Alert level="warning">Para que surta efecto habrá que reiniciar el servidor. No se reinicia solo: use «Reiniciar servidor» cuando le convenga.</Alert>}
           {plan.database && (
             <>
               <Alert level="warning">Se actualiza un motor de base de datos. Antes, asegúrese de tener copias de seguridad válidas de todas las bases (sección «Backups»).</Alert>
@@ -130,6 +130,67 @@ function PackageTable({ packages, selected, toggle, write }: { packages: UpdateP
   );
 }
 
+/** Lo que se espera antes de avisar de que tarda más de lo normal. */
+const SLOW_REBOOT_MS = 5 * 60_000;
+
+/** Sigue el reinicio tolerando que la conexión se pierda; solo dice «online» cuando el servidor responde ya reiniciado. */
+function Rebooting({ bootId, onDone }: { bootId: string; onDone: () => void }) {
+  const [phase, setPhase] = useState<'leaving' | 'down' | 'online'>('leaving');
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    let stop = false;
+    let timer = 0;
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        const now = await api.get<BootDTO>('/system/boot');
+        if (stop) return;
+        if (now.bootId !== bootId) return setPhase('online');
+      } catch {
+        if (stop) return;
+        setPhase('down');
+      }
+      setSlow(Date.now() - started > SLOW_REBOOT_MS);
+      timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [bootId]);
+
+  return (
+    <div className="reboot-overlay" role="alertdialog" aria-modal="true" aria-label="Reinicio del servidor">
+      {phase === 'online' ? (
+        <div>
+          <span className="online-dot" aria-hidden="true" />
+          <h2>Servidor online</h2>
+          <p className="muted">Conexión recuperada.</p>
+          <Button variant="primary" onClick={onDone}>
+            Continuar
+          </Button>
+        </div>
+      ) : (
+        <div role="status">
+          <Spinner large />
+          <h2>Servidor reiniciando</h2>
+          <p className="muted">
+            {phase === 'down' ? 'Sin conexión con el servidor; se sigue intentando.' : 'El reinicio comenzará en unos segundos. La conexión se interrumpirá temporalmente.'}
+          </p>
+          {slow && (
+            <>
+              <Alert level="warning">Está tardando más de lo habitual. No se puede asegurar que haya vuelto: compruébelo en la consola de su proveedor. Se sigue intentando.</Alert>
+              <Button onClick={() => window.location.reload()}>Recargar la página</Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UpdatesPage() {
   const { can } = useAuth();
   const write = can('software:write');
@@ -139,10 +200,15 @@ export function UpdatesPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
   const [confirm, setConfirm] = useState<string[] | null>(null);
+  const [reboot, setReboot] = useState(false);
+  /** Identificador de arranque anterior al reinicio: mientras no cambie, no ha vuelto. */
+  const [rebooting, setRebooting] = useState<string | null>(null);
+  // Cada comprobación o actualización terminada puede cambiar el aviso del menú.
+  useEffect(() => void window.dispatchEvent(new Event('dp:notices')), [q.data?.data?.checkedAt]);
 
   if (q.error && !q.data) return <ErrorBox error={q.error} onRetry={q.reload} />;
   if (!q.data) return <Loading />;
-  const { data, running, lastError, history, phpSites } = q.data;
+  const { data, running, checking, lastError, history, phpSites } = q.data;
   const all = data?.packages ?? [];
   const shown = all.filter((p) => p.name.toLowerCase().includes(filter.toLowerCase()));
   const security = shown.filter((p) => p.type === 'security');
@@ -167,6 +233,11 @@ export function UpdatesPage() {
         subtitle={data ? `${data.distro} · ${data.manager.toUpperCase()} · última comprobación ${fmtDate(data.checkedAt)}` : 'Todavía no se ha comprobado'}
         actions={
           <>
+            {can('server:reboot') && (
+              <Button variant="danger" icon="restart" disabled={Boolean(running)} onClick={() => setReboot(true)}>
+                Reiniciar servidor
+              </Button>
+            )}
             {running && (
               <Button onClick={() => openConsole(running.taskId)}>Ver el progreso</Button>
             )}
@@ -174,8 +245,8 @@ export function UpdatesPage() {
               <Button
                 variant="primary"
                 icon="refresh"
-                loading={busy === 'check' || running?.type === 'updates.check'}
-                disabled={Boolean(running)}
+                loading={busy === 'check' || checking || running?.type === 'updates.check'}
+                disabled={Boolean(running) || checking}
                 onClick={() => void run('check', async () => started((await api.post<{ taskId: string }>('/updates/check')).taskId))}
               >
                 Buscar actualizaciones
@@ -185,7 +256,7 @@ export function UpdatesPage() {
         }
       />
       {lastError && <Alert level="error" title="La última búsqueda falló">{lastError}</Alert>}
-      {data?.rebootRequired && <Alert level="warning">El sistema indica que necesita reiniciarse para aplicar actualizaciones ya instaladas. El panel nunca lo reinicia solo.</Alert>}
+      {data?.rebootRequired && <Alert level="warning">El sistema indica que necesita reiniciarse para aplicar actualizaciones ya instaladas. Nunca se reinicia solo: use «Reiniciar servidor» cuando le convenga.</Alert>}
 
       {data && (
         <>
@@ -319,6 +390,21 @@ export function UpdatesPage() {
         )}
       </Card>
       {confirm && <ConfirmUpdate packages={confirm} onClose={() => setConfirm(null)} onStarted={started} />}
+      {reboot && (
+        <ConfirmDialog
+          title="Reiniciar el servidor"
+          danger
+          confirmLabel="Reiniciar servidor"
+          typeToConfirm="REINICIAR"
+          message="Se apagará y volverá a arrancar todo el servidor: el panel, los sitios, las bases de datos y el correo estarán fuera de servicio unos minutos."
+          onClose={() => setReboot(false)}
+          onConfirm={async () => {
+            const r = await api.post<{ bootId: string }>('/system/reboot', { confirm: 'REINICIAR' });
+            setRebooting(r.bootId);
+          }}
+        />
+      )}
+      {rebooting && <Rebooting bootId={rebooting} onDone={() => (setRebooting(null), void q.reload())} />}
     </div>
   );
 }

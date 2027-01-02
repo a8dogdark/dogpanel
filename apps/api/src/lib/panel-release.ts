@@ -4,7 +4,7 @@ import { RELEASE_METADATA_URL, releaseManifestSchema, type HostFacts, type Relea
 import type { Db } from '../db.js';
 
 const MAX_BYTES = 512 * 1024;
-export const CHECK_EVERY_MS = 6 * 3600_000;
+export const CHECK_EVERY_MS = 3600_000;
 
 export function parseManifest(text: string): ReleaseManifest {
   let raw: unknown;
@@ -44,14 +44,27 @@ export async function readRelease(db: Db): Promise<ReleaseCache> {
   return { checkedAt: new Date(row.checked_at).toISOString(), manifest: parsed.success ? parsed.data : null, error: row.error };
 }
 
+const inFlight = new WeakMap<Db, Promise<ReleaseCache>>();
+
+/** Varias sesiones pidiéndolo a la vez comparten una única consulta a GitHub. */
+export function checkRelease(db: Db, fetcher: typeof fetch = fetch): Promise<ReleaseCache> {
+  let current = inFlight.get(db);
+  if (!current) {
+    current = queryRelease(db, fetcher).finally(() => inFlight.delete(db));
+    inFlight.set(db, current);
+  }
+  return current;
+}
+
 /** Consulta la fuente oficial y guarda el resultado. Un fallo no borra lo último conocido. */
-export async function checkRelease(db: Db, fetcher: typeof fetch = fetch): Promise<ReleaseCache> {
+async function queryRelease(db: Db, fetcher: typeof fetch): Promise<ReleaseCache> {
   let manifest: ReleaseManifest | null = null;
   let error: string | null = null;
   try {
     const res = await fetcher(RELEASE_METADATA_URL, { signal: AbortSignal.timeout(15_000), headers: { 'cache-control': 'no-cache' } });
     // 404: todavía no se ha publicado ninguna versión.
     if (res.status !== 404) {
+      if (res.status === 403 || res.status === 429) throw new Error('GitHub ha limitado las consultas; se volverá a intentar en una hora');
       if (!res.ok) throw new Error(`GitHub respondió ${res.status}`);
       const text = await res.text();
       if (text.length > MAX_BYTES) throw new Error('Metadatos demasiado grandes');

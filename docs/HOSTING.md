@@ -95,6 +95,10 @@ Admite todos los componentes. Aun así, asigne memoria y CPU por plan: sin ellos
 
 El SFTP, las operaciones del gestor de archivos y el correo **no** cuentan para CPU/RAM de la cuenta. El tráfico de SFTP y correo no se contabiliza.
 
+## PHP por defecto
+
+1 GB de subida (`upload_max_filesize`), `post_max_size` igual más 8 MB, `memory_limit` 256 MB y 300 s de ejecución y de entrada. Rigen el menor entre el valor, el plan y el máximo del servidor.
+
 ## Aislamiento
 
 - Un usuario Linux por sitio; PHP-FPM, Apache, cron y aplicaciones se ejecutan con él.

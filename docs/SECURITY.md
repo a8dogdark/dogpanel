@@ -19,6 +19,17 @@
 - **Primer acceso**: los usuarios creados por un admin deben cambiar su contraseña (opcional, activado por defecto).
 - No existen contraseñas predeterminadas.
 
+La cuenta se bloquea 15 minutos al cuarto fallo de contraseña seguido; un acceso completo (con doble factor) borra la cuenta de fallos. Se desbloquea en Seguridad → Cuentas bloqueadas.
+
+## Bloqueos de IP
+
+- Jails propias (`/etc/fail2ban/jail.d/dogpanel.conf`): `dogpanel-auth` (10 accesos fallidos en 10 min) y `dogpanel-web` (una sola solicitud maliciosa, 24 h).
+- Qué es «maliciosa» lo decide `/etc/nginx/conf.d/dogpanel-guard.conf`, que mira la dirección pedida y el agente de usuario, **no el contenido de los formularios**. La solicitud recibe un 302 a https://www.google.com/ y queda en `/var/log/nginx/dogpanel-attacks.log`.
+- `dogpanel-web` nunca bloquea los rangos de Cloudflare ni las direcciones de confianza (Seguridad → Fail2ban).
+- Si hay un `ignoreip` propio en `jail.local`, tiene prioridad sobre la lista de confianza en las jails ajenas al panel.
+- Borrar líneas sueltas de un log hace que Fail2ban lo relea: un ataque ocurrido dentro de su ventana (1 min en web, 10 min en el panel) puede volver a bloquear la IP.
+- Detrás de un proxy distinto de Cloudflare, Nginx ve la IP del proxy: añádala a las de confianza.
+
 ## CSRF
 
 Cada sesión tiene un token CSRF aleatorio, entregado por `GET /api/auth/me`. Toda petición `POST/PUT/PATCH/DELETE` debe incluir `x-csrf-token` igual al de la sesión. Junto con `SameSite=Strict`, impide peticiones cruzadas.

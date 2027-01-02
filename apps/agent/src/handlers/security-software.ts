@@ -4,7 +4,6 @@ import { promises as fs } from 'node:fs';
 import type { ListeningPort } from '@dogpanel/shared';
 import { AgentError, type Ctx } from '../context.js';
 import { runDnf, runTransient } from '../transient.js';
-import { hasBinary } from '../exec.js';
 import { detectFirewall } from './system.js';
 import { detectPhpVersions } from '../platform.js';
 import { inspectById, inventory } from '../software.js';
@@ -94,23 +93,6 @@ export async function ports(ctx: Ctx): Promise<{ ports: ListeningPort[] }> {
   }
   const uniq = new Map(out.map((p) => [`${p.protocol}/${p.address}/${p.port}`, p]));
   return { ports: [...uniq.values()].sort((a, b) => a.port - b.port) };
-}
-
-export async function fail2ban(ctx: Ctx) {
-  if (!hasBinary('fail2ban-client')) return { installed: false, jails: [] };
-  const r = await ctx.exec.run('fail2ban-client', ['status'], { allowFailure: true });
-  const list = /Jail list:\s*(.*)/.exec(r.stdout)?.[1]?.split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9_.-]+$/.test(s)) ?? [];
-  const jails = [];
-  for (const j of list) {
-    const s = await ctx.exec.run('fail2ban-client', ['status', j], { allowFailure: true });
-    jails.push({
-      name: j,
-      currentlyBanned: Number(/Currently banned:\s*(\d+)/.exec(s.stdout)?.[1] ?? 0),
-      totalBanned: Number(/Total banned:\s*(\d+)/.exec(s.stdout)?.[1] ?? 0),
-      bannedIps: /Banned IP list:\s*(.*)/.exec(s.stdout)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [],
-    });
-  }
-  return { installed: true, running: r.code === 0, jails };
 }
 
 // ───────────────────────────── Software ─────────────────────────────
@@ -264,6 +246,12 @@ export async function softwareInstall(ctx: Ctx, p: { component: string }) {
     // Los paquetes RPM no activan sus servicios al instalarse.
     const unit = id === 'php' ? 'php-fpm.service' : id === 'certbot' ? 'certbot-renew.timer' : null;
     if (unit) await ctx.exec.run('systemctl', ['enable', '--now', unit], { mutating: true, allowFailure: true });
+  }
+  // Instalar el paquete no basta: hay que crear las jails del panel.
+  if (id === 'fail2ban') {
+    const script = `${process.env.DOGPANEL_INSTALLER_DIR ?? '/opt/dogpanel/current/installer'}/component.sh`;
+    const done = await runTransient(ctx, [], ['/usr/bin/env', 'bash', script, 'security'], 300_000);
+    if (done.code !== 0) throw new AgentError('EXEC_FAILED', `No se pudieron configurar las protecciones: ${(done.stdout + done.stderr).trim().split('\n').slice(-6).join('\n')}`);
   }
   if (!r.dryRun) await verifyInstalled(ctx, id);
   return { installed: id, packages: pkgs, dryRun: r.dryRun };

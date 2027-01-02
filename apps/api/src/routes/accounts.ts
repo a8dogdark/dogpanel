@@ -63,7 +63,7 @@ const planCreate = z.object({
   enabledFeatures: optIn.default([]),
   phpVersions: phpList.default([]),
   maxMailboxes: limit.default(10),
-  maxUploadMb: uploadSize.default(128),
+  maxUploadMb: uploadSize.default(1024),
   disabledExtensions: nameList.default([]),
   disabledApps: z.array(z.enum(APP_IDS)).max(20).default([]),
 });

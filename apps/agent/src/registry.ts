@@ -18,7 +18,8 @@ import * as php from './handlers/php.js';
 import * as updates from './handlers/updates.js';
 import * as panel from './handlers/panel.js';
 import * as webapps from './handlers/webapps.js';
-import { readEvents } from './operations.js';
+import { deleteEvents, readEvents } from './operations.js';
+import * as bans from './handlers/security-bans.js';
 
 type Handler<A extends AgentAction> = (ctx: Ctx, params: AgentParsedParams<A>) => Promise<unknown>;
 type Registry = { [A in AgentAction]: Handler<A> };
@@ -115,7 +116,16 @@ export const HANDLERS: Registry = {
   'security.firewallAllow': (ctx, p) => sec.firewallAllow(ctx, p),
   'security.firewallRemove': (ctx, p) => sec.firewallRemove(ctx, p),
   'security.ports': (ctx) => sec.ports(ctx),
-  'security.fail2ban': (ctx) => sec.fail2ban(ctx),
+  'security.fail2ban': (ctx) => bans.state(ctx),
+  'security.ban': (ctx, p) => bans.ban(ctx, p),
+  'security.unban': (ctx, p) => bans.unban(ctx, p),
+  'security.trusted': (ctx, p) => bans.setTrusted(ctx, p),
+  'security.blocks': (ctx, p) => bans.blocks(ctx, p),
+  'logs.clear': (ctx, p) => cl.logTruncate(ctx, p),
+  'logs.deleteLines': (ctx, p) => cl.logDeleteLines(ctx, p),
+  'ops.delete': (ctx, p) => deleteEvents(ctx.config.stateDir, p.operationIds),
+  'system.boot': (ctx) => system.boot(ctx),
+  'system.reboot': (ctx) => system.reboot(ctx),
   'software.detect': (ctx) => sec.softwareDetect(ctx),
   'ops.read': (ctx, p) => readEvents(ctx.config.stateDir, p.operationId, p.after),
   'software.install': (ctx, p) => sec.softwareInstall(ctx, p),
@@ -126,5 +136,5 @@ export const READ_ONLY_ACTIONS = new Set<AgentAction>([
   'agent.ping', 'panel.status', 'updates.check', 'updates.preview', 'webapps.versions', 'webapps.status', 'php.extensions', 'php.probe', 'db.tableCount', 'system.info', 'system.metrics', 'services.list', 'services.diagnose', 'sites.status', 'sites.usage', 'sites.traffic', 'versions.status', 'mail.hash',
   'nginx.test', 'nginx.status', 'db.status', 'db.list', 'files.list', 'files.read', 'files.probe', 'files.measure', 'files.extractProgress', 'sftp.guard', 'ssl.status',
   'backup.verify', 'cron.history', 'logs.sources', 'logs.read', 'security.firewall', 'security.ports',
-  'security.fail2ban', 'software.detect', 'ops.read',
+  'security.fail2ban', 'security.blocks', 'system.boot', 'software.detect', 'ops.read',
 ]);

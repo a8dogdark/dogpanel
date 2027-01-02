@@ -1,6 +1,7 @@
 import { packageListSchema } from './updates.js';
 import { semverSchema } from './release.js';
 import { z } from 'zod';
+import { ipSchema, jailSchema } from './security.js';
 import { accountLimitsSchema, NODE_VERSIONS, PHP_EXTENSIONS, PHP_EXTRA_VERSIONS } from './runtime.js';
 import { appAdminPasswordSchema, appAdminUserSchema, APP_IDS, appPathSchema } from './apps.js';
 import { extensionNameSchema } from './php.js';
@@ -65,7 +66,8 @@ export const AGENT_ACTIONS = {
   'services.diagnose': z.object({ name: z.string().regex(SERVICE_NAME_RE) }).strict(),
 
   // Sitios / Nginx
-  'sites.apply': z.object({ spec: siteSpecSchema }).strict(),
+  // welcome: solo al crear el dominio; después su index.html es del cliente.
+  'sites.apply': z.object({ spec: siteSpecSchema, welcome: z.boolean().default(false) }).strict(),
   'sites.migrate': z.object({ spec: siteSpecSchema, sftpUsers: z.array(z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/)).max(200).default([]) }).strict(),
   'sites.remove': z.object({ slug: slugSchema, deleteFiles: z.boolean().default(false) }).strict(),
   'sites.status': site,
@@ -307,6 +309,17 @@ export const AGENT_ACTIONS = {
     .strict(),
   'security.ports': z.object({}).strict(),
   'security.fail2ban': z.object({}).strict(),
+  'security.ban': z.object({ jail: jailSchema, ip: ipSchema }).strict(),
+  'security.unban': z.object({ jail: jailSchema, ip: ipSchema }).strict(),
+  'security.trusted': z.object({ ips: z.array(ipSchema).max(100) }).strict(),
+  'security.blocks': z.object({ ip: ipSchema }).strict(),
+
+  // Registros y mantenimiento
+  'logs.clear': z.object({ source: z.string().regex(/^[a-z0-9:._-]{1,80}$/), rotated: z.boolean().default(false) }).strict(),
+  'logs.deleteLines': z.object({ source: z.string().regex(/^[a-z0-9:._-]{1,80}$/), lines: z.array(z.string().max(20_000)).min(1).max(2000) }).strict(),
+  'ops.delete': z.object({ operationIds: z.array(z.uuid()).max(1000) }).strict(),
+  'system.boot': z.object({}).strict(),
+  'system.reboot': z.object({}).strict(),
 
   // Software
   'software.detect': z.object({}).strict(),
@@ -457,6 +470,8 @@ export interface LogSource {
   id: string;
   label: string;
   group: 'system' | 'panel' | 'nginx' | 'security' | 'app' | 'service';
+  /** Es un archivo: se puede vaciar o editar (el journal no). */
+  file?: boolean;
 }
 
 export interface PhpModule {

@@ -146,7 +146,7 @@ if [[ -n "$FW_APPLIED" ]]; then
   ok "Reglas de firewall del panel retiradas"
 fi
 
-rm -f /etc/fail2ban/jail.d/dogpanel.conf /etc/fail2ban/filter.d/dogpanel-auth.conf
+rm -f /etc/fail2ban/jail.d/dogpanel.conf /etc/fail2ban/filter.d/dogpanel-auth.conf /etc/fail2ban/filter.d/dogpanel-web.conf /etc/fail2ban/jail.d/zz-dogpanel-trusted.conf
 # Sin el agente, el tope de tamaño de las cuentas SFTP quedaría fijo para siempre.
 rm -f /etc/security/limits.d/90-dogpanel-sftp.conf
 command -v fail2ban-client >/dev/null && run_quiet fail2ban-client reload

@@ -79,7 +79,7 @@ describe('acciones (sandbox)', () => {
   });
 
   it('crea un sitio: carpetas, vhost y pool PHP', async () => {
-    await ag.client.call('sites.apply', { spec: { slug: 'demo-test', domain: 'demo.test', type: 'php', docRoot: 'public', phpVersion: '8.3' } });
+    await ag.client.call('sites.apply', { spec: { slug: 'demo-test', domain: 'demo.test', type: 'php', docRoot: 'public', phpVersion: '8.3' }, welcome: true });
     const site = path.join(ag.config.sitesRoot, 'demo-test');
     expect(existsSync(path.join(site, 'public/index.html'))).toBe(true);
     const vhost = readFileSync(path.join(ag.config.sandboxDir, 'etc/nginx/dogpanel/sites/demo-test.conf'), 'utf8');

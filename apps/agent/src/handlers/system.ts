@@ -1,8 +1,8 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
-import type { SystemInfo, SystemMetrics } from '@dogpanel/shared';
+import type { BootDTO, SystemInfo, SystemMetrics } from '@dogpanel/shared';
 import { DOGPANEL_VERSION } from '@dogpanel/shared';
-import type { Ctx } from '../context.js';
+import { AgentError, type Ctx } from '../context.js';
 import { hasBinary } from '../exec.js';
 
 interface CpuTimes {
@@ -139,4 +139,43 @@ export async function info(ctx: Ctx): Promise<SystemInfo> {
     agentMode: ctx.config.mode,
     agentVersion: DOGPANEL_VERSION,
   };
+}
+
+// ───────────────────────────── Reinicio ─────────────────────────────
+
+export const REBOOT_UNIT = 'dogpanel-reboot';
+
+export async function boot(ctx: Ctx): Promise<BootDTO> {
+  const id = (await fs.readFile(ctx.sys('/proc/sys/kernel/random/boot_id'), 'utf8').catch(() => '')).trim();
+  return { bootId: id || 'sandbox', bootedAt: new Date(Math.round((Date.now() - os.uptime() * 1000) / 1000) * 1000).toISOString() };
+}
+
+/** Archivos de bloqueo de DNF: contienen el PID de quien está trabajando. */
+const DNF_LOCKS = ['/var/run/dnf.pid', '/var/cache/dnf/metadata_lock.pid', '/var/lib/dnf/rpmdb_lock.pid'];
+
+/** Reiniciar a mitad de una instalación de paquetes puede dejar el sistema inservible. */
+async function packagesBusy(ctx: Ctx): Promise<boolean> {
+  if (ctx.platform.packageManager === 'apt') {
+    const r = await ctx.exec.run('apt-get', ['check', '-qq'], { allowFailure: true, timeoutMs: 120_000 });
+    // «Could not open lock file» es falta de permisos, no otro gestor trabajando.
+    return r.code !== 0 && /could not get lock|held by process/i.test(r.stderr);
+  }
+  for (const file of DNF_LOCKS) {
+    const pid = Number((await fs.readFile(ctx.sys(file), 'utf8').catch(() => '')).trim());
+    if (Number.isInteger(pid) && pid > 1 && (await fs.stat(`/proc/${pid}`).catch(() => null))) return true;
+  }
+  return false;
+}
+
+/**
+ * Reinicio pedido por el administrador. No admite ningún dato de entrada: la orden es fija y se
+ * programa unos segundos más tarde para que la respuesta llegue al navegador.
+ */
+export async function reboot(ctx: Ctx): Promise<{ scheduled: true; bootId: string; dryRun: boolean }> {
+  const updating = await ctx.exec.run('systemctl', ['is-active', 'dogpanel-selfupdate.service'], { allowFailure: true });
+  if (/^(active|activating)$/.test(updating.stdout.trim())) throw new AgentError('BUSY', 'DOGPANEL se está actualizando: espere a que termine');
+  if (await packagesBusy(ctx)) throw new AgentError('BUSY', 'El gestor de paquetes está instalando o actualizando: reinicie cuando termine');
+  const { bootId } = await boot(ctx);
+  const r = await ctx.exec.run('systemd-run', ['--collect', '--quiet', `--unit=${REBOOT_UNIT}`, '--on-active=5s', '--timer-property=AccuracySec=1s', '--', '/usr/bin/systemctl', 'reboot'], { mutating: true, timeoutMs: 30_000 });
+  return { scheduled: true, bootId, dryRun: r.dryRun };
 }

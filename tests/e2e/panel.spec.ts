@@ -242,13 +242,13 @@ test('administrador de archivos: subidas, editor, archivo nuevo y descompresión
     { name: 'uno.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(3 * 1024 * 1024, 1) },
     { name: 'dos.txt', mimeType: 'text/plain', buffer: Buffer.from('dos') },
   ]);
-  await expect(page.getByRole('cell', { name: 'dos.txt' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'dos.txt', exact: true })).toBeVisible();
   await expect(subidas).toHaveCount(0);
   // Un error sí se queda, con su motivo, hasta la siguiente tanda.
   await elegir.setInputFiles({ name: 'dos.txt', mimeType: 'text/plain', buffer: Buffer.from('otra') });
   await expect(subidas).toContainText('ya existe');
   await elegir.setInputFiles({ name: 'tres.txt', mimeType: 'text/plain', buffer: Buffer.from('tres') });
-  await expect(page.getByRole('cell', { name: 'tres.txt' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'tres.txt', exact: true })).toBeVisible();
   await expect(subidas).toHaveCount(0);
 
   // Archivo nuevo: se abre en el editor, se escribe, se guarda y se conserva.
@@ -297,7 +297,7 @@ test('administrador de archivos: subidas, editor, archivo nuevo y descompresión
   await expect(texto).toHaveText('ajeno');
   await page.goBack();
   await expect(editor).toBeHidden();
-  await expect(page.getByRole('cell', { name: 'config.json' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'config.json', exact: true })).toBeVisible();
 
   // Descompresión: se ve mientras trabaja y desaparece al terminar.
   const zip = execFileSync('python3', [
@@ -306,25 +306,63 @@ test('administrador de archivos: subidas, editor, archivo nuevo y descompresión
     'import io,sys,zipfile\nb=io.BytesIO()\nz=zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED)\nfor i in range(8): z.writestr(f"extraido/{i}.bin", bytes(30*1024*1024))\nz.close()\nsys.stdout.buffer.write(b.getvalue())',
   ], { maxBuffer: 16 * 1024 * 1024 });
   await elegir.setInputFiles({ name: 'sitio.zip', mimeType: 'application/zip', buffer: zip });
-  await page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Extraer' }).click();
+  await page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Descomprimir aquí' }).click();
   await page.getByRole('button', { name: 'Descomprimir aquí' }).last().click();
   const extracciones = page.getByRole('list', { name: 'Extracciones' });
   await expect(extracciones).toContainText('sitio.zip');
   await expect(extracciones).toContainText(/Descomprimiendo archivo… \d+ %/);
-  await expect(page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Extraer' })).toBeDisabled();
+  await expect(page.getByRole('row', { name: /sitio\.zip/ }).getByRole('button', { name: 'Descomprimir aquí' })).toBeDisabled();
   // Tras recargar sigue a la vista (salvo que ya hubiera terminado).
   await page.reload();
   const resultado = page.getByRole('dialog', { name: 'Resultado de sitio.zip' });
-  await expect(page.getByRole('cell', { name: 'extraido' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('cell', { name: 'extraido', exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(extracciones).toHaveCount(0);
   if (await resultado.isVisible()) await resultado.getByRole('button', { name: 'Cerrar' }).last().click();
 
   await elegir.setInputFiles({ name: 'roto.zip', mimeType: 'application/zip', buffer: Buffer.from('no es un zip') });
-  await page.getByRole('row', { name: /roto\.zip/ }).getByRole('button', { name: 'Extraer' }).click();
+  await page.getByRole('row', { name: /roto\.zip/ }).getByRole('button', { name: 'Descomprimir aquí' }).click();
   await page.getByRole('button', { name: 'Descomprimir aquí' }).last().click();
   await expect(extracciones).toContainText('No es un archivo ZIP válido');
   await extracciones.getByRole('button', { name: 'Quitar el aviso' }).click();
   await expect(extracciones).toHaveCount(0);
+  // Barra solo con iconos y descripción al pasar el cursor; ni accesos «deploy»/«app» ni zona de arrastre.
+  const subir = page.getByRole('button', { name: 'Subir archivos', exact: true });
+  await expect(subir).toHaveText('');
+  await expect(subir).toHaveClass(/btn--primary/);
+  await subir.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Subir archivos');
+  await expect(page.getByText(/Arrastre archivos/)).toHaveCount(0);
+  for (const name of ['deploy', 'app']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+
+  // Selección múltiple: copiar, mover y eliminar varios de una vez.
+  await page.getByRole('button', { name: 'Nueva carpeta' }).click();
+  await page.getByRole('dialog', { name: 'Nueva carpeta' }).getByLabel('Nombre').fill('destino');
+  await page.getByRole('button', { name: 'Aceptar' }).click();
+  await page.getByLabel('Seleccionar dos.txt').check();
+  await page.getByLabel('Seleccionar tres.txt').check();
+  await expect(page.getByText('2 seleccionado(s)')).toBeVisible();
+  await page.getByRole('button', { name: 'Copiar seleccionados' }).click();
+  const copiar = page.getByRole('dialog', { name: 'Copiar 2 elementos' });
+  await copiar.getByLabel(/Carpeta de destino/).fill('public_html/destino');
+  await copiar.getByRole('button', { name: 'Copiar', exact: true }).click();
+  await expect(page.getByText('Copiado: 2 elemento(s)')).toBeVisible();
+
+  // Un fallo parcial se cuenta tal cual: no se anuncia que todo salió bien.
+  await page.getByRole('button', { name: 'Mover seleccionados' }).click();
+  const mover = page.getByRole('dialog', { name: 'Mover 2 elementos' });
+  await mover.getByLabel(/Carpeta de destino/).fill('public_html/destino');
+  await mover.getByRole('button', { name: 'Mover', exact: true }).click();
+  const fallos = page.getByRole('dialog', { name: 'Resultado de la operación' });
+  await expect(fallos).toContainText('Movido: 0 de 2. No se pudo con 2');
+  await fallos.getByRole('button', { name: 'Cerrar' }).last().click();
+
+  await page.getByLabel('Seleccionar todos').check();
+  await page.getByRole('button', { name: 'Eliminar seleccionados' }).click();
+  const borrar = page.getByRole('dialog', { name: 'Eliminar seleccionados' });
+  await expect(borrar).toContainText(/Se van a eliminar \d+ elemento/);
+  await page.screenshot({ path: 'test-results/archivos-seleccion.png', fullPage: true });
+  await borrar.getByRole('button', { name: /^Eliminar \d+$/ }).click();
+  await expect(page.getByText('Carpeta vacía')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -428,4 +466,78 @@ test('varios administradores: cada uno ve y puede solo lo suyo', async ({ page, 
   await baja.getByRole('button', { name: 'Confirmar' }).click();
   await expect(baja).toBeHidden();
   await expect(page.getByRole('cell', { name: 'desactivado' })).toBeVisible();
+});
+
+test('historiales, seguridad y reinicio: selección, limpieza y confirmaciones', async ({ browser }) => {
+  // Dirección propia: los accesos de las pruebas anteriores agotan el límite por IP.
+  const page = await (await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': '10.30.0.1' } })).newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await login(page);
+
+  await page.getByRole('navigation').getByRole('link', { name: 'Tareas', exact: true }).click();
+  await page.getByRole('tab', { name: 'Historial de instalaciones' }).click();
+  await page.getByRole('tab', { name: 'Todas' }).click();
+  await page.getByLabel('Seleccionar todas las tareas terminadas').check();
+  await page.getByRole('button', { name: 'Eliminar seleccionadas' }).click();
+  await page.getByRole('dialog', { name: 'Eliminar tareas del historial' }).getByRole('button', { name: 'Eliminar', exact: true }).click();
+  await expect(page.getByText('Sin tareas recientes')).toBeVisible();
+
+  await page.getByRole('navigation').getByRole('link', { name: 'Seguridad', exact: true }).click();
+  await page.getByRole('tab', { name: 'Fail2ban' }).click();
+  await expect(page.getByText(/Fail2ban no está instalado|Protecciones activas/).first()).toBeVisible();
+  await page.getByRole('tab', { name: 'Cuentas bloqueadas' }).click();
+  await expect(page.getByText(/No hay cuentas bloqueadas|Bloqueada hasta/).first()).toBeVisible();
+  await page.getByRole('tab', { name: 'Auditoría' }).click();
+  await page.screenshot({ path: 'test-results/auditoria.png' });
+  await page.getByRole('button', { name: 'Limpiar todo' }).click();
+  await page.getByRole('dialog', { name: 'Limpiar auditoría' }).getByRole('button', { name: 'Eliminar', exact: true }).click();
+  await expect(page.getByRole('cell', { name: 'audit.purge', exact: true })).toBeVisible();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+
+  await page.getByRole('navigation').getByRole('link', { name: 'Actualizaciones', exact: true }).click();
+  await page.getByRole('button', { name: 'Reiniciar servidor' }).click();
+  const reinicio = page.getByRole('dialog', { name: 'Reiniciar el servidor' });
+  await expect(reinicio.getByRole('button', { name: 'Reiniciar servidor' })).toBeDisabled();
+  await reinicio.getByRole('button', { name: 'Cancelar' }).click();
+
+  // Avisos naranjas del menú: aparecen con pendientes y desaparecen al dejar de haberlos.
+  let version: string | null = '9.9.9';
+  let pending = 3;
+  await page.route('**/api/panel-update/notice', (r) => r.fulfill({ json: { version } }));
+  await page.route('**/api/updates/notice', (r) => r.fulfill({ json: { pending } }));
+  const menu = page.getByRole('navigation');
+  const panel = menu.getByRole('link', { name: 'Actualizar DOGPANEL' });
+  const sistema = menu.getByRole('link', { name: 'Actualizaciones' });
+  const notices = () => page.evaluate(() => void window.dispatchEvent(new Event('dp:notices')));
+  await notices();
+  await expect(panel).toHaveClass(/nav__link--pending/);
+  await expect(sistema).toHaveClass(/nav__link--pending/);
+  await expect(menu.getByRole('link', { name: 'Software' })).not.toHaveClass(/pending/);
+  await page.screenshot({ path: 'test-results/avisos.png' });
+  version = null;
+  pending = 0;
+  await notices();
+  await expect(panel).not.toHaveClass(/nav__link--pending/);
+  await expect(sistema).not.toHaveClass(/nav__link--pending/);
+
+  // Reinicio: no dice «online» hasta que responde con un arranque distinto, y tolera el corte.
+  let step = 0;
+  await page.route('**/api/system/reboot', (r) => r.fulfill({ status: 202, json: { scheduled: true, bootId: 'antes' } }));
+  await page.route('**/api/system/boot', (r) => {
+    step++;
+    if (step === 1) return r.fulfill({ json: { bootId: 'antes', bootedAt: new Date().toISOString() } });
+    if (step === 2) return r.abort();
+    return r.fulfill({ json: { bootId: 'despues', bootedAt: new Date().toISOString() } });
+  });
+  await page.getByRole('button', { name: 'Reiniciar servidor' }).click();
+  await reinicio.getByLabel(/REINICIAR/).fill('REINICIAR');
+  await reinicio.getByRole('button', { name: 'Reiniciar servidor' }).click();
+  const estado = page.getByRole('alertdialog', { name: 'Reinicio del servidor' });
+  await expect(estado).toContainText('Servidor reiniciando');
+  await expect(estado).toContainText('Sin conexión', { timeout: 10_000 });
+  await expect(estado).toContainText('Servidor online', { timeout: 10_000 });
+  await estado.getByRole('button', { name: 'Continuar' }).click();
+  await expect(estado).toBeHidden();
+  expect(errors).toEqual([]);
 });

@@ -14,6 +14,8 @@ El progreso se ve en la misma página; durante el reinicio deja de responder uno
 
 Una instalación anterior a esta función necesita actualizarse **una vez** con los tres comandos del [README](../README.md#instalación) para que aparezca la sección.
 
+El panel consulta GitHub una vez por hora; el menú se pone naranja cuando hay una versión nueva. Los paquetes del sistema se consultan una vez al día y nunca se instalan solos.
+
 ## Con el instalador
 
 Descargue y ejecute `install.sh` como en el README. Detecta la instalación, mantiene orígenes permitidos, perfil y ajustes, respalda y, si falla, recupera la versión anterior.

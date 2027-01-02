@@ -49,8 +49,6 @@ alma_pkgs_fail2ban() {
 
 # Opciones de las jails generadas por DOGPANEL.
 alma_fail2ban_jail_options() {
-  # backend=auto: el log de Nginx es un archivo, no está en el journal.
-  [[ "${1:-}" == file ]] && printf 'backend  = auto\n'
   # Sin fail2ban-firewalld se bloquea directamente con nftables.
   rpm -q fail2ban-firewalld >/dev/null 2>&1 || printf 'banaction = nftables-multiport\n'
 }

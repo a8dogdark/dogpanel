@@ -5,6 +5,8 @@ import { buildApp } from './app.js';
 import { enforceUsage, upgradeSites } from './lib/hosting.js';
 import { reconcileTasks } from './lib/task-log.js';
 import { startScheduler } from './scheduler.js';
+import { watchBans } from './lib/bans.js';
+import { dailyUpdateCheck } from './lib/system-updates.js';
 import { resetReservations, storageTick, syncSftpGuard } from './lib/storage.js';
 
 async function main() {
@@ -28,6 +30,8 @@ async function main() {
         paused: () => app.maintenance.isActive(),
         releaseFetch: config.releaseFetch,
         everyMinute: () => storageTick(app),
+        // Bloqueos de Fail2ban (cada minuto) y actualizaciones del sistema (una vez al día).
+        background: [() => watchBans(app), () => dailyUpdateCheck(app)],
       })
     : () => {};
   await app.listen({ host: config.host, port: config.port });

@@ -33,7 +33,7 @@ FORCE=0
 [[ "${3:-}" == "--force" ]] && FORCE=1
 
 [[ "$ACTION" == list ]] && { component_list; exit 0; }
-[[ "$ACTION" == add ]] || die "Uso: component.sh list | add <componente> [--force]"
+[[ "$ACTION" == add || "$ACTION" == security ]] || die "Uso: component.sh list | add <componente> [--force] | security"
 [[ $EUID -eq 0 ]] || die "Ejecute como root"
 [[ -f "$DP_CONF" ]] || die "DOGPANEL no está instalado"
 
@@ -45,4 +45,10 @@ detect_arch
 detect_hardware
 detect_firewall
 detect_selinux
+if [[ "$ACTION" == security ]]; then
+  # Jails de Fail2ban del panel, tras instalarlo desde «Software».
+  PANEL_PORT="$(conf_get DP_PANEL_PORT)"
+  configure_fail2ban
+  exit 0
+fi
 component_add "$NAME" "$FORCE"

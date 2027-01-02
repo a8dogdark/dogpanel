@@ -55,6 +55,7 @@ export function createCtx(config: AgentConfig, exec: Executor, platform: Platfor
 /** Rutas propias de DOGPANEL en el sistema. */
 export const PATHS = {
   nginxSitesDir: '/etc/nginx/dogpanel/sites',
+  nginxGuardFile: '/etc/nginx/conf.d/dogpanel-guard.conf',
   sshdDropIn: '/etc/ssh/sshd_config.d/50-dogpanel-sftp.conf',
   cronFile: '/etc/cron.d/dogpanel-jobs',
   cronScriptsDir: '/etc/dogpanel/cron',

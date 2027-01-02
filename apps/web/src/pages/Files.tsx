@@ -6,7 +6,7 @@ import { uploadFile } from '../lib/upload';
 import { useAuth } from '../lib/auth';
 import { fmtDate, useQuery } from '../lib/hooks';
 import { Icon } from '../components/Icon';
-import { Alert, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, Input, Loading, Modal, PageHead, Select, useAction, useToast } from '../components/ui';
+import { Alert, Button, Card, Checkbox, ConfirmDialog, Empty, ErrorBox, Field, IconButton, Input, Loading, Modal, PageHead, Select, SelectBox, Tip, useAction, useSelection, useToast } from '../components/ui';
 
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
 
@@ -40,14 +40,13 @@ export function FilesPage() {
   // Se abre la raíz del sitio; la carpeta actual vive en la dirección y sobrevive a recargar.
   const path = params.get('dir') ?? '';
   const setPath = (dir: string) => setParams({ ...(siteId ? { site: siteId } : {}), ...(dir ? { dir } : {}) });
-  const root = useQuery<{ entries: FileEntry[] }>(site && path ? `/files/list${qs({ siteId, path: '' })}` : null);
   const list = useQuery<{ entries: FileEntry[] }>(site && siteId ? `/files/list${qs({ siteId, path })}` : null);
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [extension, setExtension] = useState('');
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
   const [chmodding, setChmodding] = useState<FileEntry | null>(null);
-  const [transfer, setTransfer] = useState<FileEntry | null>(null);
+  const [transfer, setTransfer] = useState<{ action: 'copy' | 'move'; names: string[] } | null>(null);
   const [dest, setDest] = useState('');
   const [deleting, setDeleting] = useState<FileEntry | null>(null);
   const [extracting, setExtracting] = useState<string | null>(null);
@@ -55,13 +54,14 @@ export function FilesPage() {
   const [newName, setNewName] = useState('');
   const [mode, setMode] = useState('');
   const [mkdir, setMkdir] = useState(false);
-  const [over, setOver] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const { run, busy } = useAction();
   const toast = useToast();
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const queue = useRef<Promise<void>>(Promise.resolve());
+  const [bulkDelete, setBulkDelete] = useState<FileEntry[] | null>(null);
+  const [failures, setFailures] = useState<{ title: string; items: string[] } | null>(null);
   const [result, setResult] = useState<{ name: string; dir: string; added: number; files: string[]; skippedCount: number; skipped: string[]; links: number } | null>(null);
   const write = can('files:write');
   // La cola sigue aunque se cambie de carpeta: se recarga la que esté a la vista.
@@ -76,6 +76,45 @@ export function FilesPage() {
   const crumbs = path ? path.split('/') : [];
   // Los temporales de subidas y extracciones en curso no se muestran.
   const entries = list.data?.entries.filter((e) => !/^\.dp-(upload|extract|save)-/.test(e.name)) ?? [];
+
+  const selection = useSelection(entries.map((f) => f.name));
+  // La selección es de la carpeta que se ve: al cambiar de carpeta o de sitio empieza de cero.
+  useEffect(() => selection.clear(), [siteId, path]);
+  const chosen = entries.filter((f) => selection.has(f.name));
+
+  /** Aplica una acción a varios elementos, de uno en uno, y cuenta con exactitud lo que falló. */
+  async function bulk(key: string, names: string[], done: string, action: (name: string) => Promise<unknown>) {
+    const errors: string[] = [];
+    await run(key, async () => {
+      for (const name of names) {
+        try {
+          await action(name);
+        } catch (e) {
+          errors.push(`${name}: ${errorMessage(e)}`);
+        }
+      }
+    });
+    const ok = names.length - errors.length;
+    if (errors.length) setFailures({ title: `${done}: ${ok} de ${names.length}. No se pudo con ${errors.length}`, items: errors });
+    else toast.success(`${done}: ${ok} elemento(s)`);
+    await list.reload();
+  }
+
+  /** El navegador descarga archivo por archivo; las carpetas no se pueden descargar. */
+  function downloadChosen() {
+    const files = chosen.filter((f) => f.type === 'file');
+    files.forEach((f, i) =>
+      window.setTimeout(() => {
+        const a = document.createElement('a');
+        a.href = `/api/files/download${qs({ siteId, path: join(path, f.name) })}`;
+        a.download = f.name;
+        document.body.append(a);
+        a.click();
+        a.remove();
+      }, i * 400),
+    );
+    if (files.length < chosen.length) toast.info(`Se descargan ${files.length} archivo(s); las carpetas no se pueden descargar (puede comprimirlas antes)`);
+  }
 
   const patch = (key: number, change: Partial<UploadItem>) => setUploads((all) => all.map((u) => (u.key === key ? { ...u, ...change } : u)));
 
@@ -233,41 +272,20 @@ export function FilesPage() {
           }
           actions={
             <>
-              {(
-                [
-                  [home, 'Carpeta pública (visible en Internet)'],
-                  ['deploy', 'Privada: proyectos y código fuente'],
-                ] as const
-              )
-                .filter(([dir]) => dir === home || (path ? root.data : list.data)?.entries.some((e) => e.name === dir && e.type === 'dir'))
-                .map(([dir, title]) => (
-                  <Button key={dir} size="sm" variant="ghost" title={title} onClick={() => setPath(dir)}>
-                    {dir}
-                  </Button>
-                ))}
-              <Button size="sm" icon="arrowUp" disabled={!path} onClick={() => setPath(crumbs.slice(0, -1).join('/'))} aria-label="Subir un nivel" />
-              <Button size="sm" icon="refresh" onClick={() => void list.reload()} aria-label="Actualizar" />
+              <IconButton label="Subir un nivel" icon="arrowUp" disabled={!path} onClick={() => setPath(crumbs.slice(0, -1).join('/'))} />
+              <IconButton label="Actualizar" icon="refresh" onClick={() => void list.reload()} />
               {write && (
                 <>
-                  <Button
-                    size="sm"
+                  <IconButton
+                    label="Reparar permisos"
                     icon="shield"
                     disabled={!path}
                     loading={busy === 'perm'}
-                    title="Carpetas 2750 y archivos 640: usted y su PHP escriben, el servidor web solo lee"
                     onClick={() => void run('perm', () => api.post('/files/fix-permissions', { siteId, path }), 'Permisos recomendados aplicados').then(list.reload)}
-                  >
-                    Reparar permisos
-                  </Button>
-                  <Button size="sm" icon="file" disabled={!path} title={path ? undefined : 'Abra una carpeta para crear archivos'} onClick={() => (setNewName(''), setExtension(''), setCreating(true))}>
-                    Nuevo archivo
-                  </Button>
-                  <Button size="sm" icon="folder" onClick={() => (setNewName(''), setMkdir(true))}>
-                    Carpeta
-                  </Button>
-                  <Button size="sm" icon="upload" variant="primary" disabled={!path} title={path ? undefined : 'Abra una carpeta para subir archivos'} onClick={() => fileInput.current?.click()}>
-                    Subir archivo
-                  </Button>
+                  />
+                  <IconButton label="Nuevo archivo" icon="filePlus" disabled={!path} onClick={() => (setNewName(''), setExtension(''), setCreating(true))} />
+                  <IconButton label="Nueva carpeta" icon="folderPlus" onClick={() => (setNewName(''), setMkdir(true))} />
+                  <IconButton label="Subir archivos" icon="upload" variant="primary" disabled={!path} onClick={() => fileInput.current?.click()} />
                   <input
                     ref={fileInput}
                     type="file"
@@ -286,26 +304,34 @@ export function FilesPage() {
           {write && !path && (
             <div style={{ padding: 12 }}>
               <Alert level="info">
-                Esta es la raíz de su alojamiento. Los archivos de la web van en <code>{home}</code>.
+                Esta es la raíz de su alojamiento. Los archivos de la web van en{' '}
+                <button type="button" className="link-button" onClick={() => setPath(home)}>
+                  <code>{home}</code>
+                </button>
+                .
               </Alert>
             </div>
           )}
-          {write && path && (
-            <div
-              className={`dropzone ${over ? 'over' : ''}`}
-              style={{ margin: 12 }}
-              onDragOver={(e) => (e.preventDefault(), setOver(true))}
-              onDragLeave={() => setOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setOver(false);
-                upload(e.dataTransfer.files);
-              }}
-            >
-              <div className="row" style={{ justifyContent: 'center' }}>
-                <Icon name="upload" /> Arrastre archivos aquí para subirlos a <code>/{path}</code>
-                <Checkbox label="sobrescribir existentes" checked={overwrite} onChange={setOverwrite} />
-              </div>
+          {entries.length > 0 && (
+            <div className="bulkbar" aria-live="polite">
+              <span className="small muted">{selection.selected.length ? `${selection.selected.length} seleccionado(s)` : 'Nada seleccionado'}</span>
+              {selection.someChecked && (
+                <>
+                  {write && <IconButton label="Copiar seleccionados" icon="copy" onClick={() => (setDest(path), setTransfer({ action: 'copy', names: selection.selected }))} />}
+                  {write && <IconButton label="Mover seleccionados" icon="move" onClick={() => (setDest(path), setTransfer({ action: 'move', names: selection.selected }))} />}
+                  <IconButton label="Descargar seleccionados" icon="download" disabled={!chosen.some((f) => f.type === 'file')} onClick={downloadChosen} />
+                  {write && <IconButton label="Eliminar seleccionados" icon="trash" variant="danger" loading={busy === 'delete'} onClick={() => setBulkDelete(chosen)} />}
+                  <IconButton label="Quitar la selección" icon="x" variant="ghost" onClick={selection.clear} />
+                </>
+              )}
+              <span style={{ flex: 1 }} />
+              {write && path && <Checkbox label="Sobrescribir existentes al subir" checked={overwrite} onChange={setOverwrite} />}
+            </div>
+          )}
+          {write && path && entries.length === 0 && (
+            <div className="bulkbar">
+              <span style={{ flex: 1 }} />
+              <Checkbox label="Sobrescribir existentes al subir" checked={overwrite} onChange={setOverwrite} />
             </div>
           )}
           {uploads.length > 0 && (
@@ -372,6 +398,9 @@ export function FilesPage() {
               <table className="table">
                 <thead>
                   <tr>
+                    <th className="select-col">
+                      <SelectBox label="Seleccionar todos" checked={selection.allChecked} some={selection.someChecked} onChange={selection.all} />
+                    </th>
                     <th>Nombre</th>
                     <th>Tamaño</th>
                     <th>Permisos</th>
@@ -385,6 +414,9 @@ export function FilesPage() {
                     const p = join(path, f.name);
                     return (
                       <tr key={f.name}>
+                        <td className="select-col">
+                          <SelectBox label={`Seleccionar ${f.name}`} checked={selection.has(f.name)} onChange={(v) => selection.toggle(f.name, v)} />
+                        </td>
                         <td>
                           <button
                             className="row"
@@ -401,28 +433,29 @@ export function FilesPage() {
                         <td className="small muted">{fmtDate(new Date(f.mtime).toISOString())}</td>
                         <td className="actions">
                           {f.type === 'file' && (
-                            <a className="btn btn--sm btn--ghost btn--icon" href={`/api/files/download${qs({ siteId, path: p })}`} aria-label="Descargar" title="Descargar">
-                              <Icon name="download" size={15} />
-                            </a>
+                            <Tip text="Descargar">
+                              <a className="btn btn--sm btn--ghost btn--icon" href={`/api/files/download${qs({ siteId, path: p })}`} aria-label="Descargar">
+                                <Icon name="download" size={15} />
+                              </a>
+                            </Tip>
                           )}
-                          {f.type === 'file' && <Button size="sm" variant="ghost" icon="code" title={write ? 'Editar' : 'Ver'} aria-label={write ? 'Editar' : 'Ver'} onClick={() => setEditing(p)} />}
+                          {f.type === 'file' && <IconButton label={write ? 'Editar' : 'Ver'} variant="ghost" icon="code" onClick={() => setEditing(p)} />}
                           {write && (
                             <>
-                              <Button size="sm" variant="ghost" icon="copy" title="Copiar o mover" aria-label="Copiar o mover" onClick={() => (setDest(p), setTransfer(f))} />
+                              <IconButton label="Copiar" variant="ghost" icon="copy" onClick={() => (setDest(p), setTransfer({ action: 'copy', names: [f.name] }))} />
+                              <IconButton label="Mover" variant="ghost" icon="move" onClick={() => (setDest(p), setTransfer({ action: 'move', names: [f.name] }))} />
                               {/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i.test(f.name) && (
-                                <Button
-                                  size="sm"
+                                <IconButton
+                                  label="Descomprimir aquí"
                                   variant="ghost"
                                   icon="archive"
-                                  title="Descomprimir aquí"
                                   disabled={jobs.some((j) => j.status === 'running' && j.path === p)}
-                                  aria-label="Extraer"
                                   onClick={() => (setReplace(false), setExtracting(f.name))}
                                 />
                               )}
-                              <Button size="sm" variant="ghost" icon="edit" title="Renombrar" aria-label="Renombrar" onClick={() => (setNewName(f.name), setRenaming(f))} />
-                              <Button size="sm" variant="ghost" icon="lock" title="Permisos" aria-label="Permisos" onClick={() => (setMode(f.mode.slice(-3)), setChmodding(f))} />
-                              <Button size="sm" variant="ghost" icon="trash" title="Eliminar" aria-label="Eliminar" onClick={() => setDeleting(f)} />
+                              <IconButton label="Renombrar" variant="ghost" icon="edit" onClick={() => (setNewName(f.name), setRenaming(f))} />
+                              <IconButton label="Permisos" variant="ghost" icon="lock" onClick={() => (setMode(f.mode.slice(-3)), setChmodding(f))} />
+                              <IconButton label="Eliminar" variant="ghost" icon="trash" onClick={() => setDeleting(f)} />
                             </>
                           )}
                         </td>
@@ -498,29 +531,61 @@ export function FilesPage() {
         </Modal>
       )}
       {transfer && (
-        <Modal title={`Copiar o mover ${transfer.name}`} onClose={() => setTransfer(null)}>
-          <form onSubmit={(e) => e.preventDefault()}>
-            <Field label="Destino (ruta completa dentro del sitio)">{(id) => <Input id={id} value={dest} onChange={(e) => setDest(e.target.value)} required autoFocus className="mono" />}</Field>
+        <Modal
+          title={`${transfer.action === 'copy' ? 'Copiar' : 'Mover'} ${transfer.names.length === 1 ? transfer.names[0] : `${transfer.names.length} elementos`}`}
+          onClose={() => setTransfer(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const { action, names } = transfer;
+              // Con un solo elemento el destino es su ruta completa; con varios, la carpeta que los recibe.
+              const target = (name: string) => (names.length === 1 ? dest : join(dest.replace(/^\/+|\/+$/g, ''), name));
+              setTransfer(null);
+              void bulk(action, names, action === 'copy' ? 'Copiado' : 'Movido', (name) => api.post(`/files/${action}`, { siteId, path: join(path, name), dest: target(name) }));
+            }}
+          >
+            <Field label={transfer.names.length === 1 ? 'Destino (ruta completa dentro del sitio)' : 'Carpeta de destino (dentro del sitio)'}>
+              {(id) => <Input id={id} value={dest} onChange={(e) => setDest(e.target.value)} required autoFocus className="mono" />}
+            </Field>
             <div className="form-actions">
-              {(['copy', 'move'] as const).map((action) => (
-                <Button
-                  key={action}
-                  variant={action === 'copy' ? 'primary' : 'default'}
-                  loading={busy === action}
-                  onClick={() =>
-                    void run(action, () => api.post(`/files/${action}`, { siteId, path: join(path, transfer.name), dest }), action === 'copy' ? 'Copiado' : 'Movido').then((ok) => {
-                      if (ok) {
-                        setTransfer(null);
-                        void list.reload();
-                      }
-                    })
-                  }
-                >
-                  {action === 'copy' ? 'Copiar' : 'Mover'}
-                </Button>
-              ))}
+              <Button type="submit" variant="primary">
+                {transfer.action === 'copy' ? 'Copiar' : 'Mover'}
+              </Button>
             </div>
           </form>
+        </Modal>
+      )}
+      {bulkDelete && (
+        <ConfirmDialog
+          title="Eliminar seleccionados"
+          danger
+          confirmLabel={`Eliminar ${bulkDelete.length}`}
+          message={
+            <span>
+              Se van a eliminar <strong>{bulkDelete.length} elemento(s)</strong> de <code>/{path}</code>
+              {bulkDelete.some((f) => f.type === 'dir') ? `, incluidas ${bulkDelete.filter((f) => f.type === 'dir').length} carpeta(s) con todo su contenido` : ''}. Esta acción no se puede deshacer.
+            </span>
+          }
+          onClose={() => setBulkDelete(null)}
+          onConfirm={async () => {
+            const names = bulkDelete.map((f) => f.name);
+            setBulkDelete(null);
+            await bulk('delete', names, 'Eliminado', (name) => api.post('/files/delete', { siteId, path: join(path, name) }));
+          }}
+        />
+      )}
+      {failures && (
+        <Modal title="Resultado de la operación" onClose={() => setFailures(null)}>
+          <div className="stack">
+            <Alert level="error" title={failures.title} />
+            <pre className="mono small" style={{ maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{failures.items.join('\n')}</pre>
+            <div className="form-actions">
+              <Button variant="primary" onClick={() => setFailures(null)}>
+                Cerrar
+              </Button>
+            </div>
+          </div>
         </Modal>
       )}
       {chmodding && (
@@ -539,7 +604,7 @@ export function FilesPage() {
             <Field label="Modo octal" hint="Ej.: 644 archivos, 755 carpetas. No se permite escritura para «otros» (x2, x3, x6, x7) ni bits especiales.">
               {(id) => <Input id={id} value={mode} onChange={(e) => setMode(e.target.value)} pattern="[0-7]{3}" required className="mono" />}
             </Field>
-            <Alert level="info">Las carpetas estructurales (public, app, logs, tmp) están protegidas.</Alert>
+            <Alert level="info">Las carpetas estructurales del sitio están protegidas.</Alert>
             <div className="form-actions">
               <Button type="submit" variant="primary" loading={busy === 'chmod'}>
                 Aplicar

@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, timeAgo, useQuery } from '../lib/hooks';
 import { useTheme } from '../components/Layout';
-import { Badge, Button, Card, Empty, ErrorBox, Loading, PageHead, StatusBadge, Tabs, useAction } from '../components/ui';
+import { Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, IconButton, Loading, PageHead, SelectBox, StatusBadge, Tabs, useAction, useSelection, useToast } from '../components/ui';
 import { PasswordForm } from './Auth';
 import { MfaSettings } from './Mfa';
 import { CloudflareCard } from './Cloudflare';
@@ -159,7 +159,21 @@ export function TasksPage() {
   const q = useQuery<TaskDTO[]>('/tasks', { interval: 5000 });
   const openConsole = useInstallConsole();
   const [only, setOnly] = useState<'all' | 'installs'>('all');
+  // Las dos pestañas son la misma lista de tareas: «Historial de instalaciones» solo la filtra.
   const rows = (q.data ?? []).filter((t) => only === 'all' || LOGGED_TASKS.includes(t.type));
+  const { can } = useAuth();
+  const write = can('tasks:delete');
+  const finished = (t: TaskDTO) => t.status === 'succeeded' || t.status === 'failed';
+  const selection = useSelection(rows.filter(finished).map((t) => t.id));
+  const toast = useToast();
+  const [purge, setPurge] = useState<{ ids: string[] } | { all: true; installsOnly: boolean } | null>(null);
+  const remove = async (body: NonNullable<typeof purge>) => {
+    const r = await api.del<{ deleted: number; skipped: number }>('/tasks', body);
+    toast.success(`${r.deleted} registro(s) eliminados`);
+    if (r.skipped) toast.info(`${r.skipped} no se eliminaron: siguen en curso`);
+    selection.clear();
+    await q.reload();
+  };
   return (
     <div className="stack">
       <PageHead title="Tareas" subtitle="Operaciones largas en segundo plano: backups, certificados, instalaciones." />
@@ -169,9 +183,19 @@ export function TasksPage() {
           { id: 'installs', label: 'Historial de instalaciones' },
         ]}
         value={only}
-        onChange={setOnly}
+        onChange={(v) => (selection.clear(), setOnly(v))}
       />
       <Card flush>
+        {write && rows.length > 0 && (
+          <div className="bulkbar" aria-live="polite">
+            <span className="small muted">{selection.selected.length ? `${selection.selected.length} seleccionada(s)` : 'Nada seleccionado'}</span>
+            {selection.someChecked && <IconButton label="Eliminar seleccionadas" icon="trash" variant="danger" onClick={() => setPurge({ ids: selection.selected })} />}
+            <span style={{ flex: 1 }} />
+            <Button size="sm" icon="trash" onClick={() => setPurge({ all: true, installsOnly: only === 'installs' })}>
+              {only === 'installs' ? 'Limpiar historial de instalaciones' : 'Limpiar historial'}
+            </Button>
+          </div>
+        )}
         {q.error && <ErrorBox error={q.error} onRetry={q.reload} />}
         {!q.data ? (
           <Loading />
@@ -182,6 +206,11 @@ export function TasksPage() {
             <table className="table">
               <thead>
                 <tr>
+                  {write && (
+                    <th className="select-col">
+                      <SelectBox label="Seleccionar todas las tareas terminadas" checked={selection.allChecked} some={selection.someChecked} onChange={selection.all} />
+                    </th>
+                  )}
                   <th>Tarea</th>
                   <th>Estado</th>
                   <th>Usuario</th>
@@ -194,6 +223,11 @@ export function TasksPage() {
               <tbody>
                 {rows.map((t) => (
                   <tr key={t.id}>
+                    {write && (
+                      <td className="select-col">
+                        {finished(t) && <SelectBox label={`Seleccionar ${t.title}`} checked={selection.has(t.id)} onChange={(v) => selection.toggle(t.id, v)} />}
+                      </td>
+                    )}
                     <td>
                       <strong>{t.title}</strong>
                       <div className="mono small faint">{t.type}</div>
@@ -213,6 +247,7 @@ export function TasksPage() {
                           Ver consola
                         </Button>
                       )}
+                      {write && finished(t) && <IconButton label="Eliminar registro" variant="ghost" icon="trash" onClick={() => setPurge({ ids: [t.id] })} />}
                     </td>
                   </tr>
                 ))}
@@ -221,6 +256,20 @@ export function TasksPage() {
           </div>
         )}
       </Card>
+      {purge && (
+        <ConfirmDialog
+          title="Eliminar tareas del historial"
+          danger
+          confirmLabel="Eliminar"
+          message={
+            'all' in purge
+              ? `Se eliminarán todas las tareas terminadas${purge.installsOnly ? ' de instalación' : ''}, con su consola. Las que estén en curso no se tocan.`
+              : `Se eliminarán ${purge.ids.length} tarea(s) terminadas, con su consola.`
+          }
+          onClose={() => setPurge(null)}
+          onConfirm={() => remove(purge)}
+        />
+      )}
     </div>
   );
 }

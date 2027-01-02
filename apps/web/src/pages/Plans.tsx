@@ -41,7 +41,7 @@ function PlanModal({ plan, onClose, onDone }: { plan: PlanDTO | null; onClose: (
   const [enabled, setEnabled] = useState<PlanOptIn[]>(plan?.enabledFeatures ?? []);
   const [phpVersions, setPhpVersions] = useState<string[]>(plan?.phpVersions ?? []);
   const versions = useQuery<VersionsDTO>('/versions');
-  const [maxUploadMb, setMaxUploadMb] = useState(plan?.maxUploadMb ?? 128);
+  const [maxUploadMb, setMaxUploadMb] = useState(plan?.maxUploadMb ?? 1024);
   const [extOff, setExtOff] = useState<string[]>(plan?.disabledExtensions ?? []);
   const [appsOff, setAppsOff] = useState<string[]>(plan?.disabledApps ?? []);
   const [err, setErr] = useState<string | null>(null);

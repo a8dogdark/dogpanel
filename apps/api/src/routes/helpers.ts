@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptions } from 'fastify';
-import { clientBodyMb, MAX_UPLOAD_MB, siteSpecSchema, siteSystemUser, type AppBinding, type Permission, type SiteDTO, type SiteSpec, type SiteType, type PhpSettings } from '@dogpanel/shared';
+import { clientBodyMb, MAX_UPLOAD_MB, PHP_DEFAULTS, SITE_TYPE_INFO, siteSpecSchema, siteSystemUser, type AppBinding, type Permission, type SiteDTO, type SiteSpec, type SiteType, type PhpSettings } from '@dogpanel/shared';
 import type { Db } from '../db.js';
 import { notFound } from '../lib/errors.js';
 import { iso } from '../lib/services.js';
@@ -33,7 +33,7 @@ export function router(app: FastifyInstance) {
 
 export const SITE_COLS = `s.id, s.domain, s.slug, s.type, s.doc_root, s.php_version, s.app_port, s.app_command, s.app_dir, s.proxy_target, s.dotnet_version,
   s.enabled, s.force_https, s.ssl_enabled, s.ssl_cert_path, s.ssl_key_path, s.ssl_expires_at, s.status, s.last_error,
-  s.created_at, s.updated_at, s.account_id, s.suspended, s.in_home,
+  s.created_at, s.updated_at, s.account_id, s.suspended, s.in_home, s.welcome_pending,
   (SELECT u.username FROM accounts a JOIN users u ON u.id = a.user_id WHERE a.id = s.account_id) AS owner_name,
   (SELECT p.app_memory_mb FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS app_memory_mb,
   (SELECT p.cpu_percent FROM accounts a JOIN plans p ON p.id = a.plan_id WHERE a.id = s.account_id) AS cpu_percent,
@@ -80,6 +80,8 @@ export interface SiteRow {
   disk_mb: number | null;
   over_quota: boolean;
   over_traffic: boolean;
+  /** Dominio nuevo al que aún no se le ha puesto la página de bienvenida. */
+  welcome_pending: boolean;
   php_settings: PhpSettings;
   node_version: string | null;
   dotnet_version: '8' | '10' | null;
@@ -109,7 +111,8 @@ export function uploadCeilingMb(s: Pick<SiteRow, 'max_upload_mb' | 'php_limits'>
 
 /** Ajustes que se aplican: nunca por encima del límite vigente, aunque el plan haya bajado después. */
 export function appliedPhpSettings(s: SiteRow): PhpSettings {
-  const out: PhpSettings = { ...(s.php_settings ?? {}) };
+  // Solo los sitios con PHP reciben los valores predeterminados.
+  const out: PhpSettings = { ...(SITE_TYPE_INFO[s.type].runtime === 'php' ? PHP_DEFAULTS : {}), ...(s.php_settings ?? {}) };
   const max = uploadCeilingMb(s);
   if (out.uploadMaxMb !== undefined) out.uploadMaxMb = Math.min(out.uploadMaxMb, max);
   if (out.postMaxMb !== undefined) out.postMaxMb = Math.min(out.postMaxMb, max);

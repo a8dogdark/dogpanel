@@ -19,6 +19,7 @@ import {
   type SiteSpec,
 } from '@dogpanel/shared';
 import { ensureSiteFolder } from '../site-folders.js';
+import { WELCOME_HTML } from '../welcome.js';
 import { domainDir, ensureLayout, isLinked, removeSiteDir, treeSummary } from '../homes.js';
 import { AgentError, chown, ensureDir, PATHS, type Ctx } from '../context.js';
 import { dotnetVersions, runtimePath } from './versions.js';
@@ -27,14 +28,6 @@ import { atomicWrite, exists, readIfExists } from '../fsutil.js';
 import { unitStatus } from './services.js';
 import { applyPhpUnit, applySlice, removePhpUnit, syncNetguard } from './runtime.js';
 import { hasBinary } from '../exec.js';
-
-const PLACEHOLDER = (domain: string, folder: string) => `<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${domain}</title>
-<style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#0f172a;color:#e2e8f0}
-main{text-align:center}h1{font-size:2rem;margin:0 0 .5rem}p{color:#94a3b8}</style></head>
-<body><main><h1>${domain}</h1><p>Sitio creado con DOGPANEL. Sube tus archivos a la carpeta <code>${folder}/</code>.</p></main></body></html>
-`;
 
 async function userExists(ctx: Ctx, user: string): Promise<boolean> {
   const r = await ctx.exec.run('getent', ['passwd', user], { allowFailure: true });
@@ -87,7 +80,7 @@ async function applySelinuxLabels(ctx: Ctx, dir: string): Promise<void> {
   if (hasBinary('restorecon')) await ctx.exec.run('restorecon', ['-R', dir], { mutating: true, allowFailure: true });
 }
 
-async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<string> {
+async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string, welcome = false): Promise<string> {
   const dir = ctx.siteDir(spec.slug);
   // El directorio raíz del sitio pertenece a root (requisito del chroot SFTP).
   await ensureDir(dir, 0o755);
@@ -115,10 +108,15 @@ async function ensureSiteDirs(ctx: Ctx, spec: SiteSpec, user: string): Promise<s
     await chown(ctx, topDir, `${user}:${user}`);
   }
   // A partir de ahí el cliente controla el árbol: se trabaja con su usuario, nunca como root.
-  const wantsIndex = SITE_TYPE_INFO[spec.type].runtime !== 'process' && spec.type !== 'proxy';
-  await asSite(ctx, spec.slug, { op: 'ensureDocRoot', path: spec.docRoot, placeholder: wantsIndex ? PLACEHOLDER(spec.domain, spec.docRoot) : null });
+  // La bienvenida solo se escribe al crear el dominio y en una carpeta vacía: nunca se repone.
+  await asSite(ctx, spec.slug, { op: 'ensureDocRoot', path: spec.docRoot, placeholder: welcome ? WELCOME_HTML : null });
   if (ctx.platform.osId === 'almalinux') await applySelinuxLabels(ctx, dir);
   return dir;
+}
+
+/** El mapa de detección lo instala el actualizador; sin él, una regla que lo use rompería Nginx. */
+async function hasAttackGuard(ctx: Ctx): Promise<boolean> {
+  return (await readIfExists(ctx.sys(PATHS.nginxGuardFile)))?.includes('$dp_attack') ?? false;
 }
 
 export async function nginxTest(ctx: Ctx): Promise<{ ok: boolean; output: string; dryRun: boolean }> {
@@ -302,11 +300,11 @@ async function removeApache(ctx: Ctx, slug: string): Promise<void> {
   await fs.rm(path.join(ctx.sys(PATHS.apacheDir), `${slug}.conf`), { force: true });
 }
 
-export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
+export async function apply(ctx: Ctx, p: { spec: SiteSpec; welcome?: boolean }) {
   const spec = p.spec;
   await ensureLayout(ctx, spec.slug, spec.domain, spec.owner);
   const user = await ensureSiteUser(ctx, spec.slug);
-  const dir = await ensureSiteDirs(ctx, spec, user);
+  const dir = await ensureSiteDirs(ctx, spec, user, p.welcome);
   const runtime = SITE_TYPE_INFO[spec.type].runtime;
   const result: Record<string, unknown> = { siteDir: dir, user, inHome: await isLinked(ctx, spec.slug) };
   await applySlice(ctx, spec.account);
@@ -332,7 +330,7 @@ export async function apply(ctx: Ctx, p: { spec: SiteSpec }) {
   }
   await syncNetguard(ctx);
 
-  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: socket, http2Directive: await nginxHasHttp2Directive(ctx) });
+  const vhost = renderNginxVhost(spec, { siteDir: dir, phpFpmSocket: socket, http2Directive: await nginxHasHttp2Directive(ctx), attackGuard: await hasAttackGuard(ctx) });
   if (spec.enabled) {
     await writeVhostSafely(ctx, spec.slug, vhost);
   } else {

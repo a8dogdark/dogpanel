@@ -4,7 +4,7 @@ import { AgentError, type Ctx } from '../context.js';
 import { exists } from '../fsutil.js';
 import { asSite } from '../sitefs-run.js';
 import type { ExtractProgress, RawEntry, SiteFsOp, UploadPart } from '../sitefs.js';
-import { createTopFolder, removeTopFolder } from '../site-folders.js';
+import { createTopFolder, removeTopFolder, renameTopFolder } from '../site-folders.js';
 
 /**
  * Administrador de archivos confinado a la carpeta de cada sitio.
@@ -67,6 +67,10 @@ export async function mkdir(ctx: Ctx, p: { slug: string; path: string }) {
 }
 
 export async function rename(ctx: Ctx, p: { slug: string; path: string; newName: string }) {
+  if (p.path && !p.path.includes('/')) {
+    const { entries } = await op<{ entries: RawEntry[] }>(ctx, p.slug, { op: 'list', path: '' });
+    if (entries.some((e) => e.name === p.path && e.type === 'dir')) return renameTopFolder(ctx, p.slug, p.path, p.newName);
+  }
   return op(ctx, p.slug, { op: 'rename', path: p.path, newName: p.newName });
 }
 

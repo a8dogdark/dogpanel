@@ -138,6 +138,8 @@ export interface RenderPaths {
   http2Directive?: boolean;
   siteDir: string;
   phpFpmSocket?: string | null;
+  /** El servidor tiene el mapa $dp_attack (dogpanel-guard.conf). */
+  attackGuard?: boolean;
 }
 
 function serverNames(spec: SiteSpec): string {
@@ -201,6 +203,13 @@ const ACME = (siteDir: string) => `    location ^~ /.well-known/acme-challenge/ 
     }
 `;
 
+/** Solicitud maliciosa reconocida: se anota (Fail2ban bloquea la IP al leerlo) y se redirige fuera. */
+export const ATTACK_GUARD = `    access_log /var/log/nginx/dogpanel-attacks.log dp_attack if=$dp_attack;
+    if ($dp_attack) {
+        return 302 https://www.google.com/;
+    }
+`;
+
 /**
  * Genera el virtual host de Nginx de un sitio. El agente NO acepta
  * configuraciones de texto libre: siempre renderiza desde un SiteSpec validado.
@@ -208,11 +217,14 @@ const ACME = (siteDir: string) => `    location ^~ /.well-known/acme-challenge/ 
 export function renderNginxVhost(input: SiteSpec, paths: RenderPaths): string {
   const spec = siteSpecSchema.parse(input);
   const { siteDir } = paths;
+  const guard = paths.attackGuard ? ATTACK_GUARD : '';
   // Desde Nginx 1.25.1 "listen ... http2" está obsoleto y se usa la directiva "http2 on".
   const tls = paths.http2Directive
     ? `    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n`
     : `    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n`;
   const header = `# Generado por DOGPANEL — no editar manualmente (se sobrescribe).\n# Sitio: ${spec.domain} (${spec.slug}) tipo=${spec.type}\n`;
+  // Un «access_log» propio anula el heredado: los bloques sin registro suyo conservan el general.
+  const inherited = paths.attackGuard ? '    access_log /var/log/nginx/access.log;\n' : '';
   if (spec.overTraffic) {
     const listen = spec.ssl
       ? `${tls}    ssl_certificate ${spec.ssl.certPath};\n    ssl_certificate_key ${spec.ssl.keyPath};\n`
@@ -222,7 +234,7 @@ server {
     listen 80;
     listen [::]:80;
 ${listen}    server_name ${serverNames(spec)};
-${ACME(siteDir)}
+${guard}${inherited}${ACME(siteDir)}
     location / {
         default_type "text/plain; charset=utf-8";
         return 509 "Este sitio ha superado el trafico mensual de su plan.";
@@ -246,7 +258,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name ${serverNames(spec)};
-${ACME(siteDir)}
+${guard}${spec.forceHttps ? inherited : ''}${ACME(siteDir)}
 ${redirect}${spec.forceHttps ? '' : tail}}
 
 server {
@@ -258,7 +270,7 @@ ${tls}    server_name ${serverNames(spec)};
     ssl_prefer_server_ciphers off;
     ssl_session_cache shared:dogpanel_ssl:10m;
     add_header Strict-Transport-Security "max-age=31536000" always;
-${ACME(siteDir)}
+${guard}${ACME(siteDir)}
 ${body}${tail}}
 `;
   }
@@ -267,7 +279,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name ${serverNames(spec)};
-${ACME(siteDir)}
+${guard}${ACME(siteDir)}
 ${body}${tail}}
 `;
 }

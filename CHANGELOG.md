@@ -3,6 +3,21 @@
 Cada versión lleva un encabezado `## X.Y.Z - AAAA-MM-DD`, un párrafo de descripción y una lista de cambios.
 De aquí salen los metadatos que ve el administrador en el panel (ver [docs/UPDATE.md](docs/UPDATE.md#publicar)).
 
+## 1.0.8 - 2027-01-02
+
+Seguridad con bloqueos administrables, selección múltiple en archivos, limpieza de historiales y reinicio desde el panel.
+
+- Los dominios nuevos traen la página de bienvenida DOGDARK en public_html. No se repone si se borra ni se tocan los existentes.
+- Administrador de archivos: botones solo con icono y descripción, selección múltiple (copiar, mover, descargar, eliminar), sin arrastrar y soltar ni accesos deploy.
+- PHP: 1 GB de subida y POST por defecto; los planes nuevos admiten 1 GB y los existentes conservan su límite.
+- Seguridad: lista de IP bloqueadas con servicio, motivo e historial, desbloqueo, lista de confianza y cuentas bloqueadas.
+- Las solicitudes web claramente maliciosas se redirigen (302) y bloquean la IP desde la primera.
+- Corregido: la protección de Fail2ban del inicio de sesión del panel no llegaba a bloquear.
+- La cuenta se bloquea al cuarto intento fallido seguido.
+- Limpieza de auditoría, tareas y logs; rotación de logs también para sitios en /home.
+- Botón «Reiniciar servidor» con seguimiento hasta que vuelve.
+- Versiones del panel cada hora y actualizaciones del sistema cada día, con aviso naranja en el menú.
+
 ## 1.0.7 - 2027-01-01
 
 Varios administradores, cada uno con sus credenciales y sus permisos.

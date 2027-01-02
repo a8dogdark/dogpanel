@@ -8,6 +8,16 @@ export const MAX_UPLOAD_MB = 1024;
 /** Holgura que se añade a post_max_size y a Nginx: un formulario ocupa algo más que su archivo. */
 export const POST_OVERHEAD_MB = 8;
 
+/** Valores con los que arranca el PHP de un sitio mientras nadie los cambie. La subida la recortan el plan y el servidor. */
+export const PHP_DEFAULTS = {
+  uploadMaxMb: MAX_UPLOAD_MB,
+  // post_max_size no se fija aquí: sigue siempre a la subida (más la holgura del formulario).
+  // Recibir un archivo no lo carga en memoria: 256 MB bastan y caben en un equipo de 2 GB.
+  memoryLimitMb: 256,
+  maxExecutionSeconds: 300,
+  maxInputSeconds: 300,
+} as const;
+
 export const PHP_OPTIONS = {
   memoryLimitMb: [64, 128, 256, 512, 1024],
   maxExecutionSeconds: [30, 60, 120, 300, 600],

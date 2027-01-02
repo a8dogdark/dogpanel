@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PanelOperation, PanelUpdateDTO, PanelUpdateState } from '@dogpanel/shared';
 import { Alert, Badge, Button, Card, Empty, ErrorBox, Loading, Modal, PageHead, useAction } from '../components/ui';
 import { api } from '../lib/api';
@@ -41,6 +41,8 @@ export function PanelUpdatePage() {
   const q = useQuery<PanelUpdateDTO>('/panel-update', { interval: 4000 });
   const { run, busy } = useAction();
   const [confirm, setConfirm] = useState(false);
+  // Comprobado o actualizado: el color del menú se recalcula al momento.
+  useEffect(() => void window.dispatchEvent(new Event('dp:notices')), [q.data?.installed, q.data?.state, q.data?.operation?.state]);
 
   if (q.error && !q.data) return <ErrorBox error={q.error} onRetry={q.reload} />;
   if (!q.data) return <Loading />;

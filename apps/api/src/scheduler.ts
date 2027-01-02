@@ -15,7 +15,7 @@ export function startScheduler(
   agent: AgentClient,
   log: (msg: string) => void,
   usage?: () => Promise<void>,
-  panel: { paused?: () => Promise<boolean>; releaseFetch?: typeof fetch; everyMinute?: () => Promise<void> } = {},
+  panel: { paused?: () => Promise<boolean>; releaseFetch?: typeof fetch; everyMinute?: () => Promise<void>; background?: Array<() => Promise<unknown>> } = {},
 ): () => void {
   let running = false;
   const running_backups = new Set<string>();
@@ -81,6 +81,8 @@ export function startScheduler(
       if (!checkedAt || now.getTime() - Date.parse(checkedAt) >= CHECK_EVERY_MS) {
         await checkRelease(db, panel.releaseFetch).catch((e: unknown) => log(`Versiones de DOGPANEL: ${e instanceof Error ? e.message : e}`));
       }
+      // Sin esperar: consultar repositorios puede tardar minutos. Cada tarea evita solaparse consigo misma.
+      for (const job of panel.background ?? []) void job().catch((e: unknown) => log(`Tarea periódica: ${e instanceof Error ? e.message : e}`));
       await sampleMetrics().catch((e: unknown) => log(`Métricas: ${e instanceof Error ? e.message : e}`));
       await panel.everyMinute?.().catch((e: unknown) => log(`Almacenamiento: ${e instanceof Error ? e.message : e}`));
       await runSchedules(now).catch((e: unknown) => log(`Programador de backups: ${e instanceof Error ? e.message : e}`));
